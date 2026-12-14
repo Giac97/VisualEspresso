@@ -1,0 +1,534 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Main window: menus, toolbar, dockable panes and the document area.
+
+    ┌──────────────────────────── menu bar / toolbar ─────────────────────────────┐
+    │ Project      │                 document tabs                │ Properties    │
+    │ explorer     │   (welcome page, 3D structure views, later   │               │
+    │ (left dock)  │    analysis plots)                            │ (right dock)  │
+    ├──────────────┴──────────────────────────────────────────────┴───────────────┤
+    │ Log · Jobs (bottom dock, tabbed)                                            │
+    └──────────────────────────── status bar: QE · project ───────────────────────┘
+
+Features that do not exist yet are present as *disabled* actions whose tooltip names the
+milestone that delivers them, so the final information architecture is visible from day one.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import shutil
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+
+from ase import Atoms
+from PySide6.QtCore import QByteArray, QSize, Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeySequence,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QDockWidget,
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QStyle,
+    QTabWidget,
+    QToolBar,
+    QWidget,
+)
+
+from pwgui.gui import _interim
+from pwgui.gui.dialogs.about import show_about
+from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
+from pwgui.gui.dialogs.preferences import PreferencesDialog
+from pwgui.gui.settings import GuiSettings
+from pwgui.gui.theme import ThemeMode, apply_theme
+from pwgui.gui.viewer3d.structure_view import StructureView
+from pwgui.gui.widgets.jobs_panel import JobsPanel
+from pwgui.gui.widgets.log_panel import LogPanel
+from pwgui.gui.widgets.project_explorer import ProjectExplorer
+from pwgui.gui.widgets.properties import PropertiesPanel
+from pwgui.gui.widgets.welcome import WelcomePage
+
+log = logging.getLogger("pwgui.gui")
+
+STATE_VERSION = 1
+STRUCTURE_FILTERS = ";;".join(
+    [
+        "Structure files (*.cif *.vasp POSCAR* CONTCAR* *.xyz *.extxyz *.pwi *.in *.xsf *.pdb)",
+        "CIF (*.cif)",
+        "VASP POSCAR/CONTCAR (*.vasp POSCAR* CONTCAR*)",
+        "XYZ / extended XYZ (*.xyz *.extxyz)",
+        "Quantum ESPRESSO input (*.pwi *.in)",
+        "All files (*)",
+    ]
+)
+
+
+class StructureDocument(QWidget):
+    """A document tab holding one structure and its 3D view."""
+
+    def __init__(
+        self, doc_id: str, atoms: Atoms, label: str, source: str, parent: QWidget | None = None
+    ):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QVBoxLayout
+
+        self.doc_id = doc_id
+        self.atoms = atoms
+        self.label = label
+        self.source = source
+        self.view = StructureView(atoms, self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view)
+
+    def dispose(self) -> None:
+        self.view.dispose()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: GuiSettings | None = None) -> None:
+        super().__init__()
+        self.settings = settings or GuiSettings()
+        self._ids = itertools.count(1)
+        self.setWindowTitle("PWGui")
+        self.setObjectName("MainWindow")
+        self.setAcceptDrops(True)
+        self.resize(1440, 900)
+
+        self.documents = QTabWidget(self)
+        self.documents.setObjectName("Documents")
+        self.documents.setTabsClosable(True)
+        self.documents.setMovable(True)
+        self.documents.setDocumentMode(True)
+        self.documents.tabCloseRequested.connect(self.close_tab)
+        self.documents.currentChanged.connect(self._on_current_document_changed)
+        self.setCentralWidget(self.documents)
+
+        self.explorer = ProjectExplorer(self)
+        self.explorer.structure_activated.connect(self.focus_document)
+        self.properties = PropertiesPanel(self)
+        self.log_panel = LogPanel(self)
+        self.log_panel.install()
+        self.jobs = JobsPanel(self)
+        self.explorer_dock = self._dock(
+            "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
+        )
+        self.properties_dock = self._dock(
+            "Properties", "PropertiesDock", self.properties, Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self.log_dock = self._dock(
+            "Log", "LogDock", self.log_panel, Qt.DockWidgetArea.BottomDockWidgetArea
+        )
+        self.jobs_dock = self._dock(
+            "Jobs", "JobsDock", self.jobs, Qt.DockWidgetArea.BottomDockWidgetArea
+        )
+        self.tabifyDockWidget(self.log_dock, self.jobs_dock)
+        self.log_dock.raise_()
+        self.resizeDocks(
+            [self.explorer_dock, self.properties_dock], [260, 300], Qt.Orientation.Horizontal
+        )
+        self.resizeDocks([self.log_dock], [180], Qt.Orientation.Vertical)
+
+        self._create_actions()
+        self._create_menus()
+        self._create_toolbar()
+        self._create_status_bar()
+        self._default_state = self.saveState(STATE_VERSION)
+        self.show_welcome()
+        self._restore_layout()
+        log.info("PWGui started.")
+
+    # ================================================================== construction
+    def _dock(self, title: str, name: str, widget: QWidget, area: Qt.DockWidgetArea) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setWidget(widget)
+        dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+        self.addDockWidget(area, dock)
+        return dock
+
+    def _icon(self, theme_name: str, fallback: QStyle.StandardPixmap) -> QIcon:
+        return QIcon.fromTheme(theme_name, self.style().standardIcon(fallback))
+
+    def _action(
+        self,
+        text: str,
+        slot: Callable[[], object] | None = None,
+        shortcut: QKeySequence | QKeySequence.StandardKey | str | None = None,
+        tip: str = "",
+        icon: QIcon | None = None,
+    ) -> QAction:
+        action = QAction(text, self)
+        if shortcut is not None:
+            action.setShortcut(QKeySequence(shortcut))
+        if tip:
+            action.setStatusTip(tip)
+            action.setToolTip(
+                f"{tip} ({action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})"
+                if shortcut
+                else tip
+            )
+        if icon is not None:
+            action.setIcon(icon)
+        if slot is not None:
+            action.triggered.connect(lambda _checked=False: slot())
+        return action
+
+    def _planned(self, text: str, milestone: str, what: str = "") -> QAction:
+        action = QAction(text, self)
+        action.setEnabled(False)
+        tip = f"Planned for {milestone}" + (f": {what}" if what else "")
+        action.setToolTip(tip)
+        action.setStatusTip(tip)
+        return action
+
+    def _create_actions(self) -> None:
+        SP = QStyle.StandardPixmap
+        self.act_new_project = self._planned("&New Project…", "M0 WP9", "SQLite project store")
+        self.act_new_project.setShortcut(QKeySequence.StandardKey.New)
+        self.act_open_project = self._planned("&Open Project…", "M0 WP9", "SQLite project store")
+        self.act_open_project.setShortcut(QKeySequence.StandardKey.Open)
+        self.act_import = self._action(
+            "&Import Structure…",
+            self.import_structure,
+            "Ctrl+I",
+            "Import a structure from CIF, POSCAR, XYZ, QE input, …",
+            self._icon("document-open", SP.SP_DialogOpenButton),
+        )
+        self.example_actions = [
+            self._action(name, partial(self.open_example, name), tip=f"Open the {name} example")
+            for name in _interim.example_structures()
+        ]
+        self.act_export = self._planned(
+            "&Export Input Deck…", "M0 WP8", "portable inputs + run scripts"
+        )
+        self.act_export.setShortcut("Ctrl+E")
+        self.act_close_tab = self._action(
+            "&Close Tab", self.close_current_tab, QKeySequence.StandardKey.Close
+        )
+        self.act_quit = self._action("&Quit", self.close, QKeySequence.StandardKey.Quit)
+        self.act_preferences = self._action(
+            "&Preferences…",
+            self.open_preferences,
+            "Ctrl+,",
+            "Application preferences",
+            self._icon("preferences-system", SP.SP_FileDialogDetailedView),
+        )
+        self.act_new_calc = self._action(
+            "&New pw.x Calculation…",
+            self.new_calculation,
+            "Ctrl+Shift+N",
+            "Set up a pw.x calculation for the active structure",
+            self._icon("document-new", SP.SP_FileIcon),
+        )
+        self.act_run = self._planned("&Run", "M0 WP7", "local pw.x runs")
+        self.act_run.setShortcut("F5")
+        self.act_run.setIcon(self._icon("media-playback-start", SP.SP_MediaPlay))
+        self.act_reset_layout = self._action(
+            "&Reset Layout", self.reset_layout, tip="Restore the default pane layout"
+        )
+        self.act_welcome = self._action("&Welcome Page", self.show_welcome)
+        self.act_about = self._action("&About PWGui", lambda: show_about(self))
+        self.act_about_qt = self._action("About &Qt", QApplication.aboutQt)
+        self.act_qe_docs = self._action(
+            "Quantum ESPRESSO &Documentation",
+            lambda: QDesktopServices.openUrl(
+                QUrl("https://www.quantum-espresso.org/documentation/")
+            ),
+        )
+        self.theme_group = QActionGroup(self)
+        self.theme_actions: dict[ThemeMode, QAction] = {}
+        for mode, label in [
+            (ThemeMode.SYSTEM, "Follow &System"),
+            (ThemeMode.LIGHT, "&Light"),
+            (ThemeMode.DARK, "&Dark"),
+        ]:
+            action = self._action(label, partial(self.set_theme, mode))
+            action.setCheckable(True)
+            action.setChecked(mode is self.settings.theme)
+            self.theme_group.addAction(action)
+            self.theme_actions[mode] = action
+
+    def _create_menus(self) -> None:
+        bar = self.menuBar()
+
+        def menu(title: str) -> QMenu:
+            m = bar.addMenu(title)
+            m.setToolTipsVisible(True)
+            return m
+
+        file = menu("&File")
+        file.addActions([self.act_new_project, self.act_open_project])
+        file.addSeparator()
+        file.addAction(self.act_import)
+        examples = file.addMenu("Open &Example")
+        examples.addActions(self.example_actions)
+        file.addSeparator()
+        file.addAction(self.act_export)
+        file.addSeparator()
+        file.addActions([self.act_close_tab, self.act_quit])
+
+        edit = menu("&Edit")
+        edit.addAction(self._planned("&Undo", "M1", "undo stack"))
+        edit.addAction(self._planned("&Redo", "M1", "undo stack"))
+        edit.addSeparator()
+        edit.addAction(self.act_preferences)
+
+        view = menu("&View")
+        for dock in (self.explorer_dock, self.properties_dock, self.log_dock, self.jobs_dock):
+            view.addAction(dock.toggleViewAction())
+        view.addSeparator()
+        view.addAction(self.act_welcome)
+        view.addAction(self.act_reset_layout)
+        theme = view.addMenu("&Theme")
+        theme.addActions(list(self.theme_actions.values()))
+
+        build = menu("&Build")
+        for text, what in [
+            ("Crystal from &Space Group…", "space group + Wyckoff positions"),
+            ("&Supercell / Transform…", "supercells, primitive ↔ conventional"),
+            ("Surface S&lab…", "Miller-index slabs with vacuum"),
+            ("&Defects…", "vacancies, substitutions, interstitials"),
+            ("&Adsorbates…", "adsorption sites on slabs"),
+            ("&Interface…", "strain-matched heterostructures"),
+        ]:
+            build.addAction(self._planned(text, "M3", what))
+        build.addSeparator()
+        build.addAction(self._planned("Search Structure &Databases (OPTIMADE)…", "M3"))
+
+        calc = menu("&Calculation")
+        calc.addAction(self.act_new_calc)
+        calc.addAction(self.act_run)
+        workflows = calc.addMenu("&Workflows")
+        workflows.setToolTipsVisible(True)
+        for text, ms in [
+            ("Band Structure", "M2"),
+            ("DOS / PDOS", "M2"),
+            ("Charge Density / ELF", "M2"),
+            ("Convergence Test", "M5"),
+            ("Equation of State", "M5"),
+            ("Elastic Constants", "M5"),
+            ("Phonons (DFPT)", "M6"),
+            ("Transition State (NEB)", "M6"),
+        ]:
+            workflows.addAction(self._planned(text, ms))
+
+        analysis = menu("&Analysis")
+        for text, ms in [
+            ("&Band Structure", "M2"),
+            ("&Density of States", "M2"),
+            ("&Volumetric Data", "M2"),
+            ("&Phonons", "M6"),
+            ("&Trajectory", "M7"),
+            ("&Compare Calculations", "M7"),
+        ]:
+            analysis.addAction(self._planned(text, ms))
+
+        tools = menu("&Tools")
+        tools.addAction(
+            self._planned("&Pseudopotential Library…", "M0 WP5", "index, families, cutoffs")
+        )
+        tools.addAction(
+            self._planned("pw.x &Variable Reference…", "M0 WP3", "searchable QE input docs")
+        )
+
+        help_ = menu("&Help")
+        help_.addActions([self.act_welcome, self.act_qe_docs])
+        help_.addSeparator()
+        help_.addActions([self.act_about, self.act_about_qt])
+
+    def _create_toolbar(self) -> None:
+        bar = QToolBar("Main", self)
+        bar.setObjectName("MainToolBar")
+        bar.setIconSize(QSize(20, 20))
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.addAction(self.act_import)
+        bar.addSeparator()
+        bar.addAction(self.act_new_calc)
+        bar.addAction(self.act_run)
+        bar.addSeparator()
+        bar.addAction(self.act_preferences)
+        self.addToolBar(bar)
+        self.toolbar = bar
+
+    def _create_status_bar(self) -> None:
+        self.qe_label = QLabel()
+        self.project_label = QLabel("No project (session only)")
+        self.statusBar().addPermanentWidget(self.project_label)
+        self.statusBar().addPermanentWidget(self.qe_label)
+        self._update_qe_status()
+
+    def _update_qe_status(self) -> None:
+        # TODO(M0 WP2): use pwgui.core.qe.version.detect_qe_version and pwgui.config.Config.
+        bin_dir = self.settings.qe_bin_dir
+        candidate = Path(bin_dir) / "pw.x" if bin_dir else None
+        found = str(candidate) if candidate and candidate.is_file() else shutil.which("pw.x")
+        if found:
+            self.qe_label.setText(f"pw.x: {found}")
+            self.qe_label.setToolTip("Quantum ESPRESSO executable in use")
+        else:
+            self.qe_label.setText("Warning: pw.x not found")
+            self.qe_label.setToolTip("Set the Quantum ESPRESSO directory in Edit → Preferences")
+
+    # ================================================================== layout persistence
+    def _restore_layout(self) -> None:
+        geometry = self.settings.q.value("window/geometry")
+        state = self.settings.q.value("window/state")
+        if isinstance(geometry, QByteArray):
+            self.restoreGeometry(geometry)
+        if isinstance(state, QByteArray):
+            self.restoreState(state, STATE_VERSION)
+
+    def reset_layout(self) -> None:
+        self.restoreState(self._default_state, STATE_VERSION)
+        for dock in (self.explorer_dock, self.properties_dock, self.log_dock, self.jobs_dock):
+            dock.show()
+
+    # ================================================================== documents
+    def show_welcome(self) -> None:
+        for i in range(self.documents.count()):
+            if isinstance(self.documents.widget(i), WelcomePage):
+                self.documents.setCurrentIndex(i)
+                return
+        page = WelcomePage(
+            [self.act_import, self.act_new_project, self.act_open_project, self.act_preferences],
+            self.example_actions,
+            self,
+        )
+        self.documents.insertTab(0, page, "Welcome")
+        self.documents.setCurrentIndex(0)
+
+    def structure_documents(self) -> list[StructureDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), StructureDocument)
+        ]
+
+    def current_structure(self) -> StructureDocument | None:
+        widget = self.documents.currentWidget()
+        return widget if isinstance(widget, StructureDocument) else None
+
+    def open_structure(self, atoms: Atoms, label: str, source: str) -> StructureDocument:
+        doc = StructureDocument(f"s{next(self._ids)}", atoms, label, source, self)
+        index = self.documents.addTab(doc, label)
+        self.documents.setTabToolTip(index, source)
+        self.documents.setCurrentIndex(index)
+        self.explorer.add_structure(
+            doc.doc_id, f"{label}  ·  {atoms.get_chemical_formula()}", source
+        )
+        log.info(
+            "Opened %s (%s, %d atoms) from %s",
+            label,
+            atoms.get_chemical_formula(),
+            len(atoms),
+            source,
+        )
+        return doc
+
+    def focus_document(self, doc_id: str) -> None:
+        for doc in self.structure_documents():
+            if doc.doc_id == doc_id:
+                self.documents.setCurrentWidget(doc)
+                return
+
+    def close_tab(self, index: int) -> None:
+        widget = self.documents.widget(index)
+        self.documents.removeTab(index)
+        if isinstance(widget, StructureDocument):
+            self.explorer.remove_structure(widget.doc_id)
+            widget.dispose()
+        if widget is not None:
+            widget.deleteLater()
+
+    def close_current_tab(self) -> None:
+        if self.documents.count():
+            self.close_tab(self.documents.currentIndex())
+
+    def _on_current_document_changed(self, _index: int) -> None:
+        doc = self.current_structure()
+        self.properties.show_atoms(doc.atoms if doc else None)
+        self.act_new_calc.setEnabled(doc is not None)
+
+    # ================================================================== commands
+    def import_structure(self, path: str | Path | None = None) -> StructureDocument | None:
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(self, "Import structure", "", STRUCTURE_FILTERS)
+            if not chosen:
+                return None
+            path = chosen
+        path = Path(path)
+        try:
+            atoms = _interim.read_atoms(path)
+        except Exception as exc:
+            log.error("Could not read %s: %s", path, exc)
+            QMessageBox.warning(
+                self,
+                "Import failed",
+                f"Could not read a structure from\n{path}\n\n{exc}\n\n"
+                "Check the file format, or pick the format explicitly in the file dialog filter.",
+            )
+            return None
+        return self.open_structure(atoms, path.name, str(path))
+
+    def open_example(self, name: str) -> StructureDocument:
+        return self.open_structure(_interim.example_structures()[name], name, "built-in example")
+
+    def new_calculation(self) -> None:
+        doc = self.current_structure()
+        if doc is None:
+            QMessageBox.information(self, "No structure", "Open or import a structure first.")
+            return
+        dialog = CalculationSetupDialog(doc.atoms, doc.label, self.settings.pseudo_dirs, self)
+        dialog.exec()
+
+    def open_preferences(self) -> None:
+        dialog = PreferencesDialog(self.settings, self)
+        if dialog.exec():
+            self.set_theme(self.settings.theme)
+            self._update_qe_status()
+
+    def set_theme(self, mode: ThemeMode) -> None:
+        self.settings.theme = mode
+        self.theme_actions[mode].setChecked(True)
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_theme(app, mode)
+        for doc in self.structure_documents():
+            doc.view.redraw(reset_camera=False)
+
+    # ================================================================== events
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls() and any(u.isLocalFile() for u in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                self.import_structure(url.toLocalFile())
+        event.acceptProposedAction()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.settings.q.setValue("window/geometry", self.saveGeometry())
+        self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
+        for doc in self.structure_documents():
+            doc.dispose()
+        self.log_panel.uninstall()
+        super().closeEvent(event)

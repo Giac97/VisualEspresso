@@ -1,0 +1,29 @@
+# Development environment for PWGui (conda-forge only).
+#   conda env create -f environment.yml && conda activate pwgui && pip install -e ".[dev,gui]"
+# Quantum ESPRESSO itself is NOT included: point PWGui at your own build
+# (`pwgui config set qe.bin_dir ...`). CI installs conda-forge `qe` separately.
+name: pwgui
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  # core
+  - numpy>=1.26
+  - ase>=3.23
+  - spglib>=2.1
+  - platformdirs>=4
+  # gui
+  - pyside6>=6.6
+  - pyvista>=0.43
+  - pyvistaqt>=0.11
+  - pyqtgraph>=0.13
+  # dev
+  - pytest>=8
+  - pytest-qt>=4.4
+  - pytest-cov
+  - ruff
+  - mypy
+  - pre-commit
+  - import-linter

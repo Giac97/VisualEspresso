@@ -1,0 +1,117 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and human contributors) working in this repository.
+
+## What this is
+**PWGui** (working name) is an open-source (**GPL-3.0-or-later**) desktop GUI for **Quantum ESPRESSO**, with
+MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
+results analysis.
+- Roadmap and architecture: [`PLAN.md`](PLAN.md).
+- Current milestone: **M0, Foundations**. Its detailed plan is [`docs/implementation/M0.md`](docs/implementation/M0.md).
+  Follow its work-package order (WP1 → WP11) and its API sketches. If the implementation has to deviate, update
+  the plan in the same change.
+- Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
+  SSH or scheduler code until M4 is scheduled.
+
+## Commands
+```bash
+conda env create -f environment.yml && conda activate pwgui   # dev env (conda-forge)
+pip install -e ".[dev,gui]"
+
+pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
+pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
+pytest -m qe                       # integration tests: need pw.x + pseudos (PWGUI_TEST_PSEUDO_DIR)
+pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
+ruff check . && ruff format .      # lint + format
+mypy                               # strict on pwgui.core
+lint-imports                       # core/cli must not import Qt or the GUI
+python tools/check_spdx.py         # SPDX headers
+
+python tools/fetch_qe_defs.py qe-7.5   # vendor upstream .def files for a QE tag
+python tools/build_schema.py           # regenerate committed schema JSON (must be reproducible)
+```
+
+## Architecture rules (non-negotiable)
+- **`pwgui.core` never imports Qt** (PySide6) or any GUI or plotting library. The GUI (`pwgui.gui`) is a thin
+  layer over core APIs. Import-linter enforces this in CI.
+- Every user-visible action is a core API call, so it is scriptable and testable headless. The CLI
+  (`pwgui.cli`) is also a thin wrapper.
+- **Structures are immutable.** Edits return a new `Structure`, with provenance pointing to the parent. `Structure.id`
+  is a content hash.
+- **Input generation is deterministic:** the same inputs give byte-identical `pw.in`. Golden-file tests depend on it.
+- The **QE input schema comes from QE's own `.def` files**. They are parsed by `core/qe/schema/defparser.py` into
+  per-version JSON under `core/qe/schema/data/qe-<ver>/`. Never hand-edit the JSON; fix the parser or the build
+  script. New QE versions are added with the fetch and build tools, never by copying.
+- No global mutable state: pass `Config` explicitly.
+
+## GUI (`src/pwgui/gui/`)
+- The skeleton was built ahead of the M0 core. **`gui/_interim.py`** holds temporary stand-ins for missing core
+  APIs. Each function names the work package that replaces it (`TODO(M0 WPn)`). When that package lands, delete
+  the stand-in and call core. Never add new logic to `_interim.py`.
+- `main_window.py` holds actions, menus and docks. Features that don't exist yet are **disabled actions whose
+  tooltip says "Planned for M…"**, built with `_planned()`. Keep this when adding menus, and enable the action
+  when the feature lands.
+- `dialogs/calc_setup.py` produces `parameters()` as a `{namelist: {var: value}}` mapping, the same shape as
+  `PwCalculation.parameters`. Issues are shown inline under the field (keyed by `"namelist.var"`) and in the
+  issues list.
+- Design: Fusion style, tokens in `theme.py` (light/dark, one accent, semantic colors ≥ 4.5:1). Use the label
+  `role` property (`issue-error`, `muted`, `heading`, …) instead of hard-coded colors. Issue text always carries
+  a prefix ("Error:"), so meaning never depends on color alone. Form pages are at most 720 px wide.
+- `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
+  `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
+- On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. `PWGUI_NO_3D=1`
+  replaces the 3D view with a placeholder (CI, remote sessions).
+- GUI-state settings (layout, theme) use QSettings in `gui/settings.py`. The QE and pseudopotential settings
+  there are interim and move to `pwgui.config.Config` in WP2.
+- Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
+  `plotter.screenshot()` for the VTK view. Keep throw-away screenshot scripts outside the repository.
+
+## Conventions
+- Python ≥ 3.11, `src/` layout, full type hints, frozen dataclasses for value objects.
+- Every source file starts with `# SPDX-License-Identifier: GPL-3.0-or-later`.
+- **Internal units are Å and eV** (forces eV/Å, stress GPa), as in ASE. Convert only at QE boundaries, with the
+  constants in `pwgui/units.py`. Those constants are QE's own values, not CODATA from ASE.
+- Validation problems are `Issue(level, code, message, where)`. Tests assert on the stable `code`, never on the
+  message wording. Writers refuse to emit input when there are error-level issues, unless `force=True`.
+- Dependencies: keep the core light (numpy, ase, spglib, platformdirs). Heavy or optional packages (pymatgen,
+  PySide6, pyvista, phonopy) go in extras and are imported lazily.
+- Error messages for users name the file, variable or kind involved and suggest a fix.
+
+## Quantum ESPRESSO gotchas (learned the hard way, don't relearn them)
+- Write cells with **`ibrav=0`** plus `CELL_PARAMETERS angstrom`, positions in `crystal` with ≥ 10 decimals.
+  pw.x detects symmetry itself; too few digits break symmetry detection.
+- **`data-file-schema.xml` is in Hartree atomic units** (Ha, Ha/bohr, Ha/bohr³), while `pw.out` prints Ry. Don't mix them.
+- **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.
+  Non-periodic directions get k = 1. ASE's `ase.io.espresso` k-spacing uses *no* 2π and rounds differently
+  (CASTEP style), so never use it as a reference.
+- **Species labels (kinds)** are at most 3 characters (`Fe1`, `C_h`). AFM and different U values need distinct
+  kinds. Per-kind arrays (`starting_magnetization`, `Hubbard_*`) are set by kind label in our API and mapped to
+  1-based indices by the writer.
+- Use `ibrav`, `nat`, `ntyp` and `pseudo_dir` as **managed keys** computed by the writer. Users must not set them.
+- Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
+- pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
+  to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
+- The **MPI launcher must be configured explicitly** (`qe.mpirun`) and not taken from `PATH`. On the dev machine,
+  `pw.x` is linked against the system OpenMPI (`/usr/lib64/openmpi`), while `PATH` has conda's `mpirun`.
+- Pass the input with `pw.x -in pw.in`, not `< pw.in`, because some launchers don't forward stdin. Set
+  `OMP_NUM_THREADS=1` unless the user configures threads.
+- When reading UPF files, read **only the `PP_HEADER`** (streamed, regex on attributes). Many files have PP_INFO
+  that isn't valid XML. Suggested cutoffs are often 0, which means unknown. Support UPF v1 too.
+
+## Testing
+- GUI tests (`tests/gui/`, marker `gui`) use pytest-qt, run offscreen, and isolate QSettings into `tmp_path`
+  (see `tests/gui/conftest.py`). They must never touch the user's real settings.
+- Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
+  **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
+- Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos
+  aren't available. Keep them seconds-fast: Si 2-atom SCF takes about 4 s on 2 ranks.
+- Round-trip check: generated `pw.in` → `ase.io.read(format="espresso-in")` must reproduce the structure.
+- Every new validation rule gets a positive and a negative test.
+- Bug fixes start with a failing test.
+
+## Workflow
+- Keep `PLAN.md` (decisions, roadmap) and `docs/implementation/M*.md` in sync with reality. Record decisions with a
+  date in `PLAN.md` §8.
+- Keep changes small and reviewable, one work package or sub-feature at a time. Run ruff, mypy and the unit tests
+  before declaring something done.
+- Commit only when asked. Use Conventional Commit style messages (`feat(qe): …`, `fix(pseudos): …`, `test: …`).

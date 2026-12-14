@@ -1,0 +1,131 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pwgui"
+dynamic = ["version"]
+description = "A graphical environment for Quantum ESPRESSO: build structures, set up, run and analyze calculations"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "PWGui contributors" }]
+keywords = ["quantum espresso", "dft", "materials science", "gui", "pwscf"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=1.26",
+    "ase>=3.23",
+    "spglib>=2.1",
+    "platformdirs>=4",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6>=6.6",
+    "pyvista>=0.43",
+    "pyvistaqt>=0.11",
+    "pyqtgraph>=0.13",
+]
+dev = [
+    "pytest>=8",
+    "pytest-qt>=4.4",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+    "pre-commit",
+    "import-linter",
+]
+
+[project.scripts]
+pwgui = "pwgui.cli.main:main"
+
+[project.gui-scripts]
+pwgui-gui = "pwgui.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "pwgui.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pwgui = [
+    "py.typed",
+    "core/qe/schema/data/**/*.json",
+    "core/qe/schema/defs/**/*",
+    "gui/resources/**/*",
+]
+
+# --------------------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "NPY", "RUF", "PT"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # unicode (Å, ×, …) is intentional in scientific text
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pwgui"]
+
+# --------------------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["pwgui.core.*"]  # WP2: add pwgui.units, pwgui.config, pwgui.errors
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["pwgui.gui.*"]
+disallow_untyped_calls = false  # ASE ships py.typed but many methods are unannotated
+
+[[tool.mypy.overrides]]
+module = ["ase.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*"]
+ignore_missing_imports = true
+
+# --------------------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "qe: needs a working Quantum ESPRESSO installation (pw.x) and test pseudopotentials",
+    "slow: takes more than a few seconds",
+    "gui: needs PySide6 (runs offscreen)",
+]
+qt_api = "pyside6"
+
+# --------------------------------------------------------------------------- import-linter
+[tool.importlinter]
+root_packages = ["pwgui"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core is GUI-free"
+type = "forbidden"
+source_modules = ["pwgui.core", "pwgui.cli"]  # WP2: add pwgui.units, pwgui.config, pwgui.errors
+forbidden_modules = ["pwgui.gui", "PySide6", "pyvista", "pyvistaqt", "pyqtgraph", "matplotlib"]

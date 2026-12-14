@@ -1,0 +1,320 @@
+# PWGui — Implementation Plan
+
+A desktop GUI for Quantum ESPRESSO (QE) that follows the MedeA-VASP workflow:
+**build/import a structure → set up a calculation with sensible defaults → run it
+locally or on a cluster → analyze the results**, with every step recorded and reproducible.
+
+---
+
+## 0. Starting point (this machine, 2026-12-14)
+
+| Item | Status |
+|---|---|
+| QE | v7.5 full suite in `/usr/local/bin` (`pw`, `ph`, `q2r`, `matdyn`, `dos`, `projwfc`, `bands`, `pp`, `average`, `neb`, `hp`, `epsilon`, `turbo_*`, `fs`, `epw`, `wannier90`, …) |
+| MPI | `mpirun` (miniconda), 14 cores, no local scheduler |
+| Python | 3.13 (miniconda): ASE 3.27, pymatgen, spglib 2.7, PySide6 6.12, numpy 2.3, matplotlib 3.10, h5py |
+| Missing | VTK / pyvista / pyvistaqt, pyqtgraph, seekpath, asyncssh/paramiko |
+| Pseudopotentials | `~/espresso/pseudo`: 26 files from mixed libraries (pslibrary PAW/US, PseudoDojo, ONCV) for 17 elements |
+
+---
+
+## 1. Scope: MedeA-VASP features mapped to QE
+
+| MedeA / VASP capability | QE engine | PWGui implementation |
+|---|---|---|
+| Structure import, InfoMaticA databases | — | ASE/pymatgen I/O (CIF, POSCAR, XYZ, QE in/out); online search through **OPTIMADE** (MP, COD, OQMD, Alexandria, …) |
+| Crystal/surface/interface/supercell builders | — | ASE + pymatgen builders behind dialogs (§3.1) |
+| Single point | `pw.x` `scf` | Core recipe |
+| Geometry optimization (ions / cell) | `pw.x` `relax` / `vc-relax` (BFGS, FIRE) | Core recipe |
+| Molecular dynamics | `pw.x` `md` / `vc-md` | Recipe and trajectory viewer |
+| Band structure | `scf` → `bands` → `bands.x` | k-path from seekpath |
+| DOS / PDOS | `scf` → `nscf` → `dos.x`, `projwfc.x` | Recipe and plots |
+| Charge/spin density, potentials, ELF, STM | `pp.x` (`plot_num`) → cube | 3D isosurfaces and slices |
+| Work function | `pp.x` (`plot_num=11`) + `average.x` | Planar average plot, vacuum level detection |
+| Optical properties | `epsilon.x` (IPA), `turbo_lanczos/davidson` | Recipe and ε(ω) plots |
+| Magnetism, SOC, non-collinear | `nspin=2`, `noncolin`, `lspinorb` | Hamiltonian panel |
+| DFT+U (+V) | `HUBBARD` card (QE ≥ 7.1 syntax); `hp.x` for linear-response U | Panel and "compute U" recipe |
+| Hybrid functionals | `input_dft` (HSE, PBE0), ACE | Hamiltonian panel |
+| van der Waals | `vdw_corr` (DFT-D3, TS, MBD, XDM), vdW-DF functionals | Hamiltonian panel |
+| Phonons (MedeA Phonon) | `ph.x` → `q2r.x` → `matdyn.x` (DFPT) | Recipe: dispersion, phonon DOS, thermodynamics; phonopy as an option |
+| Elastic constants (MedeA MT) | Strained cells → `pw.x` stress | Symmetry-reduced strain set and fit to C<sub>ij</sub>, with derived moduli |
+| Equation of state | Volume series → `ev.x` / own fit | Birch–Murnaghan fit, V₀, B₀, B′ |
+| Transition states | `neb.x` (CI-NEB) | Endpoint mapping, interpolation (IDPP), energy profile |
+| Quasi-harmonic thermodynamics | Phonons at several volumes | QHA recipe (later) |
+| Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool | Later |
+| Electron–phonon, Wannier | `ph.x` elph, `epw.x`, `wannier90` | Out of scope for v1 |
+| JobServer / TaskServer | — | Local, SSH, Slurm/PBS backends (§3.7) |
+| Flowcharts | — | Workflow engine, then a visual editor (§3.6) |
+
+---
+
+## 2. Architecture
+
+### 2.1 Technology choices (recommended)
+
+| Concern | Choice | Why |
+|---|---|---|
+| Language | Python ≥ 3.11 | Ecosystem (ASE, pymatgen, spglib, seekpath, phonopy) does most of the science plumbing |
+| GUI toolkit | **PySide6** (Qt 6) | Already installed, LGPL, native desktop, mature docking and model/view |
+| 3D viewer | **VTK via pyvistaqt** | Isosurfaces (marching cubes), slices, picking and large systems out of the box. Writing an OpenGL renderer from scratch would cost months. |
+| 2D plots | **pyqtgraph** for interactive/live, **matplotlib** for publication export | pyqtgraph stays fast during live SCF monitoring; matplotlib gives print-quality output |
+| Structures | ASE `Atoms` as in-memory model; pymatgen for builders and analysis | Avoid writing a third structure class |
+| Symmetry / k-paths | spglib, **seekpath** | Standardized cells and paths consistent with each other |
+| Persistence | SQLite (SQLAlchemy or plain `sqlite3`) and a job directory tree | Zero-admin, one file per project |
+| Remote | System **OpenSSH with ControlMaster** (or asyncssh) | Respects `~/.ssh/config`, jump hosts and **2FA clusters**: the user authenticates once per session |
+| Packaging | `pyproject.toml`, conda env; later a conda package or AppImage | Conda gets VTK/Qt/MPI consistent |
+
+**Not recommended for v1:** AiiDA as the backend. Its provenance model is excellent but heavy for a single-user desktop app, and it would put a daemon in front of every interaction. Keep the data model AiiDA-compatible enough that an exporter can be added later. Also skip a web (Jupyter/AiiDAlab) front end: the AiiDAlab QE app already covers that space.
+
+### 2.2 Layering
+
+The **core never imports Qt**. Everything the GUI does is a call into a Python API, so it is
+scriptable, testable headless, and reproducible (the equivalent of a MedeA flowchart is a Python
+or JSON description).
+
+```
+pwgui/
+├── core/                      # pure Python, no Qt
+│   ├── structure/             # model wrapper, I/O, symmetry, builders, OPTIMADE client
+│   ├── qe/
+│   │   ├── schema/            # parsed INPUT_PW/PH/PP/... definitions (namelists, cards, types, defaults, docs)
+│   │   ├── inputs.py          # typed namelist model, writer
+│   │   ├── parsers/           # stdout (live), data-file-schema.xml (final), post-processing outputs
+│   │   ├── pseudos.py         # UPF library indexing, families, cutoffs
+│   │   ├── presets.py         # precision levels, smart defaults
+│   │   └── validate.py        # pre-flight checks
+│   ├── workflows/             # task graph engine and recipes (scf, relax, bands, dos, phonon, eos, elastic, neb, convergence)
+│   ├── jobs/                  # backends: local, ssh, slurm, pbs; job state machine; script templates
+│   └── project/               # SQLite schema, file layout, provenance
+├── gui/                       # PySide6
+│   ├── main_window.py         # docks: project tree, 3D view, properties, job monitor, log
+│   ├── viewer3d/              # pyvistaqt structure and volumetric rendering
+│   ├── builders/              # dialogs: crystal, supercell, surface, interface, defect, molecule
+│   ├── calc_setup/            # MedeA-style calculation panel (tabs), expert editor, input preview
+│   ├── jobs/                  # monitor, queue view, remote file browser
+│   └── analysis/              # bands, DOS, phonons, EOS, elastic, NEB, MD, convergence plots
+├── cli/                       # `pwgui run workflow.json`, `pwgui status`, …
+└── tests/
+```
+
+---
+
+## 3. Core subsystems
+
+### 3.1 Structure model and builders
+- **Model:** ASE `Atoms` plus metadata (provenance, tags, per-site magnetic moment, Hubbard species, constraints).
+  Each edit creates a new immutable structure version, so a calculation always points to the exact structure it used.
+- **I/O:** CIF, POSCAR/CONTCAR, XYZ/extXYZ, QE input/output (read *and* write), cube, XSF.
+- **Database search:** OPTIMADE client with a filter builder (elements, nelements, space group) and a results table
+  with preview. Add an optional Materials Project API key for MP-specific data such as energies above hull.
+- **Builders, in priority order:**
+  1. Crystal from space group plus Wyckoff positions (`ase.spacegroup.crystal`)
+  2. Supercell / transformation matrix; conventional ↔ primitive (spglib)
+  3. Surface slab: Miller indices, layers, vacuum, termination choice, fixed bottom layers (pymatgen `SlabGenerator`)
+  4. Substitution / vacancy / interstitial defects; symmetry-inequivalent site enumeration
+  5. Adsorbates on slabs (pymatgen `AdsorbateSiteFinder`)
+  6. Interfaces / heterostructures with strain matching (pymatgen `CoherentInterfaceBuilder`)
+  7. Molecules (ASE `g2`, SMILES through RDKit as an optional dependency)
+  8. Amorphous / random packing (later)
+- **Editing in the 3D view:** select, move, delete, replace element, measure distances and angles, set constraints.
+
+### 3.2 QE input model, driven by the official schema
+QE describes every input in helpdoc `.def` files (`PW/Doc/INPUT_PW.def`, `PHonon/Doc/INPUT_PH.def`,
+`PP/Doc/INPUT_PP.def`, …), which helpdoc also renders to XML. Ship the XML for the supported QE versions, parse it
+once into a JSON schema of namelists, variables, types, defaults, allowed values and doc text, and use it to:
+- **Auto-generate the "Expert" editor**: every variable, grouped by namelist, with help tooltips copied from the official docs.
+- **Validate** types and allowed values before writing.
+- **Track QE versions**: a diff between schemas shows new or removed keywords, so PWGui can support 7.x without hand edits.
+
+Write cells with `ibrav = 0` and explicit `CELL_PARAMETERS`, and positions in crystal coordinates. pw.x still detects
+the symmetry, and this avoids the ibrav/celldm convention traps. Keep the **"raw input" escape hatch**: users can edit
+the final text, and the edit is stored as an explicit override.
+
+### 3.3 Pseudopotential library
+- Index any directory of UPF files. From the UPF header, read the element, functional, type (NC/US/PAW), valence,
+  relativistic/SOC support and the suggested cutoffs when present.
+- **Families:** built-in definitions for SSSP Efficiency/Precision (with their per-element recommended
+  `ecutwfc`/`ecutrho`), PseudoDojo (standard/stringent, with their hints), and pslibrary. Add a download manager for these.
+- **User family:** pick per element from the local library. `~/espresso/pseudo` already mixes pslibrary, Dojo and ONCV
+  files, so the UI must flag inconsistent functionals across species and SOC requirements.
+- Cutoff rule: take the maximum of the per-element recommendations. `ecutrho` = 4× `ecutwfc` for an all-NC set and
+  8×–12× when any US/PAW species is present, unless the family says otherwise.
+
+### 3.4 Smart defaults ("MedeA precision levels")
+One **Precision** selector (Low / Normal / High / Accurate) drives several parameters together:
+
+| Parameter | How it's chosen |
+|---|---|
+| `ecutwfc`, `ecutrho` | Family recommendation × level factor (e.g. 0.8 / 1.0 / 1.2 / 1.4) |
+| k-mesh | From a k-spacing (e.g. 0.30 / 0.20 / 0.15 / 0.10 Å⁻¹ including 2π). Treat vacuum directions automatically (k = 1). Show the resulting mesh live. |
+| `conv_thr` | Scaled per atom |
+| Force/energy thresholds | Tightened with the level |
+| Smearing | Default `mv`/`cold` at 0.01 Ry. Offer a "Fixed occupations (insulator)" switch. |
+
+Other defaults:
+- **Magnetism helper:** suggests `nspin=2` with reasonable `starting_magnetization` for Fe/Co/Ni/Mn/Cr/…, and
+  AFM patterns via per-site moments, which generate the extra species pw.x needs automatically.
+- **Hubbard helper:** U values from a built-in table (e.g. MP-like defaults), or computed with the `hp.x` recipe.
+- **Parallelization helper:** suggests `-nk` from the k-point count and cores, and `-nd` for large systems.
+
+### 3.5 Output parsing
+- **Live:** tail `pw.x` stdout and parse the SCF accuracy per iteration, total energy, forces, stress, cell and ionic
+  steps, then stream them to the job monitor plots.
+- **Final:** parse `prefix.save/data-file-schema.xml` (stable since QE 6.x): energies, eigenvalues, occupations,
+  Fermi level, forces, stress, magnetization, symmetries. The XML is more robust than scraping stdout.
+- **Post-processing:** `bands.x`/`projwfc.x` outputs (including `pdos_atm*` files), `dos.x`, `matdyn` `.freq`/`.dos`,
+  cube/XSF volumes, `neb.x` `.dat`/`.path`, MD trajectories.
+- **Error classification:** SCF not converged, BFGS failure, `S matrix not positive definite`, `too many bands
+  are occupied`, walltime, out of memory, missing pseudo. Each class maps to an automatic restart handler (§3.6).
+
+### 3.6 Workflow engine and recipes
+- **Model:** a *Workflow* is a DAG of *Tasks*. A task has a typed input (structure, parameters, parent outputs) and a
+  typed output (parsed results and files). Everything is serialized to JSON in the project DB, which gives provenance:
+  any result traces back to the inputs and code version that produced it.
+- **Execution:** tasks become *Jobs* (§3.7). Consecutive tasks with the same resources can be **fused into one batch
+  script** (e.g. scf → nscf → projwfc in one allocation), which avoids queue waits on clusters.
+- **Error handlers** (custodian/AiiDA style), as bounded retries:
+  - SCF not converged → lower `mixing_beta`, switch `mixing_mode`, restart from the charge density
+  - Walltime hit → restart from the last geometry or charge density
+  - BFGS failure → restart from the last geometry, optionally switching to FIRE
+- **v1 recipes:** SCF · Relax · VC-relax · Bands · DOS/PDOS · Charge density/ELF · Work function ·
+  **Convergence test (ecut and k-points)** · EOS · Elastic constants · Phonons (DFPT) · NEB · MD.
+- **Visual flowchart editor:** a later milestone. Build it as a view over the same DAG model, so recipes and
+  user-built flows are the same object.
+
+### 3.7 Job execution backends
+A single interface: `submit(job) → id`, `status(id)`, `cancel(id)`, `fetch(job)`, `logs(job)`.
+- **Local:** detached process (`mpirun -np N pw.x -nk K -in …`) with a PID file. Jobs survive closing the GUI, and
+  the GUI reattaches on start.
+- **SSH plus scheduler:** Slurm first, PBS/LSF later. Job script templates are Jinja files per cluster profile
+  (modules, partitions, account, MPI launcher). Stage files with rsync over the multiplexed SSH connection.
+  Poll `squeue`/`sacct`, and fetch outputs selectively (skip wavefunctions unless they're needed).
+- **Cluster profiles:** host, scratch path, QE module/path, default resources, pseudo directory on the remote side.
+- **Driver:** while the GUI is open, it advances workflows. An optional headless `pwgui daemon` (or a cron entry)
+  advances them when it's closed. Because all state is in SQLite, both can run safely with file locking.
+
+### 3.8 Project storage
+```
+MyProject.pwgui/
+├── project.sqlite          # structures, calculations, workflows, jobs, results (JSON), tags
+├── structures/             # immutable structure versions (extXYZ/CIF)
+└── jobs/<uuid>/            # inputs, outputs, parsed.json, job script; large files can be pruned
+```
+Store parsed results as JSON in the DB, so tables and plots don't re-parse output. The raw files remain the source of truth.
+
+---
+
+## 4. GUI design
+
+**Main window** (dockable panes, as in MedeA):
+- **Left:** project tree, with Structures → Calculations → Results, and a Jobs queue.
+- **Center:** tabbed documents: 3D structure views, analysis plots, input previews.
+- **Right:** a context property panel (selected atom or structure info, symmetry, cell, density).
+- **Bottom:** log, live job output, and a Python console for power users (`qtconsole`, optional).
+
+**Calculation setup panel**, the heart of the app. It mirrors MedeA's VASP dialog, with a live input preview:
+
+| Tab | Contents |
+|---|---|
+| Calculation | Type (single point / relax / vc-relax / MD / bands / DOS / phonons / elastic / EOS / NEB / convergence), title |
+| Hamiltonian | Functional, spin (none / collinear / non-collinear / SOC), DFT+U, vdW, hybrid settings, charge, external field |
+| Precision | Precision level, cutoffs (auto/override), k-spacing ↔ mesh, smearing |
+| SCF | Mixing, `conv_thr`, `electron_maxstep`, diagonalization, number of bands |
+| Relaxation / MD | Thresholds, algorithm, cell DOFs, target pressure, constraints, temperature and thermostat, time step |
+| Properties | Checkboxes that append post-processing tasks: bands, DOS, PDOS, density, ELF, work function, Löwdin charges |
+| Pseudopotentials | Family selector, per-element override, warnings |
+| Resources | Target (local / cluster profile), MPI ranks, pools, walltime, memory estimate |
+| Expert | Schema-generated namelist editor, plus raw text override |
+
+Validation runs on every change and shows inline warnings, with blocking errors kept separate from advisory warnings.
+
+**Analysis viewers:**
+- **Bands:** fat bands from PDOS projections, spin up/down, Fermi alignment, gap (direct/indirect), effective
+  masses at band edges.
+- **DOS/PDOS:** sum by element, site or orbital, with spin polarization.
+- **Volumetric:** isosurfaces (density, spin density, ELF, difference density), slice planes, line profiles,
+  planar average.
+- **Phonons:** dispersion with mode animation in 3D, phonon DOS, thermodynamic functions (F, S, C<sub>v</sub>).
+- **EOS and elastic:** fit plots, a C<sub>ij</sub> matrix table with stability check, Voigt/Reuss/Hill moduli.
+- **NEB:** energy profile and image animation.
+- **MD:** energy and temperature traces, trajectory player, RDF and MSD.
+- **Comparison table:** any parsed quantity across many calculations, for convergence studies and screening.
+- **Export:** PNG/SVG/PDF figures, CSV data, structures, and full input decks for publication SI.
+
+---
+
+## 5. Roadmap
+
+Effort is in person-weeks of focused work for one developer. These are rough, ±50%.
+
+| # | Milestone | Deliverables | Done when | Effort |
+|---|---|---|---|---|
+| M0 | **Foundations** | Repo, packaging, CI; schema parser for INPUT_PW/PH/PP; pseudo indexer; ASE-based structure model; `pw.x` input writer and validator; minimal local runner and XML results; **input-deck export**; SQLite project; CLI | Can generate a valid `pw.x` input for Si from Python or the CLI, run it, read the results, and export a portable deck. See [`docs/implementation/M0.md`](docs/implementation/M0.md). | 2–3 |
+| M1 | **MVP: SCF/relax locally** *(GUI skeleton already built: main window, 3D viewer, setup dialog)* | Main window; 3D structure viewer (pyvistaqt); CIF/POSCAR import; calc panel (Calculation, Hamiltonian basics, Precision, Pseudos, Resources); local backend; live SCF plot; results summary | A user goes from CIF to relaxed structure and energy without touching a text file | 5–7 |
+| M2 | **Electronic structure** | Workflow engine v1; bands (seekpath), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance | 4–6 |
+| M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function | 3–5 |
+| M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
+| M5 | **Mechanical and thermodynamic properties** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x` | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs | 3–5 |
+| M6 | **Phonons and NEB** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer | Si phonon dispersion; NEB of vacancy migration | 4–6 |
+| M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets; comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
+| M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
+
+**MVP (M0–M2):** about 3–4 months part-time, or 11–16 weeks full-time.
+**Feature parity with the MedeA-VASP core:** roughly M0–M6.
+
+---
+
+## 6. Testing strategy
+- **Unit:** schema parsing, input writer, and the writer → `ase.io.read(espresso-in)` round trip; parsers against golden
+  output files from QE 7.2–7.5; k-spacing → mesh; cutoff selection; strain sets for each Laue class.
+- **Integration with real QE:** a tiny fast suite (Si 2 atoms, Al 1 atom, Fe bcc spin-polarized, H₂ molecule) where
+  each recipe runs in seconds on 2 cores. Run nightly in CI with a QE container.
+- **Physics regression:** compare against published or reference values (lattice constants, bulk moduli, gaps at the
+  given functional, phonon frequencies at Γ/X) with tolerances.
+- **GUI:** `pytest-qt` for panel logic, such as "selecting SOC forces non-collinear and flags non-FR pseudos". Keep
+  the GUI thin so most of the logic is tested in core.
+
+---
+
+## 7. Risks and pitfalls
+
+| Risk | Mitigation |
+|---|---|
+| Scope: MedeA represents decades of work | Strict milestones; recipes before the flowchart editor; reuse ASE/pymatgen/phonopy |
+| k-path vs cell mismatch: seekpath may return a different standardized primitive cell | Run the scf for a bands workflow **on seekpath's cell**, or transform the path. Never mix the two silently. |
+| Pseudo inconsistency (mixed functionals, missing SOC/FR pseudos) | Validation layer blocks the run with clear messages |
+| QE keyword drift between versions (e.g. the new `HUBBARD` card) | Version-tagged schemas; detect the QE version from `pw.x` and gate features on it |
+| 3D performance for big cells and volumetric data | VTK, level-of-detail; downsample cubes for previews |
+| Remote auth (2FA, jump hosts) | OpenSSH ControlMaster instead of a library re-implementing auth |
+| Long-running workflows vs GUI lifecycle | Persistent state in SQLite, reattach logic, optional daemon |
+| Naming: **"PWgui" is already the name of QE's official Tcl/Tk input-file GUI** (by A. Kokalj) | Choose a distinct name before release. Avoid MedeA/VASP trademarks in the name. |
+
+---
+
+## 8. Decisions
+
+### Made (2026-12-14)
+1. **Audience:** a public, open-source project. Code, docs and packaging are written for outside contributors and users.
+2. **License:** **GPL-3.0-or-later**. This also lets the repository vendor QE's GPL `.def` input-definition files.
+3. **Compute targets:** **local execution only for now**. Every calculation can also be **exported as a
+   self-contained input deck** (inputs, optionally the pseudopotentials, `run.sh`, and a Slurm job-script template)
+   to run elsewhere by hand. Remote backends (M4) are deferred, but the job-backend interface (§3.7) stays, so
+   adding them later doesn't need a redesign.
+4. **Starting point:** M0. The detailed plan is in [`docs/implementation/M0.md`](docs/implementation/M0.md).
+
+### Still open (not needed for M0)
+- **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
+- **Phonons:** DFPT only, or also phonopy finite displacements?
+- **Final project name:** "PWgui" clashes with QE's Tcl/Tk tool. The Python package name `pwgui` is a working name;
+  renaming before the first public release is cheap, after it's expensive.
+
+---
+
+## 9. Prior art worth studying
+- **QE PWgui** (Tcl/Tk): schema-driven input editing. It's the precedent for §3.2.
+- **BURAI** (Java): a full QE GUI with builder, viewer and band/DOS plots. Good UX reference; development has stalled.
+- **AiiDAlab QE app**: Jupyter-based wizard. Good reference for protocols and defaults (fast/moderate/precise).
+- **aiida-quantumespresso**: workflows, protocols and error handlers to borrow logic from.
+- **custodian** (pymatgen): error-handler patterns.
+- **XCrySDen, VESTA**: visualization conventions users expect.
+- **SSSP, Materials Cloud SeeK-path**: verified defaults and k-paths.

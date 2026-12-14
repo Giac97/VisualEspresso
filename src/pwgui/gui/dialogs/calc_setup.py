@@ -1,0 +1,739 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""pw.x calculation setup dialog (MedeA-style sections plus a live input preview).
+
+Layout:
+    ┌ sections ────────┬ page ───────────────────┐ ┌ input preview ┐
+    │ Calculation      │ form for the selected   │ │               │
+    │ Hamiltonian      │ section (≤ 720 px wide) │ │ issues list   │
+    │ Precision … Expert│                         │ │               │
+    └──────────────────┴─────────────────────────┘ └───────────────┘
+    [Copy input]                     [Export deck…] [Run] [Close]
+
+UX rules: every field has a visible label with units. Issues are shown next to the field they
+concern (text prefix, not color alone) and summarized in the issues list. Advanced settings
+live in later sections (progressive disclosure), and every pw.x variable will be reachable in
+"Expert" (WP3).
+
+The widgets produce ``parameters()``, a ``{namelist: {variable: value}}`` mapping. That mapping has
+the shape of ``PwCalculation.parameters`` (M0 WP6). Preview and validation go through
+:mod:`pwgui.gui._interim` until the core writer and validator exist.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from ase import Atoms
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QDoubleValidator, QGuiApplication, QStandardItemModel
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pwgui.gui import _interim
+from pwgui.gui.theme import monospace_font
+
+# (value, label, milestone). A milestone marks an entry that is shown but not available yet.
+CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
+    ("scf", "Single point energy (scf)", None),
+    ("relax", "Geometry optimization (relax)", None),
+    ("vc-relax", "Geometry + cell optimization (vc-relax)", None),
+    ("md", "Molecular dynamics (md)", None),
+    ("vc-md", "Variable-cell molecular dynamics (vc-md)", None),
+    ("bands", "Band structure", "M2"),
+    ("dos", "Density of states / PDOS", "M2"),
+    ("convergence", "Convergence test (cutoff, k-points)", "M5"),
+    ("eos", "Equation of state", "M5"),
+    ("elastic", "Elastic constants", "M5"),
+    ("phonons", "Phonons (DFPT)", "M6"),
+    ("neb", "Transition state (NEB)", "M6"),
+]
+RELAX_TYPES = {"relax", "vc-relax"}
+MD_TYPES = {"md", "vc-md"}
+CELL_TYPES = {"vc-relax", "vc-md"}
+
+FUNCTIONALS = [
+    ("", "From pseudopotentials"),
+    ("pbe", "PBE"),
+    ("pbesol", "PBEsol"),
+    ("pz", "LDA (Perdew–Zunger)"),
+    ("revpbe", "revPBE"),
+    ("hse", "HSE06 (hybrid)"),
+    ("pbe0", "PBE0 (hybrid)"),
+]
+SPIN_MODES = [
+    ("none", "Non-spin-polarized"),
+    ("collinear", "Spin-polarized (collinear)"),
+    ("noncollinear", "Non-collinear"),
+    ("soc", "Non-collinear + spin–orbit"),
+]
+VDW = [
+    ("", "None"),
+    ("dft-d3", "Grimme D3"),
+    ("ts", "Tkatchenko–Scheffler"),
+    ("mbd", "MBD"),
+    ("xdm", "XDM"),
+]
+PRECISION_LEVELS = [  # label, cutoff factor, k-spacing (1/Å incl. 2π), conv_thr per atom
+    ("Low", 0.8, 0.30, 1e-7),
+    ("Normal", 1.0, 0.20, 1e-9),
+    ("High", 1.2, 0.15, 1e-10),
+    ("Accurate", 1.4, 0.10, 1e-11),
+]
+PAGE_MAX_WIDTH = 720  # px; long form rows are hard to scan
+BASE_ECUTWFC, BASE_ECUTRHO = 40.0, 320.0  # until pseudo-based recommendations exist (WP5)
+
+
+def _combo(items: list[tuple[str, str]], parent: QWidget) -> QComboBox:
+    combo = QComboBox(parent)
+    for value, label in items:
+        combo.addItem(label, value)
+    return combo
+
+
+def _dspin(
+    lo: float, hi: float, val: float, step: float, decimals: int, parent: QWidget
+) -> QDoubleSpinBox:
+    box = QDoubleSpinBox(parent)
+    box.setRange(lo, hi)
+    box.setDecimals(decimals)
+    box.setSingleStep(step)
+    box.setValue(val)
+    return box
+
+
+def _ispin(lo: int, hi: int, val: int, parent: QWidget) -> QSpinBox:
+    box = QSpinBox(parent)
+    box.setRange(lo, hi)
+    box.setValue(val)
+    return box
+
+
+class CalculationSetupDialog(QDialog):
+    def __init__(
+        self,
+        atoms: Atoms,
+        label: str,
+        pseudo_dirs: list[Path],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.atoms = atoms
+        self.pseudo_dirs = pseudo_dirs
+        self.elements = list(dict.fromkeys(atoms.get_chemical_symbols()))
+        self.setWindowTitle(f"New pw.x calculation: {label}")
+        self.resize(1260, 780)
+        self._issue_labels: dict[str, QLabel] = {}
+
+        # Section sidebar + stacked pages: scales to many sections without tab overflow.
+        self.nav = QListWidget(self)
+        self.nav.setAccessibleName("Sections")
+        self.nav.setFixedWidth(170)
+        self.nav.setProperty("role", "nav")
+        self.pages = QStackedWidget(self)
+        for title, page in [
+            ("Calculation", self._tab_calculation(label)),
+            ("Hamiltonian", self._tab_hamiltonian()),
+            ("Precision", self._tab_precision()),
+            ("SCF", self._tab_scf()),
+            ("Relaxation & MD", self._tab_dynamics()),
+            ("Properties", self._tab_properties()),
+            ("Pseudopotentials", self._tab_pseudos()),
+            ("Resources", self._tab_resources()),
+            ("Expert", self._tab_expert()),
+        ]:
+            self.nav.addItem(title)
+            self.pages.addWidget(page)
+        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+        sections = QWidget(self)
+        row = QHBoxLayout(sections)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.nav)
+        row.addWidget(self.pages, 1)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        splitter.addWidget(sections)
+        splitter.addWidget(self._preview_pane())
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([760, 500])
+        splitter.setChildrenCollapsible(False)
+
+        self.buttons = QDialogButtonBox(self)
+        self.copy_button = QPushButton("Copy Input", self)
+        self.copy_button.clicked.connect(self._copy_input)
+        self.export_button = QPushButton("Export Deck…", self)
+        self.export_button.setEnabled(False)
+        self.export_button.setToolTip("Write a portable input deck. Arrives with M0 WP8.")
+        self.run_button = QPushButton("Run", self)
+        self.run_button.setEnabled(False)
+        self.run_button.setToolTip("Run pw.x locally. Arrives with M0 WP7.")
+        self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.buttons.addButton(self.export_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.buttons.addButton(self.run_button, QDialogButtonBox.ButtonRole.AcceptRole)
+        self.buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        self.buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(self.buttons)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self.refresh)
+        self._connect_all()
+        self._apply_precision_level()
+        self._on_calc_type_changed()
+        self._on_occupations_changed()
+        self.refresh()
+
+    # ================================================================== helpers
+    def _field(
+        self, form: QFormLayout, label: str, widget: QWidget, key: str | None = None
+    ) -> QWidget:
+        """Add a labelled row; if ``key`` is given, an inline issue label sits under the widget."""
+        if key is None:
+            form.addRow(label, widget)
+            return widget
+        holder = QWidget(widget.parentWidget())
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        column.addWidget(widget)
+        issue = QLabel(holder)
+        issue.setWordWrap(True)
+        issue.hide()
+        column.addWidget(issue)
+        self._issue_labels[key] = issue
+        form.addRow(label, holder)
+        return widget
+
+    @staticmethod
+    def _page(*widgets: QWidget | QFormLayout) -> QWidget:
+        # Forms keep a readable width instead of stretching across wide dialogs.
+        page = QWidget()
+        content = QWidget(page)
+        content.setMaximumWidth(PAGE_MAX_WIDTH)
+        column = QVBoxLayout(content)
+        column.setContentsMargins(12, 12, 12, 12)
+        column.setSpacing(10)
+        for w in widgets:
+            if isinstance(w, QFormLayout):
+                column.addLayout(w)
+            else:
+                column.addWidget(w)
+        column.addStretch(1)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(content, 0, Qt.AlignmentFlag.AlignLeft)
+        return page
+
+    @staticmethod
+    def _note(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setProperty("role", "muted")
+        return label
+
+    # ================================================================== section pages
+    def _tab_calculation(self, label: str) -> QWidget:
+        form = QFormLayout()
+        self.calc_type = QComboBox()
+        model = self.calc_type.model()
+        assert isinstance(model, QStandardItemModel)
+        for value, text, milestone in CALCULATION_TYPES:
+            self.calc_type.addItem(
+                text if milestone is None else f"{text}  (planned, {milestone})", value
+            )
+            if milestone is not None:
+                model.item(self.calc_type.count() - 1).setEnabled(False)
+        self._field(form, "Calculation type", self.calc_type)
+        self.title_edit = QLineEdit(label)
+        self._field(form, "Title", self.title_edit)
+        self.prefix_edit = QLineEdit("pwgui")
+        self._field(form, "Prefix", self.prefix_edit, "control.prefix")
+        return self._page(
+            form,
+            self._note(
+                "Workflows that chain several QE programs (bands, DOS, phonons, …) are listed but "
+                "not "
+                "available yet; the milestone in which each arrives is shown."
+            ),
+        )
+
+    def _tab_hamiltonian(self) -> QWidget:
+        form = QFormLayout()
+        self.functional = _combo(FUNCTIONALS, self)
+        self._field(form, "Exchange–correlation", self.functional, "system.input_dft")
+        self.spin = _combo(SPIN_MODES, self)
+        self._field(form, "Spin treatment", self.spin, "system.nspin")
+        self.vdw = _combo(VDW, self)
+        self._field(form, "van der Waals correction", self.vdw)
+        self.charge = _dspin(-20, 20, 0, 1, 2, self)
+        self._field(form, "Total charge (e)", self.charge)
+        self.hubbard = QCheckBox("DFT+U (Hubbard corrections)")
+        self.hubbard.setEnabled(False)
+        self.hubbard.setToolTip("HUBBARD card editor and hp.x linear response arrive with M1/M5.")
+        return self._page(form, self.hubbard)
+
+    def _tab_precision(self) -> QWidget:
+        form = QFormLayout()
+        self.precision = QComboBox()
+        for name, *_ in PRECISION_LEVELS:
+            self.precision.addItem(name)
+        self.precision.setCurrentIndex(1)
+        self._field(form, "Precision level", self.precision)
+        self.ecutwfc = _dspin(5, 500, BASE_ECUTWFC, 5, 1, self)
+        self._field(form, "Wavefunction cutoff, ecutwfc (Ry)", self.ecutwfc, "system.ecutwfc")
+        self.ecutrho = _dspin(20, 4000, BASE_ECUTRHO, 20, 1, self)
+        self._field(form, "Density cutoff, ecutrho (Ry)", self.ecutrho, "system.ecutrho")
+        self.kspacing = _dspin(0.03, 1.5, 0.20, 0.01, 3, self)
+        self._field(form, "k-point spacing (1/Å, incl. 2π)", self.kspacing)
+        self.kmesh_label = QLabel()
+        self._field(form, "k-point mesh", self.kmesh_label, "kpoints")
+
+        occ = QFormLayout()
+        self.occupations = _combo(
+            [
+                ("smearing", "Smearing (metals, safe default)"),
+                ("fixed", "Fixed (insulators)"),
+                ("tetrahedra_opt", "Optimized tetrahedra (DOS)"),
+            ],
+            self,
+        )
+        self._field(occ, "Method", self.occupations, "system.occupations")
+        self.smearing = _combo(
+            [
+                ("mv", "Marzari–Vanderbilt (cold)"),
+                ("gaussian", "Gaussian"),
+                ("mp", "Methfessel–Paxton"),
+                ("fd", "Fermi–Dirac"),
+            ],
+            self,
+        )
+        self._field(occ, "Smearing", self.smearing)
+        self.degauss = _dspin(0, 0.2, 0.01, 0.002, 4, self)
+        self._field(occ, "Width, degauss (Ry)", self.degauss, "system.degauss")
+        box = QGroupBox("Occupations")
+        box.setLayout(occ)
+        return self._page(
+            form,
+            box,
+            self._note(
+                "The precision level sets cutoffs, k-point spacing and SCF threshold together. "
+                "Cutoffs "
+                "will follow the selected pseudopotentials' recommendations once the "
+                "pseudopotential "
+                "library is available (WP5)."
+            ),
+        )
+
+    def _tab_scf(self) -> QWidget:
+        form = QFormLayout()
+        self.conv_thr = QLineEdit("1e-9")
+        validator = QDoubleValidator(0.0, 1.0, 20, self.conv_thr)
+        validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
+        self.conv_thr.setValidator(validator)
+        self._field(
+            form, "Convergence threshold, conv_thr (Ry)", self.conv_thr, "electrons.conv_thr"
+        )
+        self.mixing_beta = _dspin(0.01, 1.0, 0.4, 0.05, 2, self)
+        self._field(form, "Mixing factor, mixing_beta", self.mixing_beta)
+        self.mixing_mode = _combo(
+            [
+                ("plain", "Plain (bulk)"),
+                ("TF", "Thomas–Fermi"),
+                ("local-TF", "Local Thomas–Fermi (surfaces, inhomogeneous)"),
+            ],
+            self,
+        )
+        self._field(form, "Mixing mode", self.mixing_mode)
+        self.maxstep = _ispin(1, 10000, 100, self)
+        self._field(form, "Maximum SCF iterations", self.maxstep)
+        self.diago = _combo(
+            [
+                ("david", "Davidson"),
+                ("ppcg", "PPCG"),
+                ("paro", "ParO"),
+                ("cg", "Conjugate gradient"),
+                ("rmm-davidson", "RMM-DIIS + Davidson"),
+            ],
+            self,
+        )
+        self._field(form, "Diagonalization", self.diago)
+        return self._page(form)
+
+    def _tab_dynamics(self) -> QWidget:
+        relax = QFormLayout()
+        self.forc_conv_thr = _dspin(1e-5, 1e-1, 1e-3, 1e-4, 5, self)
+        self._field(relax, "Force threshold (Ry/bohr)", self.forc_conv_thr)
+        self.etot_conv_thr = _dspin(1e-7, 1e-1, 1e-4, 1e-5, 7, self)
+        self._field(relax, "Energy threshold (Ry)", self.etot_conv_thr)
+        self.ion_dynamics = _combo(
+            [("bfgs", "BFGS"), ("fire", "FIRE"), ("damp", "Damped dynamics")], self
+        )
+        self._field(relax, "Algorithm", self.ion_dynamics)
+        self.cell_dofree = _combo(
+            [
+                ("all", "All cell parameters"),
+                ("ibrav", "Keep Bravais lattice"),
+                ("shape", "Shape only (fixed volume)"),
+                ("volume", "Volume only"),
+                ("2Dxy", "In-plane only (2D)"),
+            ],
+            self,
+        )
+        self._field(relax, "Cell degrees of freedom", self.cell_dofree)
+        self.press = _dspin(-1e5, 1e5, 0.0, 1.0, 2, self)
+        self._field(relax, "Target pressure (kbar)", self.press)
+        self.relax_box = QGroupBox("Relaxation")
+        self.relax_box.setLayout(relax)
+
+        md = QFormLayout()
+        self.dt = _dspin(1, 200, 20, 1, 1, self)
+        self._field(md, "Time step (Ry a.u., 1 = 0.0484 fs)", self.dt)
+        self.nstep = _ispin(1, 1_000_000, 100, self)
+        self._field(md, "Number of steps", self.nstep)
+        self.thermostat = _combo(
+            [
+                ("not_controlled", "None (NVE)"),
+                ("svr", "Stochastic velocity rescaling"),
+                ("berendsen", "Berendsen"),
+                ("andersen", "Andersen"),
+            ],
+            self,
+        )
+        self._field(md, "Thermostat", self.thermostat)
+        self.tempw = _dspin(0, 10000, 300, 10, 1, self)
+        self._field(md, "Temperature (K)", self.tempw)
+        self.md_box = QGroupBox("Molecular dynamics")
+        self.md_box.setLayout(md)
+        return self._page(self.relax_box, self.md_box)
+
+    def _tab_properties(self) -> QWidget:
+        box = QGroupBox("Post-processing after the SCF")
+        column = QVBoxLayout(box)
+        for text, milestone in [
+            ("Band structure (automatic high-symmetry path)", "M2"),
+            ("Density of states", "M2"),
+            ("Projected DOS / Löwdin charges", "M2"),
+            ("Charge and spin density", "M2"),
+            ("Electron localization function", "M2"),
+            ("Work function (slabs)", "M2"),
+        ]:
+            check = QCheckBox(f"{text}  (planned, {milestone})")
+            check.setEnabled(False)
+            column.addWidget(check)
+        return self._page(box)
+
+    def _tab_pseudos(self) -> QWidget:
+        self.pseudo_table = QTableWidget(len(self.elements), 2)
+        self.pseudo_table.setHorizontalHeaderLabels(["Element", "Pseudopotential"])
+        self.pseudo_table.verticalHeader().setVisible(False)
+        self.pseudo_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.pseudo_combos: dict[str, QComboBox] = {}
+        for row, el in enumerate(self.elements):
+            self.pseudo_table.setCellWidget(row, 0, QLabel(f"  {el}"))
+            combo = QComboBox()
+            files = _interim.pseudos_for_element(el, self.pseudo_dirs)
+            if not files:
+                combo.addItem("— none found —", "")
+            for f in files:
+                combo.addItem(f.name, f.name)
+                combo.setItemData(combo.count() - 1, str(f), Qt.ItemDataRole.ToolTipRole)
+            self.pseudo_combos[el] = combo
+            self.pseudo_table.setCellWidget(row, 1, combo)
+        dirs = ", ".join(str(d) for d in self.pseudo_dirs) or "(none)"
+        issue = QLabel()
+        issue.setWordWrap(True)
+        issue.hide()
+        self._issue_labels["pseudos"] = issue
+        return self._page(
+            self.pseudo_table,
+            issue,
+            self._note(
+                f"Searched: {dirs}. Change the directories in Preferences. Header-based indexing "
+                "with "
+                "type, functional and suggested cutoffs (and SSSP/PseudoDojo families) arrives "
+                "with WP5."
+            ),
+        )
+
+    def _tab_resources(self) -> QWidget:
+        form = QFormLayout()
+        self.target = _combo(
+            [("local", "This computer"), ("export", "Export only (run elsewhere)")], self
+        )
+        self._field(form, "Run on", self.target)
+        cpus = os.cpu_count() or 1
+        self.nprocs = _ispin(1, max(1, cpus), min(4, cpus), self)
+        self._field(form, "MPI processes", self.nprocs)
+        self.npool = _ispin(1, 1024, 1, self)
+        self._field(form, "k-point pools (-nk)", self.npool, "resources.npool")
+        self.threads = _ispin(1, max(1, cpus), 1, self)
+        self._field(form, "OpenMP threads per process", self.threads)
+        self.command_label = QLabel()
+        self.command_label.setFont(monospace_font())
+        self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._field(form, "Command", self.command_label)
+        return self._page(form)
+
+    def _tab_expert(self) -> QWidget:
+        search = QLineEdit()
+        search.setPlaceholderText("Search all pw.x input variables…")
+        search.setEnabled(False)
+        return self._page(
+            search,
+            self._note(
+                "The Expert tab will list every pw.x variable, generated from Quantum ESPRESSO's "
+                "own "
+                "input definitions, with types, defaults, allowed values and the official help "
+                "text "
+                "(M0 WP3). Values set here override the simplified sections."
+            ),
+        )
+
+    def _preview_pane(self) -> QWidget:
+        pane = QWidget(self)
+        column = QVBoxLayout(pane)
+        column.setContentsMargins(0, 0, 0, 0)
+        heading = QLabel("Input preview (pw.x)")
+        heading.setProperty("role", "heading")
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setFont(monospace_font())
+        self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.preview.setAccessibleName("Input preview")
+        issues_heading = QLabel("Issues")
+        issues_heading.setProperty("role", "heading")
+        self.issues = QListWidget()
+        self.issues.setAccessibleName("Issues")
+        self.issues.setMaximumHeight(140)
+        self.issues.setWordWrap(True)
+        self.issues.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.issues.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.issues.itemActivated.connect(self._jump_to_issue)
+        column.addWidget(heading)
+        column.addWidget(self.preview, 1)
+        column.addWidget(issues_heading)
+        column.addWidget(self.issues)
+        column.addWidget(self._note("Preview only: the validated writer arrives with WP6."))
+        return pane
+
+    # ================================================================== behavior
+    def _connect_all(self) -> None:
+        schedule: Callable[..., None] = lambda *_: self._timer.start()  # noqa: E731
+        for combo in self.findChildren(QComboBox):
+            combo.currentIndexChanged.connect(schedule)
+        for dspin in self.findChildren(QDoubleSpinBox):
+            dspin.valueChanged.connect(schedule)
+        for ispin in self.findChildren(QSpinBox):
+            ispin.valueChanged.connect(schedule)
+        for edit in self.findChildren(QLineEdit):
+            edit.textChanged.connect(schedule)
+        self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
+        self.precision.currentIndexChanged.connect(self._apply_precision_level)
+        self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
+
+    def _apply_precision_level(self) -> None:
+        _, factor, spacing, conv = PRECISION_LEVELS[self.precision.currentIndex()]
+        self.ecutwfc.setValue(round(BASE_ECUTWFC * factor))
+        self.ecutrho.setValue(round(BASE_ECUTRHO * factor))
+        self.kspacing.setValue(spacing)
+        self.conv_thr.setText(f"{conv * len(self.atoms):.0e}")
+
+    def _on_calc_type_changed(self) -> None:
+        calc = self.calc_type.currentData()
+        self.relax_box.setEnabled(calc in RELAX_TYPES)
+        self.md_box.setEnabled(calc in MD_TYPES)
+        self.cell_dofree.setEnabled(calc in CELL_TYPES)
+        self.press.setEnabled(calc in CELL_TYPES)
+
+    def _on_occupations_changed(self) -> None:
+        smearing = self.occupations.currentData() == "smearing"
+        self.smearing.setEnabled(smearing)
+        self.degauss.setEnabled(smearing)
+
+    def kmesh(self) -> tuple[int, int, int]:
+        return _interim.kmesh_from_spacing(self.atoms, self.kspacing.value())
+
+    def pseudos(self) -> dict[str, str]:
+        return {el: str(c.currentData() or "") for el, c in self.pseudo_combos.items()}
+
+    def parameters(self) -> dict[str, dict[str, Any]]:
+        calc = str(self.calc_type.currentData())
+        control: dict[str, Any] = {
+            "calculation": calc,
+            "title": self.title_edit.text(),
+            "prefix": self.prefix_edit.text() or "pwgui",
+            "outdir": "./out",
+            "pseudo_dir": str(self.pseudo_dirs[0]) if self.pseudo_dirs else "./pseudo",
+            "tprnfor": True,
+            "tstress": True,
+        }
+        system: dict[str, Any] = {"ecutwfc": self.ecutwfc.value(), "ecutrho": self.ecutrho.value()}
+        if self.functional.currentData():
+            system["input_dft"] = self.functional.currentData()
+        system["occupations"] = self.occupations.currentData()
+        if self.occupations.currentData() == "smearing":
+            system["smearing"] = self.smearing.currentData()
+            system["degauss"] = self.degauss.value()
+        spin = self.spin.currentData()
+        if spin == "collinear":
+            system["nspin"] = 2
+        elif spin in ("noncollinear", "soc"):
+            system["noncolin"] = True
+            if spin == "soc":
+                system["lspinorb"] = True
+        if self.vdw.currentData():
+            system["vdw_corr"] = self.vdw.currentData()
+        if self.charge.value():
+            system["tot_charge"] = self.charge.value()
+
+        electrons: dict[str, Any] = {
+            "conv_thr": self._float_or_text(self.conv_thr.text()),
+            "mixing_beta": self.mixing_beta.value(),
+            "mixing_mode": self.mixing_mode.currentData(),
+            "electron_maxstep": self.maxstep.value(),
+            "diagonalization": self.diago.currentData(),
+        }
+        params: dict[str, dict[str, Any]] = {
+            "control": control,
+            "system": system,
+            "electrons": electrons,
+        }
+        if calc in RELAX_TYPES:
+            control["forc_conv_thr"] = self.forc_conv_thr.value()
+            control["etot_conv_thr"] = self.etot_conv_thr.value()
+            params["ions"] = {"ion_dynamics": self.ion_dynamics.currentData()}
+        if calc in MD_TYPES:
+            control["dt"] = self.dt.value()
+            control["nstep"] = self.nstep.value()
+            ions: dict[str, Any] = {"ion_temperature": self.thermostat.currentData()}
+            if self.thermostat.currentData() != "not_controlled":
+                ions["tempw"] = self.tempw.value()
+            params["ions"] = ions
+        if calc in CELL_TYPES:
+            params["cell"] = {
+                "cell_dofree": self.cell_dofree.currentData(),
+                "press": self.press.value(),
+            }
+            if calc == "vc-relax":
+                params["cell"]["cell_dynamics"] = "bfgs"
+        return params
+
+    @staticmethod
+    def _float_or_text(text: str) -> float | str:
+        try:
+            return float(text)
+        except ValueError:
+            return text
+
+    def command(self) -> str:
+        n, k = self.nprocs.value(), self.npool.value()
+        launcher = f"mpirun -np {n} " if n > 1 else ""
+        pools = f" -nk {k}" if k > 1 else ""
+        return f"{launcher}pw.x{pools} -in pw.in > pw.out"
+
+    def refresh(self) -> None:
+        params = self.parameters()
+        mesh = self.kmesh()
+        pseudos = self.pseudos()
+        self.kmesh_label.setText(f"{mesh[0]} × {mesh[1]} × {mesh[2]}  (Γ-centered)")
+        self.command_label.setText(self.command())
+        self.preview.setPlainText(_interim.format_preview(self.atoms, params, mesh, pseudos))
+
+        issues = list(_interim.quick_checks(params, pseudos))
+        if isinstance(params["electrons"]["conv_thr"], str):
+            issues.append(
+                _interim.Issue(
+                    "error",
+                    "scf.conv_thr_invalid",
+                    "conv_thr must be a number, e.g. 1e-9.",
+                    "electrons.conv_thr",
+                )
+            )
+        if self.npool.value() > self.nprocs.value():
+            issues.append(
+                _interim.Issue(
+                    "error",
+                    "resources.npool_exceeds_nprocs",
+                    "k-point pools cannot exceed the number of MPI processes.",
+                    "resources.npool",
+                )
+            )
+        self._show_issues(issues)
+
+    def _show_issues(self, issues: list[_interim.Issue]) -> None:
+        for label in self._issue_labels.values():
+            label.hide()
+        self.issues.clear()
+        prefix = {"error": "Error", "warning": "Warning", "info": "Note"}
+        for issue in issues:
+            text = f"{prefix[issue.level]}: {issue.message}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, issue.where)
+            self.issues.addItem(item)
+            where = "pseudos" if (issue.where or "").startswith("kind:") else issue.where
+            target = self._issue_labels.get(where or "")
+            if target is not None:
+                target.setText(text)
+                target.setProperty("role", f"issue-{issue.level}")
+                target.style().unpolish(target)
+                target.style().polish(target)
+                target.show()
+        if not issues:
+            self.issues.addItem("No issues found.")
+        has_errors = any(i.level == "error" for i in issues)
+        self.copy_button.setToolTip(
+            "Copy the previewed input" + (" (has errors)" if has_errors else "")
+        )
+
+    def _jump_to_issue(self, item: QListWidgetItem) -> None:
+        """Activate the issue's field: switch to its tab and focus it."""
+        where = item.data(Qt.ItemDataRole.UserRole) or ""
+        label = self._issue_labels.get("pseudos" if where.startswith("kind:") else where)
+        if label is None:
+            return
+        page = label.parentWidget()
+        while page is not None and self.pages.indexOf(page) < 0:
+            page = page.parentWidget()
+        if page is not None:
+            self.nav.setCurrentRow(self.pages.indexOf(page))
+        holder = label.parentWidget()
+        layout = holder.layout() if holder is not None else None
+        first = layout.itemAt(0) if layout is not None else None
+        field = first.widget() if first is not None else None
+        if field is not None:
+            field.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _copy_input(self) -> None:
+        QGuiApplication.clipboard().setText(self.preview.toPlainText())
+
+
+__all__ = ["CalculationSetupDialog"]
