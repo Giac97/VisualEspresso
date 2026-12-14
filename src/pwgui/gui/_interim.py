@@ -9,8 +9,7 @@ the GUI instead. Do **not** add new logic here: anything non-trivial belongs in 
 from __future__ import annotations
 
 import math
-import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -94,13 +93,7 @@ def kmesh_from_spacing(atoms: Atoms, spacing: float) -> tuple[int, int, int]:
     return (mesh[0], mesh[1], mesh[2])
 
 
-def default_pseudo_dirs() -> list[Path]:
-    """QE's own default: $ESPRESSO_PSEUDO, else ~/espresso/pseudo."""
-    env = os.environ.get("ESPRESSO_PSEUDO")
-    return [Path(env)] if env else [Path.home() / "espresso" / "pseudo"]
-
-
-def pseudos_for_element(element: str, dirs: list[Path]) -> list[Path]:
+def pseudos_for_element(element: str, dirs: Sequence[Path]) -> list[Path]:
     """TODO(M0 WP5): replace with ``PseudoLibrary.for_element``.
 
     Matches by filename prefix only; the real library reads the UPF header.

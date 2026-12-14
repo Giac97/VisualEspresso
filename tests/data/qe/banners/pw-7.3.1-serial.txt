@@ -1,0 +1,9 @@
+
+     Program PWSCF v.7.3.1 starts on  1Jan2025 at 10:00:00 
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+     in publications or presentations arising from this work. More details at
+     http://www.quantum-espresso.org/quote
+
+     Serial version

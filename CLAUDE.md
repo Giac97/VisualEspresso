@@ -42,7 +42,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - The **QE input schema comes from QE's own `.def` files**. They are parsed by `core/qe/schema/defparser.py` into
   per-version JSON under `core/qe/schema/data/qe-<ver>/`. Never hand-edit the JSON; fix the parser or the build
   script. New QE versions are added with the fetch and build tools, never by copying.
-- No global mutable state: pass `Config` explicitly.
+- No global mutable state: pass `Config` explicitly. `Config` is frozen: `with_value()` and then `save()`.
+  `Config.load()` is the effective config (environment overrides applied); `load_file()` is what gets edited
+  and saved.
 
 ## GUI (`src/pwgui/gui/`)
 - The skeleton was built ahead of the M0 core. **`gui/_interim.py`** holds temporary stand-ins for missing core
@@ -61,8 +63,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
 - On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. `PWGUI_NO_3D=1`
   replaces the 3D view with a placeholder (CI, remote sessions).
-- GUI-state settings (layout, theme) use QSettings in `gui/settings.py`. The QE and pseudopotential settings
-  there are interim and move to `pwgui.config.Config` in WP2.
+- GUI-only state (layout, theme) uses QSettings in `gui/settings.py`. Everything shared with the CLI (QE
+  executables, MPI launcher, pseudo dirs) is `pwgui.config.Config`. The GUI keeps the effective config in
+  `MainWindow.config`; Preferences edits `Config.load_file()`.
+- Never block the GUI thread on subprocesses or I/O. Use `gui/workers.run_in_background(fn, on_done,
+  owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
   `plotter.screenshot()` for the VTK view. Keep throw-away screenshot scripts outside the repository.
 

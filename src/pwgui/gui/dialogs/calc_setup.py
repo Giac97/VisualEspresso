@@ -22,6 +22,7 @@ the shape of ``PwCalculation.parameters`` (M0 WP6). Preview and validation go th
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pwgui.config import Config
 from pwgui.gui import _interim
 from pwgui.gui.theme import monospace_font
 
@@ -137,12 +139,13 @@ class CalculationSetupDialog(QDialog):
         self,
         atoms: Atoms,
         label: str,
-        pseudo_dirs: list[Path],
+        config: Config,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.atoms = atoms
-        self.pseudo_dirs = pseudo_dirs
+        self.config = config
+        self.pseudo_dirs: tuple[Path, ...] = config.effective_pseudo_dirs()
         self.elements = list(dict.fromkeys(atoms.get_chemical_symbols()))
         self.setWindowTitle(f"New pw.x calculation: {label}")
         self.resize(1260, 780)
@@ -491,8 +494,8 @@ class CalculationSetupDialog(QDialog):
         )
         self._field(form, "Run on", self.target)
         cpus = os.cpu_count() or 1
-        self.nprocs = _ispin(1, max(1, cpus), min(4, cpus), self)
-        self._field(form, "MPI processes", self.nprocs)
+        self.nprocs = _ispin(1, max(1, cpus), min(self.config.default_nprocs, cpus), self)
+        self._field(form, "MPI processes", self.nprocs, "resources.nprocs")
         self.npool = _ispin(1, 1024, 1, self)
         self._field(form, "k-point pools (-nk)", self.npool, "resources.npool")
         self.threads = _ispin(1, max(1, cpus), 1, self)
@@ -656,9 +659,16 @@ class CalculationSetupDialog(QDialog):
 
     def command(self) -> str:
         n, k = self.nprocs.value(), self.npool.value()
-        launcher = f"mpirun -np {n} " if n > 1 else ""
+        exe = self.config.find_executable("pw.x")
+        program = str(exe) if exe else "pw.x"
+        mpirun = self.config.mpirun
+        launcher = (
+            shlex.join([mpirun, *self.config.mpirun_args, "-np", str(n)]) + " "
+            if (mpirun and n > 1)
+            else ""
+        )
         pools = f" -nk {k}" if k > 1 else ""
-        return f"{launcher}pw.x{pools} -in pw.in > pw.out"
+        return f"{launcher}{shlex.quote(program)}{pools} -in pw.in > pw.out"
 
     def refresh(self) -> None:
         params = self.parameters()
@@ -685,6 +695,16 @@ class CalculationSetupDialog(QDialog):
                     "resources.npool_exceeds_nprocs",
                     "k-point pools cannot exceed the number of MPI processes.",
                     "resources.npool",
+                )
+            )
+        if self.nprocs.value() > 1 and not self.config.mpirun:
+            issues.append(
+                _interim.Issue(
+                    "warning",
+                    "resources.no_mpi_launcher",
+                    "No MPI launcher is configured, so pw.x would run serially. Set the launcher "
+                    "matching your QE build in Preferences → Quantum ESPRESSO.",
+                    "resources.nprocs",
                 )
             )
         self._show_issues(issues)

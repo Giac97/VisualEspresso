@@ -26,4 +26,8 @@ def isolated_settings(tmp_path, monkeypatch):
     for name in ("Si.pbe-n-kjpaw_psl.1.0.0.UPF", "Si_ONCV_PBE-1.2.upf", "Na.pbe-spn.UPF"):
         (pseudo / name).write_text('<UPF version="2.0.1"></UPF>\n')
     monkeypatch.setenv("ESPRESSO_PSEUDO", str(pseudo))
+    # Never probe a real pw.x from GUI tests: point QE at an empty directory by default.
+    empty_bin = tmp_path / "qe-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(empty_bin))
     return tmp_path

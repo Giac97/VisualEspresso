@@ -13,8 +13,9 @@ ABOUT_HTML = f"""
 <p>PWGui is free software: you can redistribute it and/or modify it under the terms of the
 GNU General Public License as published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY.</p>
-<p>Results obtained with Quantum ESPRESSO should cite the references requested on the
-Quantum ESPRESSO website and in the output of each QE program.</p>
+<p>Results obtained with Quantum ESPRESSO should cite the references listed at
+<a href="http://www.quantum-espresso.org/quote">quantum-espresso.org/quote</a> and printed by
+each QE program.</p>
 """
 
 

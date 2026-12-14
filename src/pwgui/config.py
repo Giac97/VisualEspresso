@@ -1,0 +1,283 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""User configuration, shared by the CLI and the GUI.
+
+Stored as TOML at ``platformdirs.user_config_dir("pwgui")/config.toml``. The ``PWGUI_CONFIG``
+environment variable points to another file. Example::
+
+    [qe]
+    bin_dir = "/usr/local/bin"              # where pw.x & co. live; empty: search PATH
+    mpirun = "/usr/lib64/openmpi/bin/mpirun"  # empty: run serially
+    mpirun_args = []
+    default_nprocs = 4
+
+    [pseudos]
+    dirs = ["~/espresso/pseudo"]            # empty: $ESPRESSO_PSEUDO or ~/espresso/pseudo
+
+Environment variables override file values for one session (never written back):
+``PWGUI_QE_BIN_DIR``, ``PWGUI_MPIRUN`` and ``PWGUI_PSEUDO_DIRS`` (``os.pathsep``-separated).
+
+:class:`Config` is immutable: ``with_value`` returns a modified copy. Call ``save`` to persist it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shlex
+import shutil
+import tomllib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import platformdirs
+
+from pwgui.errors import ConfigError
+
+log = logging.getLogger(__name__)
+
+ENV_CONFIG = "PWGUI_CONFIG"
+ENV_BIN_DIR = "PWGUI_QE_BIN_DIR"
+ENV_MPIRUN = "PWGUI_MPIRUN"
+ENV_PSEUDO_DIRS = "PWGUI_PSEUDO_DIRS"
+
+
+def default_config_path(env: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if env is None else env
+    if env.get(ENV_CONFIG):
+        return Path(env[ENV_CONFIG]).expanduser()
+    return Path(platformdirs.user_config_dir("pwgui")) / "config.toml"
+
+
+def qe_default_pseudo_dir(env: Mapping[str, str] | None = None) -> Path:
+    """QE's own default ``pseudo_dir``: ``$ESPRESSO_PSEUDO``, else ``~/espresso/pseudo``."""
+    env = os.environ if env is None else env
+    if env.get("ESPRESSO_PSEUDO"):
+        return Path(env["ESPRESSO_PSEUDO"]).expanduser()
+    return Path.home() / "espresso" / "pseudo"
+
+
+@dataclass(frozen=True)
+class _Key:
+    section: str
+    name: str
+    attr: str
+    help: str
+    parse: Callable[[str], Any]  # CLI string -> value
+    show: Callable[[Any], str]  # value -> CLI string
+    from_toml: Callable[[Any, str], Any]  # TOML value -> value (raises ConfigError)
+    to_toml: Callable[[Any], Any]  # value -> TOML-serializable value
+
+
+def _opt_path(text: str) -> Path | None:
+    return Path(text).expanduser() if text.strip() else None
+
+
+def _opt_str(text: str) -> str | None:
+    return text.strip() or None
+
+
+def _int_min1(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise ConfigError(f"Expected an integer, got {text!r}.") from None
+    if value < 1:
+        raise ConfigError(f"Expected an integer ≥ 1, got {value}.")
+    return value
+
+
+def _paths(text: str) -> tuple[Path, ...]:
+    return tuple(Path(p).expanduser() for p in text.split(os.pathsep) if p.strip())
+
+
+def _toml_type_error(key: str, expected: str, value: Any) -> ConfigError:
+    return ConfigError(f"'{key}' must be {expected}, got {type(value).__name__} {value!r}.")
+
+
+def _t_opt_path(v: Any, key: str) -> Path | None:
+    if not isinstance(v, str):
+        raise _toml_type_error(key, "a string (path)", v)
+    return _opt_path(v)
+
+
+def _t_opt_str(v: Any, key: str) -> str | None:
+    if not isinstance(v, str):
+        raise _toml_type_error(key, "a string", v)
+    return _opt_str(v)
+
+
+def _t_int(v: Any, key: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise _toml_type_error(key, "an integer", v)
+    try:
+        return _int_min1(str(v))
+    except ConfigError as exc:
+        raise ConfigError(f"'{key}': {exc}") from None
+
+
+def _t_strs(v: Any, key: str) -> tuple[str, ...]:
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise _toml_type_error(key, "a list of strings", v)
+    return tuple(v)
+
+
+def _t_paths(v: Any, key: str) -> tuple[Path, ...]:
+    return tuple(Path(p).expanduser() for p in _t_strs(v, key) if p.strip())
+
+
+KEYS: dict[str, _Key] = {
+    k.section + "." + k.name: k
+    for k in (
+        _Key("qe", "bin_dir", "qe_bin_dir",
+             "Directory with the QE executables (pw.x, ...). Empty: search PATH.",
+             _opt_path, lambda v: str(v or ""), _t_opt_path, lambda v: str(v or "")),
+        _Key("qe", "mpirun", "mpirun",
+             "MPI launcher matching the MPI library QE was built with. Empty: run serially.",
+             _opt_str, lambda v: v or "", _t_opt_str, lambda v: v or ""),
+        _Key("qe", "mpirun_args", "mpirun_args",
+             "Extra launcher arguments (shell syntax on the command line).",
+             lambda t: tuple(shlex.split(t)), lambda v: shlex.join(v), _t_strs, list),
+        _Key("qe", "default_nprocs", "default_nprocs",
+             "Default number of MPI processes for new calculations.",
+             _int_min1, str, _t_int, int),
+        _Key("pseudos", "dirs", "pseudo_dirs",
+             f"Pseudopotential directories ('{os.pathsep}'-separated on the command line). "
+             "Empty: $ESPRESSO_PSEUDO or ~/espresso/pseudo.",
+             _paths, lambda v: os.pathsep.join(str(p) for p in v), _t_paths,
+             lambda v: [str(p) for p in v]),
+    )
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Config:
+    qe_bin_dir: Path | None = None
+    mpirun: str | None = None
+    mpirun_args: tuple[str, ...] = ()
+    default_nprocs: int = 1
+    pseudo_dirs: tuple[Path, ...] = ()
+    #: File the configuration was read from (None for defaults). Not part of equality.
+    source: Path | None = field(default=None, compare=False)
+
+    # ------------------------------------------------------------------ loading / saving
+    @classmethod
+    def load(cls, path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
+        """File values with environment overrides applied: the effective configuration."""
+        return cls.load_file(path, env).with_env(env)
+
+    @classmethod
+    def load_file(cls, path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
+        """File values only; a missing file gives the defaults. Edit and ``save`` this one."""
+        path = path or default_config_path(env)
+        if not path.exists():
+            return cls(source=path)
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path}: invalid TOML ({exc}). Fix or delete the file.") from None
+        except OSError as exc:
+            raise ConfigError(f"{path}: cannot read ({exc}).") from None
+        values: dict[str, Any] = {}
+        for section, table in data.items():
+            if not isinstance(table, dict):
+                log.warning("%s: ignoring unknown top-level key '%s'.", path, section)
+                continue
+            for name, raw in table.items():
+                key = KEYS.get(f"{section}.{name}")
+                if key is None:
+                    log.warning("%s: ignoring unknown key '%s.%s'.", path, section, name)
+                    continue
+                try:
+                    values[key.attr] = key.from_toml(raw, f"{section}.{name}")
+                except ConfigError as exc:
+                    raise ConfigError(f"{path}: {exc}") from None
+        return cls(**values, source=path)
+
+    def with_env(self, env: Mapping[str, str] | None = None) -> Config:
+        env = os.environ if env is None else env
+        changes: dict[str, Any] = {}
+        if ENV_BIN_DIR in env:
+            changes["qe_bin_dir"] = _opt_path(env[ENV_BIN_DIR])
+        if ENV_MPIRUN in env:
+            changes["mpirun"] = _opt_str(env[ENV_MPIRUN])
+        if ENV_PSEUDO_DIRS in env:
+            changes["pseudo_dirs"] = _paths(env[ENV_PSEUDO_DIRS])
+        return replace(self, **changes) if changes else self
+
+    def save(self, path: Path | None = None) -> Path:
+        """Write atomically (temporary file + rename). Returns the path written."""
+        path = path or self.source or default_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(self.to_toml(), encoding="utf-8")
+        tmp.replace(path)
+        return path
+
+    def to_toml(self) -> str:
+        lines = ["# PWGui configuration. Edit here or with `pwgui config set KEY VALUE`."]
+        section = None
+        for key in KEYS.values():
+            if key.section != section:
+                section = key.section
+                lines += ["", f"[{section}]"]
+            value = key.to_toml(getattr(self, key.attr))
+            lines.append(f"{key.name} = {_toml_value(value)}")
+        return "\n".join(lines) + "\n"
+
+    # ------------------------------------------------------------------ key access (CLI)
+    def get(self, dotted: str) -> str:
+        return _key(dotted).show(getattr(self, _key(dotted).attr))
+
+    def with_value(self, dotted: str, text: str) -> Config:
+        key = _key(dotted)
+        try:
+            value = key.parse(text)
+        except ConfigError as exc:
+            raise ConfigError(f"'{dotted}': {exc}") from None
+        return replace(self, **{key.attr: value})
+
+    # ------------------------------------------------------------------ resolution
+    def effective_pseudo_dirs(self, env: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+        return self.pseudo_dirs or (qe_default_pseudo_dir(env),)
+
+    def find_executable(self, name: str = "pw.x") -> Path | None:
+        """``bin_dir/name`` when ``bin_dir`` is set (authoritative, no PATH fallback), else PATH."""
+        if self.qe_bin_dir is not None:
+            candidate = self.qe_bin_dir / name
+            return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
+        found = shutil.which(name)
+        return Path(found) if found else None
+
+    def launcher(self) -> list[str] | None:
+        """``[mpirun, *args]`` or None for serial runs. Raises if the launcher cannot be found."""
+        if self.mpirun is None:
+            return None
+        resolved = shutil.which(self.mpirun)
+        if resolved is None:
+            raise ConfigError(
+                f"MPI launcher '{self.mpirun}' not found. Set 'qe.mpirun' to the full path of the "
+                "mpirun matching your QE build, or leave it empty to run serially."
+            )
+        return [resolved, *self.mpirun_args]
+
+
+def _key(dotted: str) -> _Key:
+    try:
+        return KEYS[dotted]
+    except KeyError:
+        raise ConfigError(f"Unknown key '{dotted}'. Known keys: {', '.join(KEYS)}.") from None
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)  # JSON escapes are valid TOML basic strings
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    raise TypeError(f"cannot serialize {value!r}")

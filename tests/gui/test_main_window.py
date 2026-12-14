@@ -79,3 +79,49 @@ def test_theme_switch(window) -> None:
     assert window_color.lower() == tokens().window.lower()
     window.set_theme(ThemeMode.LIGHT)
     assert not tokens().dark
+
+
+def test_status_bar_reports_missing_pw_x(window) -> None:
+    assert window.qe_label.text().startswith("Warning: pw.x not found")
+
+
+def test_status_bar_detects_version(qtbot, monkeypatch, tmp_path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "pw.x"
+    exe.write_text('#!/bin/sh\necho "  Program PWSCF v.7.4 starts on"; echo "  Serial version"\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(bin_dir))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    qtbot.waitUntil(lambda: w.qe_version is not None, timeout=5000)
+    assert w.qe_label.text() == "QE 7.4 · serial"
+
+
+def test_preferences_save_config(qtbot, isolated_config) -> None:
+    from pwgui.config import Config
+    from pwgui.gui.dialogs.preferences import PreferencesDialog
+    from pwgui.gui.settings import GuiSettings
+
+    dialog = PreferencesDialog(GuiSettings(), Config.load_file())
+    qtbot.addWidget(dialog)
+    dialog.mpirun.setText("/opt/mpi/bin/mpirun")
+    dialog.nprocs.setValue(6)
+    dialog.dirs.addItem("/data/pseudos")
+    dialog.accept()
+    saved = Config.load_file()
+    assert saved.mpirun == "/opt/mpi/bin/mpirun"
+    assert saved.default_nprocs == 6
+    assert [str(p) for p in saved.pseudo_dirs] == ["/data/pseudos"]
+
+
+def test_invalid_config_falls_back_to_defaults(qtbot, isolated_config, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    isolated_config.write_text("[qe]\ndefault_nprocs = 0\n")
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.append(a))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    assert w.config.default_nprocs == 1
+    assert shown

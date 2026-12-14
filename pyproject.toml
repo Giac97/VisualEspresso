@@ -97,7 +97,7 @@ warn_unused_ignores = true
 show_error_codes = true
 
 [[tool.mypy.overrides]]
-module = ["pwgui.core.*"]  # WP2: add pwgui.units, pwgui.config, pwgui.errors
+module = ["pwgui.core.*", "pwgui.units", "pwgui.config", "pwgui.errors", "pwgui.cli.*"]
 strict = true
 
 [[tool.mypy.overrides]]
@@ -127,5 +127,5 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "Core is GUI-free"
 type = "forbidden"
-source_modules = ["pwgui.core", "pwgui.cli"]  # WP2: add pwgui.units, pwgui.config, pwgui.errors
+source_modules = ["pwgui.core", "pwgui.cli", "pwgui.units", "pwgui.config", "pwgui.errors"]
 forbidden_modules = ["pwgui.gui", "PySide6", "pyvista", "pyvistaqt", "pyqtgraph", "matplotlib"]

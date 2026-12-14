@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import itertools
 import logging
-import shutil
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -48,6 +47,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pwgui.config import Config, default_config_path
+from pwgui.core.qe.version import QEVersion, detect_qe_version
+from pwgui.errors import ConfigError
 from pwgui.gui import _interim
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
@@ -60,6 +62,7 @@ from pwgui.gui.widgets.log_panel import LogPanel
 from pwgui.gui.widgets.project_explorer import ProjectExplorer
 from pwgui.gui.widgets.properties import PropertiesPanel
 from pwgui.gui.widgets.welcome import WelcomePage
+from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.gui")
 
@@ -102,6 +105,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: GuiSettings | None = None) -> None:
         super().__init__()
         self.settings = settings or GuiSettings()
+        self.config = self._load_config()
         self._ids = itertools.count(1)
         self.setWindowTitle("PWGui")
         self.setObjectName("MainWindow")
@@ -370,22 +374,48 @@ class MainWindow(QMainWindow):
 
     def _create_status_bar(self) -> None:
         self.qe_label = QLabel()
+        self.qe_version: QEVersion | None = None
         self.project_label = QLabel("No project (session only)")
         self.statusBar().addPermanentWidget(self.project_label)
         self.statusBar().addPermanentWidget(self.qe_label)
         self._update_qe_status()
 
+    def _load_config(self) -> Config:
+        try:
+            return Config.load()
+        except ConfigError as exc:
+            log.error("%s Using default settings for this session.", exc)
+            QMessageBox.warning(self, "Configuration error", f"{exc}\n\nUsing default settings.")
+            return Config().with_env()
+
     def _update_qe_status(self) -> None:
-        # TODO(M0 WP2): use pwgui.core.qe.version.detect_qe_version and pwgui.config.Config.
-        bin_dir = self.settings.qe_bin_dir
-        candidate = Path(bin_dir) / "pw.x" if bin_dir else None
-        found = str(candidate) if candidate and candidate.is_file() else shutil.which("pw.x")
-        if found:
-            self.qe_label.setText(f"pw.x: {found}")
-            self.qe_label.setToolTip("Quantum ESPRESSO executable in use")
-        else:
+        """Locate pw.x and read its version in the background; show the result in the status bar."""
+        exe = self.config.find_executable("pw.x")
+        if exe is None:
+            where = f"in {self.config.qe_bin_dir}" if self.config.qe_bin_dir else "on PATH"
             self.qe_label.setText("Warning: pw.x not found")
-            self.qe_label.setToolTip("Set the Quantum ESPRESSO directory in Edit → Preferences")
+            self.qe_label.setToolTip(
+                f"pw.x was not found {where}. Set the QE directory in Edit → Preferences."
+            )
+            self.qe_version = None
+            return
+        self.qe_label.setText(f"pw.x: {exe} (checking…)")
+
+        def done(info: object) -> None:
+            self.qe_version = info if isinstance(info, QEVersion) else None
+            if self.qe_version is None:
+                self.qe_label.setText(f"Warning: {exe} printed no QE banner")
+                return
+            self.qe_label.setText(
+                f"QE {self.qe_version.version} · {self.qe_version.parallel or '?'}"
+            )
+            commit = self.qe_version.git_commit
+            self.qe_label.setToolTip(
+                f"{exe}\n{self.qe_version.describe()}" + (f"\ngit {commit[:12]}" if commit else "")
+            )
+            log.info("Using %s (%s)", exe, self.qe_version.describe())
+
+        run_in_background(lambda: detect_qe_version(exe), done, owner=self)
 
     # ================================================================== layout persistence
     def _restore_layout(self) -> None:
@@ -496,13 +526,18 @@ class MainWindow(QMainWindow):
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
             return
-        dialog = CalculationSetupDialog(doc.atoms, doc.label, self.settings.pseudo_dirs, self)
+        dialog = CalculationSetupDialog(doc.atoms, doc.label, self.config, self)
         dialog.exec()
 
     def open_preferences(self) -> None:
-        dialog = PreferencesDialog(self.settings, self)
+        try:
+            file_config = Config.load_file()
+        except ConfigError:
+            file_config = Config(source=default_config_path())
+        dialog = PreferencesDialog(self.settings, file_config, self)
         if dialog.exec():
             self.set_theme(self.settings.theme)
+            self.config = self._load_config()
             self._update_qe_status()
 
     def set_theme(self, mode: ThemeMode) -> None:

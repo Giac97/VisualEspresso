@@ -2,6 +2,7 @@
 import pytest
 from ase.build import bulk
 
+from pwgui.config import Config
 from pwgui.gui import _interim
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 
@@ -10,7 +11,7 @@ pytestmark = pytest.mark.gui
 
 @pytest.fixture
 def dialog(qtbot):
-    d = CalculationSetupDialog(bulk("Si", "diamond", a=5.431), "Si", _interim.default_pseudo_dirs())
+    d = CalculationSetupDialog(bulk("Si", "diamond", a=5.431), "Si", Config.load())
     qtbot.addWidget(d)
     return d
 
@@ -117,3 +118,20 @@ def test_activating_issue_jumps_to_its_section(dialog) -> None:
     )
     dialog._jump_to_issue(item)
     assert section_names(dialog)[dialog.nav.currentRow()] == "Precision"
+
+
+def test_command_uses_configured_launcher(qtbot, tmp_path) -> None:
+    cfg = Config(mpirun="/opt/mpi/bin/mpirun", mpirun_args=("--bind-to", "core"), default_nprocs=4)
+    d = CalculationSetupDialog(bulk("Al", "fcc", a=4.05), "Al", cfg)
+    qtbot.addWidget(d)
+    d.npool.setValue(2)
+    assert d.command().startswith("/opt/mpi/bin/mpirun --bind-to core -np 4 ")
+    assert d.command().endswith("-nk 2 -in pw.in > pw.out")
+
+
+def test_warns_without_launcher(qtbot) -> None:
+    d = CalculationSetupDialog(bulk("Al", "fcc", a=4.05), "Al", Config(default_nprocs=2))
+    qtbot.addWidget(d)
+    d.refresh()
+    if d.nprocs.value() > 1:  # single-core CI machines clamp nprocs to 1
+        assert not d._issue_labels["resources.nprocs"].isHidden()

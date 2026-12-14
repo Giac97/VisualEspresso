@@ -1,0 +1,19 @@
+
+     Program PWSCF v.7.5 starts on 14Dec2026 at 22:42:32 
+        Git branch: develop
+        Last git commit: 9b013571fb6469977e762c8cbefb690ff7638daf
+        Last git commit date: Fri Feb 13 12:53:42 2026 +0000
+        Last git commit subject: Merge branch 'fix_clock_label' into 'develop'
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 21 395502 (2009);
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 29 465901 (2017);
+         "P. Giannozzi et al., J. Chem. Phys. 152 154105 (2020);
+          URL http://www.quantum-espresso.org", 
+     in publications or presentations arising from this work. More details at
+     http://www.quantum-espresso.org/quote
+
+     Parallel version (MPI), running on     2 processors
+
+     MPI processes distributed on     1 nodes

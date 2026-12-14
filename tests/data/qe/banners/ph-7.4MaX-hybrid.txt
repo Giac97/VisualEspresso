@@ -1,0 +1,4 @@
+
+     Program PHONON v.7.4MaX starts on  2Feb2025 at 11:00:00 
+
+     Parallel version (MPI & OpenMP), running on      16 processor cores
