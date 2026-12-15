@@ -509,6 +509,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - **The GUI follows workflows from WP6 on** (state, current step, recording as steps finish,
       resuming with the project). Without that, Run would start something nobody watches. The
       monitor and the tree remain WP7.
+26. **M2 WP7 as built (2026-12-15),** workflow monitor and project tree:
+    - **One output stream per workflow:** the job's output is every step's output in run
+      order, under a header line per step, and pw.x steps are parsed one parser at a time.
+      The poll never skips a step, even one that starts and ends between polls.
+    - **Finished workflows open as monitors** read from their directory, so a workflow looks
+      the same whether this window ran it or not.
+    - **Steps are not edited one by one:** in the tree, a step is opened or shown in its
+      folder. Renaming and deleting apply to its workflow.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

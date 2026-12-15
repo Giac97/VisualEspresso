@@ -212,3 +212,36 @@ def test_killed_supervisor_interrupts_the_workflow(lib, cfg, tmp_path, monkeypat
     assert process_alive(info["pid"], info["pw_start"])  # the step outlived its supervisor
     job.cancel()  # stops the orphaned step's process group
     wait_for(lambda: not process_alive(info["pid"], info["pw_start"]))
+
+
+def test_steps_report_their_times_targets_and_output(lib, cfg, tmp_path, monkeypatch) -> None:
+    """What the GUI monitor shows: each step's state and times, a pw.x step's thresholds, and
+    each step's output read incrementally."""
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "dos.x")
+    wf = plan_workflow(si_calc(lib), ["dos"])
+    job = submit_workflow(wf, tmp_path / "wf", cfg)
+    try:
+        wait_for(lambda: job.current_step() == "dos")
+        steps = {s.name: s for s in job.steps()}
+        assert [s.name for s in job.steps()] == ["scf", "nscf", "dos"]
+        assert steps["scf"].state == "done"
+        assert steps["scf"].elapsed_s is not None
+        assert steps["scf"].elapsed_s >= 0
+        assert steps["dos"].state == "running"
+        assert steps["dos"].finished is None
+        assert (steps["nscf"].program, steps["nscf"].parent) == ("pw.x", "scf")
+        scf_targets = job.step_targets("scf")
+        assert scf_targets is not None
+        assert scf_targets.calculation == "scf"
+        assert job.step_targets("nscf").calculation == "nscf"
+        assert job.step_targets("dos") is None  # post-processing
+        assert job.step_output_path("dos") == tmp_path / "wf" / "steps" / "dos" / "dos.out"
+        first = job.read_step_output("scf")
+        assert any("!" in line for line in first)
+        assert first[-1].strip() == "JOB DONE."
+        assert job.read_step_output("scf") == []  # nothing new
+        assert job.flush_step_output("scf") == []
+        assert job.read_step_output("nscf")  # each step has its own position
+    finally:
+        job.cancel()
+        job.wait(timeout_s=20)

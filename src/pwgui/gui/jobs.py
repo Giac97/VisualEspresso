@@ -9,9 +9,11 @@ state, and, once a job is final, its results and diagnoses (:func:`~pwgui.core.r
 Jobs found again when a project opens are adopted (:meth:`JobManager.adopt`).
 
 A workflow (:meth:`JobManager.submit_workflow`) is one job: its supervisor runs the steps in
-order. The poll reads the steps' states; when steps finish, it checks them
-(:func:`~pwgui.core.run.workflow.check_workflow`, which also analyzes them) and leaves the new
-outcomes in ``Job.check`` for the main window to record.
+order. The poll reads the steps' states and times and streams each step's output in turn, under
+a header line per step; pw.x steps are parsed (a new parser per step), so ``Job.progress`` and
+``Job.targets`` are those of the latest pw.x step (``Job.progress_step``). When steps finish,
+the poll checks them (:func:`~pwgui.core.run.workflow.check_workflow`, which also analyzes them)
+and leaves the new outcomes in ``Job.check`` for the main window to record.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import itertools
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -37,12 +39,16 @@ from pwgui.core.run.jobfile import FINAL_STATES
 from pwgui.core.run.local import LocalJob, RunOutcome, RunResult, RunSpec, collect, submit
 from pwgui.core.run.workflow import (
     STEP_FINAL_STATES,
+    StepInfo,
     WorkflowCheck,
     WorkflowJob,
+    attach_workflow,
     check_workflow,
     submit_workflow,
 )
+from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.model import Workflow
+from pwgui.errors import RunError
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.jobs")
@@ -57,6 +63,13 @@ FINAL: frozenset[str] = frozenset(
 MAX_LINES = 5000
 #: how often running jobs are polled
 POLL_MS = 500
+#: steps whose output is complete (the supervisor has moved on)
+_TAIL_DONE = STEP_FINAL_STATES | {"interrupted"}
+
+
+def step_header(name: str, program: str) -> str:
+    """The line that starts a workflow step's output in the job's output."""
+    return f"──── step {name} ({program}) ────"
 
 
 @dataclass(eq=False)
@@ -99,6 +112,15 @@ class Job:
     check: WorkflowCheck | None = None
     #: steps whose outcome was checked already (the poll does not read them again)
     known_steps: set[str] = field(default_factory=set)
+    #: each step's state, program and times (from the job file)
+    step_info: tuple[StepInfo, ...] = ()
+    #: one line per finished step: its energy, analysis or failure
+    step_messages: dict[str, str] = field(default_factory=dict)
+    #: the pw.x step that ``progress`` and ``targets`` belong to
+    progress_step: str | None = None
+    #: poll task only: steps whose output was read to the end, and the step being read
+    tail_done: set[str] = field(default_factory=set, repr=False)
+    tail_step: str | None = field(default=None, repr=False)
 
     @property
     def finished(self) -> bool:
@@ -132,6 +154,44 @@ class _Update:
     current: str | None = None  # workflows: the running step
     message: str = ""  # workflows: what the jobs panel says
     check: WorkflowCheck | None = None  # workflows: steps that finished since the last poll
+    step_info: tuple[StepInfo, ...] = ()  # workflows
+    progress_step: str | None = None  # workflows: the pw.x step ``progress`` belongs to
+
+
+def _tail_steps(
+    job: Job, local: WorkflowJob, steps: Sequence[StepInfo], final: bool
+) -> tuple[list[str], str | None, RunTargets | None]:
+    """New output of the steps that ran, in run order: every line of a step that started and
+    finished between two polls too. Returns the lines, the pw.x step whose lines were parsed
+    (its parser is new when the step is) and that step's targets when it is new."""
+    lines: list[str] = []
+    parsed: str | None = None
+    targets: RunTargets | None = None
+    for step in steps:
+        if step.name in job.tail_done or step.started is None:
+            continue
+        pw = step.program == "pw.x"
+        if job.tail_step != step.name:
+            job.tail_step = step.name
+            lines.append(step_header(step.name, step.program))
+            if pw:
+                job.parser = PwOutParser()
+                targets = local.step_targets(step.name)
+        new = local.read_step_output(step.name)
+        complete = final or step.state in _TAIL_DONE
+        if complete:
+            new += local.read_step_output(step.name) + local.flush_step_output(step.name)
+            job.tail_done.add(step.name)
+        if pw:
+            for line in new:
+                job.parser.feed(line + "\n")
+            if complete:
+                job.parser.finish()
+            parsed = step.name
+        lines += new
+        if not complete:
+            break  # steps run one at a time: the later ones have not started
+    return lines, parsed, targets
 
 
 def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
@@ -139,26 +199,81 @@ def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
     assert isinstance(local, WorkflowJob)
     state = local.status()
     info = local.info()
-    steps = local.step_states()
+    step_info = tuple(local.steps())
+    steps = {s.name: s.state for s in step_info}
     current = local.current_step()
     final = state in FINAL_STATES
-    finished = {n for n, s in steps.items() if s in STEP_FINAL_STATES | {"interrupted"}}
+    lines, parsed, targets = _tail_steps(job, local, step_info, final)
+    finished = {n for n, s in steps.items() if s in _TAIL_DONE}
     check = None
     if final or finished - known:
         _, check = check_workflow(job.workdir, job.pbc, known)
-    entries = info.get("steps", {})
     order = list(steps)
     if final:
         message = _workflow_outcome(state, steps, check)
     elif current in steps:
-        program = entries.get(current, {}).get("program", "")
+        program = next(s.program for s in step_info if s.name == current)
         message = f"step {order.index(current) + 1} of {len(order)}: {current} ({program})"
     else:
         message = f"{len(order)} steps"
     started = info.get("started") if job.started is None else None
     return _Update(
-        job, [], state, started, None, steps=steps, current=current, message=message, check=check
+        job,
+        lines[-MAX_LINES:],
+        state,
+        started,
+        None,
+        progress=job.parser.progress if parsed is not None else None,
+        targets=targets,
+        steps=steps,
+        current=current,
+        message=message,
+        check=check,
+        step_info=step_info,
+        progress_step=parsed,
     )
+
+
+def workflow_view(workdir: Path, name: str, step_messages: Mapping[str, str]) -> Job:
+    """A workflow that no job of this window follows (it finished before), as a job the monitor
+    can show: its steps with their times, every step's output and the last pw.x step's progress.
+    Reads files: call it off the GUI thread."""
+    local = attach_workflow(workdir)
+    if local is None:
+        raise RunError(f"No workflow job in {workdir}: its files were moved or deleted.")
+    state = local.status()
+    job = Job(0, name, None, RunSpec(), workdir)
+    job.is_workflow, job.local = True, local
+    job.status = state if state in FINAL else "running"  # type: ignore[assignment]
+    job.step_info = tuple(local.steps())
+    job.steps = {s.name: s.state for s in job.step_info}
+    job.step_messages = dict(step_messages)
+    lines, parsed, targets = _tail_steps(job, local, job.step_info, final=True)
+    job.output = lines[-MAX_LINES:]
+    if parsed is not None:
+        job.progress, job.progress_step, job.targets = job.parser.progress, parsed, targets
+    info = local.info()
+    started, finished = info.get("started"), info.get("finished")
+    if started:
+        job.started = _dt.datetime.fromtimestamp(float(started))
+        if finished:
+            job.elapsed_s = float(finished) - float(started)
+    job.message = _workflow_outcome(state, job.steps, None) if job.finished else ""
+    return job
+
+
+def step_message(outcome: RunOutcome) -> str:
+    """One line for a finished step: the energy of an SCF, what an analysis found, or why the
+    step failed."""
+    run = outcome.run
+    if not run.ok:
+        return run.summary()
+    if outcome.results is not None:
+        text = f"E = {outcome.results.energy_ev:.6f} eV"
+        return text if outcome.results.converged else text + " (SCF not converged)"
+    if outcome.analysis_error:
+        return f"analysis failed: {outcome.analysis_error}"
+    return analysis_summary(outcome.analysis) or run.summary()
 
 
 def _workflow_outcome(state: str, steps: dict[str, str], check: WorkflowCheck | None) -> str:
@@ -392,7 +507,10 @@ class JobManager(QObject):
         for u in updates:
             for line in u.lines:
                 self.job_output.emit(u.job, line)
-            if u.targets is not None and u.job.targets is None:
+            if u.progress_step is not None and u.progress_step != u.job.progress_step:
+                u.job.progress_step = u.progress_step  # a new pw.x step: its own targets
+                u.job.targets = u.targets
+            elif u.targets is not None and u.job.targets is None:
                 u.job.targets = u.targets
             if u.progress is not None:
                 u.job.progress = u.progress
@@ -410,10 +528,25 @@ class JobManager(QObject):
     def _workflow_update(self, u: _Update) -> None:
         job = u.job
         assert u.steps is not None
-        changed = (u.steps, u.current, u.message) != (job.steps, job.step, job.message)
-        job.steps, job.step, job.message = u.steps, u.current, u.message
+        changed = (u.steps, u.current, u.message, u.step_info) != (
+            job.steps,
+            job.step,
+            job.message,
+            job.step_info,
+        )
+        job.steps, job.step, job.message, job.step_info = (
+            u.steps,
+            u.current,
+            u.message,
+            u.step_info,
+        )
         if u.check is not None:
             job.known_steps |= set(u.check.outcomes)
+            for name, outcome in u.check.outcomes.items():
+                job.step_messages[name] = step_message(outcome)
+                job.diagnoses.extend(outcome.diagnoses)
+            for name, error in u.check.errors.items():
+                job.step_messages.setdefault(name, error)
             job.check = u.check
             changed = True
         if u.state in FINAL_STATES:
@@ -477,4 +610,14 @@ class JobManager(QObject):
             del job.output[: len(job.output) - MAX_LINES]
 
 
-__all__ = ["FINAL", "POLL_MS", "Job", "JobManager", "JobStatus", "work_directory"]
+__all__ = [
+    "FINAL",
+    "POLL_MS",
+    "Job",
+    "JobManager",
+    "JobStatus",
+    "step_header",
+    "step_message",
+    "work_directory",
+    "workflow_view",
+]

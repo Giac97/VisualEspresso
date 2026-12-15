@@ -2,9 +2,10 @@
 """Project explorer dock.
 
 Without a project the tree lists the open documents (session mode). With a project it shows the
-project as a tree: each structure with its calculations and derived structures, and each
-calculation with the final structure it produced (a relaxation's result). Calculations carry a
-status icon *and* the status as text, so meaning never depends on color. The main window
+project as a tree: each structure with its calculations, workflows and derived structures, each
+workflow with its steps, and each calculation with the final structure it produced (a
+relaxation's result, also when the relaxation is a workflow step). Calculations and workflows
+carry a status icon *and* the status as text, so meaning never depends on color. The main window
 rebuilds the tree with :meth:`ProjectExplorer.show_project` after every change, and carries out
 the actions the context menus emit as signals.
 """
@@ -27,13 +28,19 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeView, QVBoxLayout, QWidget
 
-from pwgui.core.project.store import ACTIVE, CalculationRecord, StructureRecord
+from pwgui.core.project.store import (
+    ACTIVE,
+    CalculationRecord,
+    StructureRecord,
+    WorkflowRecord,
+)
 from pwgui.gui import theme
 
 DOC_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 STRUCTURE_ID_ROLE = Qt.ItemDataRole.UserRole + 2
 CALC_ID_ROLE = Qt.ItemDataRole.UserRole + 3
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 4
+WORKFLOW_ID_ROLE = Qt.ItemDataRole.UserRole + 5  # workflows and their steps
 
 STATUS_TEXT = {
     "draft": "not run",
@@ -51,6 +58,20 @@ def calculation_text(calc: CalculationRecord) -> str:
     if calc.energy_ev is not None:
         text += f"  ·  E = {calc.energy_ev:.4f} eV"
     return text
+
+
+def step_text(calc: CalculationRecord) -> str:
+    """A workflow step under its workflow: the step's name says what it is."""
+    text = f"{calc.step or calc.label}  ·  {STATUS_TEXT.get(calc.status, calc.status)}"
+    if calc.energy_ev is not None:
+        text += f"  ·  E = {calc.energy_ev:.4f} eV"
+    return text
+
+
+def workflow_text(wf: WorkflowRecord) -> str:
+    n = len(wf.step_names)
+    status = STATUS_TEXT.get(wf.status, wf.status)
+    return f"{wf.label}  ·  workflow, {n} step{'s' if n != 1 else ''}  ·  {status}"
 
 
 @cache
@@ -122,10 +143,13 @@ class ProjectExplorer(QWidget):
     new_calculation_requested = Signal(str)
     #: Emitted with the calculation id for "Open Work Directory".
     open_workdir_requested = Signal(str)
-    #: Emitted with ("structure" | "calculation", id) for Rename… and Delete…
+    #: Emitted with the workflow id when a workflow is activated, and for its work directory.
+    workflow_activated = Signal(str)
+    workflow_workdir_requested = Signal(str)
+    #: Emitted with ("structure" | "calculation" | "workflow", id) for Rename… and Delete…
     rename_requested = Signal(str, str)
     delete_requested = Signal(str, str)
-    #: The current item changed: ("structure" | "calculation", id), or ("", "") for none.
+    #: The current item changed: ("structure" | "calculation" | "workflow", id), or ("", "").
     selection_changed = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -182,10 +206,11 @@ class ProjectExplorer(QWidget):
         name: str,
         structures: Sequence[StructureRecord],
         calculations: Sequence[CalculationRecord],
+        workflows: Sequence[WorkflowRecord] = (),
     ) -> None:
-        """Rebuild the tree: structures with their calculations and derived structures, and
-        calculations with their final structures. The current item is kept when it still
-        exists."""
+        """Rebuild the tree: structures with their calculations, workflows and derived
+        structures, workflows with their steps (in run order), and calculations with their
+        final structures. The current item is kept when it still exists."""
         current = self.current()
         self.project_name = name
         self.model.setHorizontalHeaderLabels([name])
@@ -197,21 +222,41 @@ class ProjectExplorer(QWidget):
             item.setData(record.id, STRUCTURE_ID_ROLE)
             item.setToolTip(f"{record.nat} atoms, added {record.created_at}\nid {record.id[:12]}")
             s_items[record.id] = item
+        w_items: dict[str, QStandardItem] = {}
+        step_order: dict[str, int] = {}  # step calculation → its place in its workflow
+        for wf in workflows:
+            item = QStandardItem(status_icon(wf.status), workflow_text(wf))
+            item.setData(wf.id, WORKFLOW_ID_ROLE)
+            item.setData(wf.status, STATUS_ROLE)
+            item.setToolTip(f"Steps: {', '.join(wf.step_names)}\n{wf.workdir}")
+            w_items[wf.id] = item
+        names = {wf.id: wf.step_names for wf in workflows}
         produced: dict[str, str] = {}  # final structure → the calculation that produced it
         for calc in calculations:
-            item = QStandardItem(status_icon(calc.status), calculation_text(calc))
+            in_workflow = calc.workflow_id in w_items
+            text = step_text(calc) if in_workflow else calculation_text(calc)
+            item = QStandardItem(status_icon(calc.status), text)
             item.setData(calc.id, CALC_ID_ROLE)
             item.setData(calc.structure_id, STRUCTURE_ID_ROLE)
             item.setData(calc.status, STATUS_ROLE)
             summary = (calc.results or {}).get("summary", "")
             item.setToolTip(f"{calc.program} · {summary or calc.status}\n{calc.workdir}")
+            if in_workflow and calc.workflow_id is not None:
+                item.setData(calc.workflow_id, WORKFLOW_ID_ROLE)
+                steps = names[calc.workflow_id]
+                step_order[calc.id] = steps.index(calc.step) if calc.step in steps else len(steps)
             c_items[calc.id] = item
             final = (calc.results or {}).get("final_structure_id")
             if isinstance(final, str) and final != calc.structure_id:
                 produced.setdefault(final, calc.id)
-        parents: dict[str, str] = {}  # "s:<id>" / "c:<id>" → parent key
+        parents: dict[str, str] = {}  # "s:<id>" / "c:<id>" / "w:<id>" → parent key
+        for wf in workflows:
+            if wf.structure_id in s_items:
+                parents[f"w:{wf.id}"] = f"s:{wf.structure_id}"
         for calc in calculations:
-            if calc.structure_id in s_items:
+            if calc.workflow_id in w_items:
+                parents[f"c:{calc.id}"] = f"w:{calc.workflow_id}"
+            elif calc.structure_id in s_items:
                 parents[f"c:{calc.id}"] = f"s:{calc.structure_id}"
         for record in structures:
             key = f"s:{record.id}"
@@ -223,9 +268,15 @@ class ProjectExplorer(QWidget):
                 parents.pop(key)
         created = {f"s:{r.id}": r.created_at for r in structures}
         created.update({f"c:{c.id}": c.created_at for c in calculations})
+        created.update({f"w:{w.id}": w.created_at for w in workflows})
         items = {f"s:{k}": v for k, v in s_items.items()}
         items.update({f"c:{k}": v for k, v in c_items.items()})
+        items.update({f"w:{k}": v for k, v in w_items.items()})
         order = {key: i for i, key in enumerate(items)}
+        for calc_id, place in step_order.items():  # steps in run order, not by creation time
+            created[f"c:{calc_id}"] = ""
+            order[f"c:{calc_id}"] = place
+
         for key in sorted(items, key=lambda k: (created[k] or "", order[k])):
             parent = parents.get(key)
             (items[parent] if parent else self.structures).appendRow(items[key])
@@ -266,7 +317,9 @@ class ProjectExplorer(QWidget):
         return [i.text() for i in self._items() if i.data(CALC_ID_ROLE)]
 
     def find_item(self, kind: str, ident: str) -> QStandardItem | None:
-        role = CALC_ID_ROLE if kind == "calculation" else STRUCTURE_ID_ROLE
+        role = {"calculation": CALC_ID_ROLE, "workflow": WORKFLOW_ID_ROLE}.get(
+            kind, STRUCTURE_ID_ROLE
+        )
         for item in self._items():
             if item.data(role) == ident and (kind == "calculation" or not item.data(CALC_ID_ROLE)):
                 return item
@@ -286,6 +339,8 @@ class ProjectExplorer(QWidget):
             return "", ""
         if index.data(CALC_ID_ROLE):
             return "calculation", str(index.data(CALC_ID_ROLE))
+        if index.data(WORKFLOW_ID_ROLE):
+            return "workflow", str(index.data(WORKFLOW_ID_ROLE))
         if index.data(STRUCTURE_ID_ROLE):
             return "structure", str(index.data(STRUCTURE_ID_ROLE))
         return "", ""
@@ -294,6 +349,9 @@ class ProjectExplorer(QWidget):
     def calculation_menu(self, calc_id: str) -> QMenu:
         """The context menu of a calculation (built on demand; tests trigger its actions)."""
         item = self.find_item("calculation", calc_id)
+        workflow_id = item.data(WORKFLOW_ID_ROLE) if item is not None else None
+        if workflow_id:
+            return self._step_menu(calc_id, str(workflow_id))
         active = item is not None and item.data(STATUS_ROLE) in ACTIVE
         menu = QMenu(self)
         menu.addAction("Open", lambda: self.calculation_activated.emit(calc_id))
@@ -311,6 +369,37 @@ class ProjectExplorer(QWidget):
         menu.setToolTipsVisible(True)
         return menu
 
+    def _step_menu(self, calc_id: str, workflow_id: str) -> QMenu:
+        """A workflow step: it is renamed, cloned and deleted only with its workflow."""
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self.calculation_activated.emit(calc_id))
+        menu.addAction("Open Work Directory", lambda: self.open_workdir_requested.emit(calc_id))
+        menu.addSeparator()
+        self._delete_workflow_action(menu, workflow_id, "Delete Workflow…")
+        menu.setToolTipsVisible(True)
+        return menu
+
+    def workflow_menu(self, workflow_id: str) -> QMenu:
+        """The context menu of a workflow (built on demand; tests trigger its actions)."""
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self.workflow_activated.emit(workflow_id))
+        menu.addAction(
+            "Open Work Directory", lambda: self.workflow_workdir_requested.emit(workflow_id)
+        )
+        menu.addSeparator()
+        menu.addAction("Rename…", lambda: self.rename_requested.emit("workflow", workflow_id))
+        self._delete_workflow_action(menu, workflow_id, "Delete…")
+        menu.setToolTipsVisible(True)
+        return menu
+
+    def _delete_workflow_action(self, menu: QMenu, workflow_id: str, text: str) -> None:
+        item = self.find_item("workflow", workflow_id)
+        delete = menu.addAction(text, lambda: self.delete_requested.emit("workflow", workflow_id))
+        delete.setToolTip("Deletes the workflow with all its steps")
+        if item is not None and item.data(STATUS_ROLE) in ACTIVE:
+            delete.setEnabled(False)
+            delete.setToolTip("The workflow is queued or running: stop it in the Jobs panel first")
+
     def structure_menu(self, structure_id: str) -> QMenu:
         menu = QMenu(self)
         menu.addAction("Open", lambda: self.project_structure_activated.emit(structure_id))
@@ -325,9 +414,12 @@ class ProjectExplorer(QWidget):
     def _context_menu(self, pos: QPoint) -> None:
         index = self.tree.indexAt(pos)
         calc_id = index.data(CALC_ID_ROLE)
+        workflow_id = index.data(WORKFLOW_ID_ROLE)
         structure_id = index.data(STRUCTURE_ID_ROLE)
         if calc_id:
             menu = self.calculation_menu(str(calc_id))
+        elif workflow_id:
+            menu = self.workflow_menu(str(workflow_id))
         elif structure_id and self.project_name is not None:
             menu = self.structure_menu(str(structure_id))
         else:
@@ -342,6 +434,8 @@ class ProjectExplorer(QWidget):
             self.structure_activated.emit(str(doc_id))
         elif calc_id:
             self.calculation_activated.emit(str(calc_id))
+        elif index.data(WORKFLOW_ID_ROLE):
+            self.workflow_activated.emit(str(index.data(WORKFLOW_ID_ROLE)))
         elif structure_id:
             self.project_structure_activated.emit(str(structure_id))
 

@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config, default_config_path
 from pwgui.core.project.store import (
+    ACTIVE,
     CalculationRecord,
     DeletionPlan,
     Project,
@@ -78,6 +79,7 @@ from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.model import Workflow
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
@@ -89,7 +91,7 @@ from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
-from pwgui.gui.jobs import Job, JobManager
+from pwgui.gui.jobs import Job, JobManager, workflow_view
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.widgets.jobs_panel import STATUS_TEXT as JOB_STATUS_TEXT
@@ -101,6 +103,17 @@ from pwgui.gui.widgets.welcome import WelcomePage
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.gui")
+
+
+def _step_record_message(record: CalculationRecord) -> str:
+    """A recorded workflow step in one line, as the live monitor says it (``step_message``)."""
+    results = record.results or {}
+    if record.energy_ev is not None:
+        return f"E = {record.energy_ev:.6f} eV"
+    if results.get("analysis_error"):
+        return f"analysis failed: {results['analysis_error']}"
+    return analysis_summary(results.get("electronic")) or str(results.get("summary", ""))
+
 
 STATE_VERSION = 1
 _T = TypeVar("_T")
@@ -145,6 +158,8 @@ class MainWindow(QMainWindow):
         self.explorer.clone_requested.connect(self.clone_calculation)
         self.explorer.new_calculation_requested.connect(self.new_calculation_for_structure)
         self.explorer.open_workdir_requested.connect(self.open_work_directory)
+        self.explorer.workflow_activated.connect(self.open_project_workflow)
+        self.explorer.workflow_workdir_requested.connect(self.open_workflow_directory)
         self.explorer.rename_requested.connect(self.rename_project_item)
         self.explorer.delete_requested.connect(self.delete_project_item)
         self.explorer.selection_changed.connect(self._on_project_selection)
@@ -577,7 +592,7 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), MonitorDocument)
         ]
 
-    def open_monitor(self, job: Job) -> MonitorDocument:
+    def open_monitor(self, job: Job, title: str = "") -> MonitorDocument:
         """The job's monitor tab (created on first use)."""
         for doc in self.monitor_documents():
             if doc.job is job:
@@ -585,7 +600,8 @@ class MainWindow(QMainWindow):
                 return doc
         doc = MonitorDocument(job, self.job_manager, self)
         doc.results_requested.connect(self.open_job_results)
-        index = self.documents.addTab(doc, f"Monitor: {job.name}")
+        doc.step_requested.connect(self.open_workflow_step)
+        index = self.documents.addTab(doc, title or f"Monitor: {job.name}")
         self.documents.setTabToolTip(index, str(job.workdir))
         self.documents.setCurrentIndex(index)
         return doc
@@ -1337,6 +1353,12 @@ class MainWindow(QMainWindow):
                 record, data = found
                 control = (data.get("parameters") or {}).get("control") or {}
                 self.properties.show_calculation(record, str(control.get("calculation", "scf")))
+        elif kind == "workflow":
+            found_wf = self._project_call(
+                lambda p: p.get_structure(p.get_workflow(ident).structure_id)
+            )
+            if found_wf is not None:
+                self.properties.show_structure(found_wf)
         else:
             structure = self._project_call(lambda p: p.get_structure(ident))
             if structure is not None:
@@ -1366,6 +1388,9 @@ class MainWindow(QMainWindow):
         if kind == "calculation":
             record = self._project_call(lambda p: p.get_calculation(ident))
             current = record.label if record is not None else None
+        elif kind == "workflow":
+            wf = self._project_call(lambda p: p.get_workflow(ident))
+            current = wf.label if wf is not None else None
         else:
             structure = self._project_call(lambda p: p.get_structure(ident))
             current = (structure.label or structure.formula) if structure is not None else None
@@ -1376,6 +1401,8 @@ class MainWindow(QMainWindow):
             return
         if kind == "calculation":
             self._project_call(lambda p: p.rename_calculation(ident, name))
+        elif kind == "workflow":
+            self._project_call(lambda p: p.rename_workflow(ident, name))
         else:
             self._project_call(lambda p: p.rename_structure(ident, name))
         self.refresh_project()
@@ -1402,11 +1429,14 @@ class MainWindow(QMainWindow):
         return answer == QMessageBox.StandardButton.Yes
 
     def delete_project_item(self, kind: str, ident: str) -> None:
-        """Delete a calculation (its work directory and unused final structure) or a structure
-        (with what derives from it), after asking."""
+        """Delete a calculation (its work directory and unused final structure), a workflow
+        (with its steps) or a structure (with what derives from it), after asking."""
         if self.project is None:
             return
-        ids = ([ident], []) if kind == "calculation" else ([], [ident])
+        ids: tuple[list[str], list[str], list[str]] = {
+            "calculation": ([ident], [], []),
+            "workflow": ([], [], [ident]),
+        }.get(kind, ([], [ident], []))
         plan = self._project_call(lambda p: p.plan_deletion(*ids))
         if plan is None or plan.empty or not self.ask_delete(plan):
             return
@@ -1415,9 +1445,13 @@ class MainWindow(QMainWindow):
             return
         gone_calcs = {c.id for c in done.calculations}
         gone_structures = {r.id for r in done.structures}
+        gone_workflows = {(self.project.root, w.id) for w in done.workflows}
         for index in reversed(range(self.documents.count())):
             widget = self.documents.widget(index)
-            if isinstance(widget, ResultsDocument):
+            if isinstance(widget, MonitorDocument):
+                if widget.job.project_workflow in gone_workflows:
+                    self.close_tab(index)
+            elif isinstance(widget, ResultsDocument):
                 project_calc = widget.source.project_calc
                 if project_calc is not None and project_calc[1] in gone_calcs:
                     self.close_tab(index)
@@ -1435,7 +1469,9 @@ class MainWindow(QMainWindow):
         project = self.project
         if project is None:
             return
-        listing = self._project_call(lambda p: (p.list_structures(), p.list_calculations()))
+        listing = self._project_call(
+            lambda p: (p.list_structures(), p.list_calculations(), p.list_workflows())
+        )
         if listing is not None:
             self.explorer.show_project(project.name, *listing)
         self._update_project_status()
@@ -1487,6 +1523,10 @@ class MainWindow(QMainWindow):
             if job is not None and job.status == "running":
                 self.open_monitor(job)
                 return
+            step = self._project_call(lambda p: p.get_calculation(calc_id))
+            if step is not None and step.workflow_id is not None and step.status in ACTIVE:
+                self.open_project_workflow(step.workflow_id)  # its workflow's monitor
+                return
         source = self.project_results_source(calc_id)
         if source is not None:
             self.open_results(source)
@@ -1500,6 +1540,84 @@ class MainWindow(QMainWindow):
         if record.energy_ev is not None:
             summary = f"E = {record.energy_ev:.6f} eV ({summary})"
         self.statusBar().showMessage(f"{record.label}: {summary} — {record.workdir}", 15000)
+
+    def _workflow_job(self, workflow_id: str) -> Job | None:
+        """The job following a workflow of the open project, if any (running or not)."""
+        if self.project is None:
+            return None
+        key = (self.project.root, workflow_id)
+        jobs = [j for j in self.job_manager.jobs if j.project_workflow == key]
+        return next((j for j in reversed(jobs) if not j.finished), jobs[-1] if jobs else None)
+
+    def open_project_workflow(self, workflow_id: str) -> None:
+        """A workflow's monitor: live while this window follows its job; otherwise read from
+        its directory (in the background) to show its steps, their outcomes and output."""
+        job = self._workflow_job(workflow_id)
+        if job is not None and job.status != "queued":
+            self.open_monitor(job)
+            return
+        found = self._project_call(
+            lambda p: (p.get_workflow(workflow_id), p.workflow_steps(workflow_id))
+        )
+        if found is None:
+            return
+        wf, steps = found
+        if wf.status in ("draft", "queued"):
+            self.statusBar().showMessage(f"{wf.label}: not started yet", 8000)
+            return
+        for doc in self.monitor_documents():
+            if doc.job.workdir == wf.workdir:
+                self.documents.setCurrentWidget(doc)
+                return
+        messages = {s.step or s.label: _step_record_message(s) for s in steps}
+        root = self.project.root if self.project is not None else None
+
+        def shown(view: Job) -> None:
+            if root is not None:
+                view.project_workflow = (root, workflow_id)
+            self.open_monitor(view, title=f"Workflow: {wf.label}")
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{wf.label}: {exc}", 15000)
+
+        run_in_background(
+            lambda: workflow_view(wf.workdir, wf.label, messages), shown, failed, self
+        )
+
+    def open_workflow_directory(self, workflow_id: str) -> None:
+        wf = self._project_call(lambda p: p.get_workflow(workflow_id))
+        if wf is None:
+            return
+        if not wf.workdir.is_dir():
+            self.statusBar().showMessage(f"{wf.workdir} does not exist", 8000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(wf.workdir)))
+
+    def open_workflow_step(self, job: Job, step: str) -> None:
+        """A step of a monitored workflow: its results, from the project."""
+        project = self.project
+        if (
+            job.project_workflow is None
+            or project is None
+            or job.project_workflow[0] != project.root
+        ):
+            folder = job.workdir / "steps" / step
+            self.statusBar().showMessage(
+                f"Step {step}: results open from a project's tree; its files are in {folder}",
+                15000,
+            )
+            return
+        wf_id = job.project_workflow[1]
+        steps = self._project_call(lambda p: p.workflow_steps(wf_id))
+        record = next((s for s in steps or [] if s.step == step), None)
+        if record is None:
+            return
+        if record.status in ACTIVE or record.status == "draft":
+            self.statusBar().showMessage(
+                f"Step {step}: {STATUS_TEXT.get(record.status, record.status)}", 8000
+            )
+            return
+        self.open_project_calculation(record.id)
 
     def _record_job(self, job: Job) -> None:
         """Keep a project calculation's status and results in step with its job."""

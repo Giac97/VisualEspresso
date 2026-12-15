@@ -117,6 +117,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   carries out through core (`rename_*`, `plan_deletion`/`delete`). Deletion always goes through a
   `DeletionPlan` shown in `ask_delete`, and it never removes anything but `calcs/<uuid>` and
   structure files. `reopen_last_project()` is called only from `app.main`.
+  Workflows sit under their structure with their steps (run order) under them. A step is
+  renamed or deleted only with its workflow.
+- A workflow job's monitor adds a steps table (`Job.step_info`, `step_messages`). Its output is
+  every step's output under `step_header` lines, and `progress`/`targets` belong to
+  `Job.progress_step`, the latest pw.x step. A workflow without a live job opens through
+  `workflow_view` (in the background).
 - Job monitor (`gui/documents/monitor.py`) and plots (`gui/plots.py` `SeriesPlot`): thresholds come from
   core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
   the frozen `Job.progress`. Every plotted series also appears in a table. Tests assert on `series()`

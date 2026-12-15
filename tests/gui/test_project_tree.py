@@ -207,30 +207,94 @@ def test_preferences_reopen_checkbox(qtbot) -> None:
     assert not GuiSettings().reopen_last_project
 
 
-def test_workflow_steps_show_until_the_workflow_tree(qtbot, tmp_path) -> None:
-    """Until the workflow tree (M2 WP7), a workflow's steps show as calculations; a skipped step
-    has its own text and icon, and opening the project does not mark steps as lost."""
+@pytest.fixture
+def flows(tmp_path) -> dict[str, str]:
+    """Flows.pwgui: a running relax → scf → nscf → dos workflow whose relaxation finished (with
+    a final structure) and whose nscf step was skipped."""
     from pwgui.core.qe.options import CalcOptions, build_pw
     from pwgui.core.workflow.recipes import plan_workflow
-    from pwgui.gui.widgets.project_explorer import status_icon
 
     library = PseudoLibrary([DATA / "pseudos"])
     library.refresh()
-    calc = build_pw(si(), {"Si": library.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, CalcOptions())
+    pseudo = {"Si": library.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}
+    calc = build_pw(si(), pseudo, CalcOptions(calculation="relax"))
     with Project.create(tmp_path / "Flows") as p:
-        wf_id = p.add_workflow(plan_workflow(calc, ["dos"]), label="Si")
-        nscf = p.workflow_steps(wf_id)[1]
+        wf_id = p.add_workflow(plan_workflow(calc, ["dos"]), label="Si DOS")
+        relax, _scf, nscf, _dos = p.workflow_steps(wf_id)
         p.mark_workflow_submitted(wf_id, RunSpec(), "running")
+        p.record_result(
+            relax.id, _run_result(relax.workdir), read_pw_xml(DATA / "qe" / "xml" / "si-scf.xml")
+        )
         p.set_status(nscf.id, "skipped")
+        final = p.get_calculation(relax.id).results["final_structure_id"]
         root = p.root
+    return {"root": str(root), "wf": wf_id, "relax": relax.id, "nscf": nscf.id, "final": final}
+
+
+@pytest.fixture
+def flow_window(qtbot, flows, monkeypatch):
+    # the workflow is "running" without a job: opening the project must not settle it
+    monkeypatch.setattr(MainWindow, "_resume_project_workflows", lambda self, *a: None)
     w = MainWindow(GuiSettings())
     qtbot.addWidget(w)
-    w.open_project(str(root))
-    texts = tree(w)
-    assert "  Si · nscf  ·  skipped" in texts
-    assert "  Si · scf  ·  queued" in texts
+    w.open_project(flows["root"])
+    yield w
+    w.close_project()
+
+
+def test_workflows_nest_their_steps_in_run_order(flow_window, flows) -> None:
+    """M2 WP7: a workflow sits under its structure with its steps, in run order, under it; a
+    relaxation step's final structure nests under that step. Skipped steps have their own
+    icon."""
+    from pwgui.gui.widgets.project_explorer import status_icon
+
+    assert tree(flow_window) == [
+        "Si  ·  Si2",
+        "  Si DOS  ·  workflow, 4 steps  ·  running",
+        "    relax  ·  done  ·  E = -1271.4462 eV",
+        "      Si (final)  ·  Si2",
+        "    scf  ·  queued",
+        "    nscf  ·  skipped",
+        "    dos  ·  queued",
+    ]
     skipped = status_icon("skipped").pixmap(16).toImage()
     assert skipped != status_icon("draft").pixmap(16).toImage()
-    with Project.open(root) as p:
-        assert p.workflow_steps(wf_id)[0].status == "queued"  # not "lost"
-    w.close_project()
+    explorer = flow_window.explorer
+    assert explorer.select("workflow", flows["wf"])
+    assert explorer.current() == ("workflow", flows["wf"])
+    assert explorer.select("calculation", flows["nscf"])
+    assert explorer.current() == ("calculation", flows["nscf"])
+
+
+def test_workflow_menus(flow_window, flows, monkeypatch) -> None:
+    """A workflow is opened, renamed and deleted as a whole; its steps offer only Open, their
+    work directory and deleting the workflow, which waits until it stops running."""
+    explorer = flow_window.explorer
+    menu = explorer.workflow_menu(flows["wf"])
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert texts == ["Open", "Open Work Directory", "Rename…", "Delete…"]
+    delete = menu.actions()[-1]
+    assert not delete.isEnabled()
+    assert "running" in delete.toolTip()
+    step_menu = explorer.calculation_menu(flows["nscf"])
+    texts = [a.text() for a in step_menu.actions() if not a.isSeparator()]
+    assert texts == ["Open", "Open Work Directory", "Delete Workflow…"]
+    assert not step_menu.actions()[-1].isEnabled()
+
+    monkeypatch.setattr(flow_window, "ask_text", lambda title, label, text: "Si electrons")
+    menu.actions()[3].trigger()  # Rename…
+    assert flow_window.project.get_workflow(flows["wf"]).label == "Si electrons"
+    assert tree(flow_window)[1].startswith("  Si electrons  ·  workflow")
+
+    flow_window.project.set_workflow_status(flows["wf"], "failed")
+    flow_window.refresh_project()
+    workdir = flow_window.project.get_workflow(flows["wf"]).workdir
+    plans = []
+    monkeypatch.setattr(flow_window, "ask_delete", lambda plan: plans.append(plan) or True)
+    step_menu = explorer.calculation_menu(flows["nscf"])
+    assert step_menu.actions()[-1].isEnabled()
+    step_menu.actions()[-1].trigger()  # Delete Workflow…
+    assert len(plans[0].calculations) == 4
+    assert flow_window.project.list_workflows() == []
+    assert not workdir.exists()
+    assert tree(flow_window) == ["Si  ·  Si2"]  # the final structure went with its step

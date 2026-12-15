@@ -289,10 +289,43 @@ def _pp(
     return summary
 
 
+def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
+    """One line for a step's analysis (the jobs panel, the monitor's steps table): the gap,
+    the DOS at E_F, the work function, …; empty when there is nothing to say."""
+    if not analysis:
+        return ""
+    kind = analysis.get("kind")
+    if kind == "bands":
+        if analysis.get("metal"):
+            return "no gap: bands cross the Fermi energy"
+        gap = analysis.get("gap_ev")
+        if gap is None:
+            return ""
+        return f"gap {gap:.3f} eV ({'direct' if analysis.get('direct') else 'indirect'})"
+    if kind == "dos":
+        at = analysis.get("dos_at_fermi")
+        return "DOS(E_F) " + " / ".join(f"{v:.3f}" for v in at) + " states/eV" if at else ""
+    if kind == "pdos":
+        spilling = analysis.get("spilling")
+        return f"spilling {spilling:.4f}" if spilling is not None else ""
+    if kind == "work_function":
+        wf = analysis.get("work_function_ev")
+        return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "volume":
+        quantity = str(analysis.get("quantity", "")).replace("_", " ")
+        integral = analysis.get("integral")
+        if integral is None:
+            return f"{quantity} cube"
+        unit = "e" if analysis.get("quantity") == "density" else "μB"
+        return f"{quantity} cube, {integral:.3f} {unit} in the cell"
+    return ""
+
+
 __all__ = [
     "RESULTS_FILE",
     "RESULTS_FORMAT",
     "StepAnalysisError",
+    "analysis_summary",
     "analyze_step",
     "load_step_results",
     "read_fermi",

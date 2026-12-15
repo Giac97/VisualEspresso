@@ -11,6 +11,7 @@ from pwgui.core.qe.results import results_table
 from pwgui.core.workflow.analysis import (
     RESULTS_FILE,
     StepAnalysisError,
+    analysis_summary,
     analyze_step,
     load_step_results,
     write_step_results,
@@ -148,3 +149,24 @@ def test_results_file_is_reproducible_and_versioned(tmp_path) -> None:
 def test_analysis_error_is_a_row() -> None:
     table = {r.label: r.text for r in results_table({"analysis_error": "x.dos: no header"})}
     assert table == {"Analysis": "x.dos: no header"}
+
+
+def test_one_line_summaries(post_run) -> None:
+    """The monitor's steps table and the jobs panel say what each step found."""
+    steps = post_run("si")
+    bands = analyze_step(steps, BANDS, ["Si", "Si"])
+    assert analysis_summary(bands) == "gap 0.574 eV (indirect)"
+    assert analysis_summary({"kind": "bands", "metal": True}).startswith("no gap")
+    assert analysis_summary({"kind": "bands", "gap_ev": 1.0, "direct": True}).endswith("(direct)")
+    assert analysis_summary({"kind": "dos", "dos_at_fermi": [0.5, 0.25]}) == (
+        "DOS(E_F) 0.500 / 0.250 states/eV"
+    )
+    assert analysis_summary({"kind": "pdos", "spilling": 0.0123}) == "spilling 0.0123"
+    assert analysis_summary({"kind": "work_function", "work_function_ev": 4.2}) == (
+        "work function 4.200 eV"
+    )
+    assert analysis_summary({"kind": "volume", "quantity": "density", "integral": 8.0}) == (
+        "density cube, 8.000 e in the cell"
+    )
+    assert analysis_summary({"kind": "volume", "quantity": "elf"}) == "elf cube"
+    assert analysis_summary(None) == analysis_summary({"kind": "dos"}) == ""

@@ -29,6 +29,7 @@ from typing import Any, Literal
 
 from pwgui.config import Config
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR
+from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.run.jobfile import (
     CANCEL_FILE,
     FINAL_STATES,
@@ -43,6 +44,7 @@ from pwgui.core.run.jobfile import (
 )
 from pwgui.core.run.local import (
     LocalJob,
+    OutputTail,
     RunOutcome,
     RunResult,
     RunSpec,
@@ -124,6 +126,8 @@ def submit_workflow(
         calc = rendered[step.name].calculation
         if calc is not None:
             entry["xml"] = str(xml_path_for(calc, Path(".")))
+            # thresholds depend on the parameters only, not on the structure a relaxation gives
+            entry["targets"] = run_targets(calc.params()).to_dict()
         steps[step.name] = entry
     (workdir / WORKFLOW_FILE).write_text(json.dumps(workflow.to_dict(), indent=1, sort_keys=True))
     write_job(
@@ -148,8 +152,30 @@ def submit_workflow(
     return WorkflowJob(workdir, start_supervisor(workdir, run_environment(cfg, spec)))
 
 
+@dataclass(frozen=True)
+class StepInfo:
+    """A step of a running or finished workflow, as its job file records it."""
+
+    name: str
+    kind: str
+    program: str
+    parent: str | None
+    state: str
+    started: float | None = None  # epoch seconds
+    finished: float | None = None
+    error: str | None = None  # why the step did not run or failed before its program ran
+
+    @property
+    def elapsed_s(self) -> float | None:
+        return self.finished - self.started if self.started and self.finished else None
+
+
 class WorkflowJob(LocalJob):
     """A detached workflow, known by its directory. ``status()`` is the workflow's state."""
+
+    def __init__(self, workdir: Path, proc: Any = None) -> None:
+        super().__init__(workdir, proc)
+        self._step_tails: dict[str, OutputTail] = {}
 
     def workflow(self) -> Workflow:
         return Workflow.from_dict(json.loads((self.workdir / WORKFLOW_FILE).read_text()))
@@ -170,6 +196,49 @@ class WorkflowJob(LocalJob):
 
     def step_dir(self, name: str) -> Path:
         return self.workdir / STEPS_DIR / name
+
+    def steps(self) -> list[StepInfo]:
+        """Every step, in run order, with its state and times."""
+        info = self.info()
+        entries = info.get("steps", {})
+        states = self.step_states()
+        out = []
+        for name, state in states.items():
+            e = entries.get(name, {})
+            out.append(
+                StepInfo(
+                    name=name,
+                    kind=str(e.get("kind", "")),
+                    program=str(e.get("program", "")),
+                    parent=e.get("parent"),
+                    state=state,
+                    started=e.get("started"),
+                    finished=e.get("finished"),
+                    error=e.get("error"),
+                )
+            )
+        return out
+
+    def step_targets(self, name: str) -> RunTargets | None:
+        """A pw.x step's thresholds (None for post-processing steps)."""
+        data = self.info().get("steps", {}).get(name, {}).get("targets")
+        return RunTargets.from_dict(data) if isinstance(data, dict) else None
+
+    def step_output_path(self, name: str) -> Path:
+        program = str(self.info().get("steps", {}).get(name, {}).get("program", "pw.x"))
+        return self.step_dir(name) / f"{program.removesuffix('.x')}.out"
+
+    def read_step_output(self, name: str) -> list[str]:
+        """Complete lines of a step's output written since the last call for that step."""
+        tail = self._step_tails.get(name)
+        if tail is None:
+            tail = self._step_tails[name] = OutputTail(self.step_output_path(name))
+        return tail.read()
+
+    def flush_step_output(self, name: str) -> list[str]:
+        """A step's last line if its output does not end with a newline (once it finished)."""
+        tail = self._step_tails.get(name)
+        return tail.flush() if tail is not None else []
 
     def step_result(self, name: str) -> RunResult | None:
         """The outcome of a finished step (None if it has not run or was skipped)."""
@@ -369,6 +438,7 @@ def supervise_workflow(
 __all__ = [
     "STEPS_DIR",
     "WORKFLOW_FILE",
+    "StepInfo",
     "StepState",
     "WorkflowCheck",
     "WorkflowJob",

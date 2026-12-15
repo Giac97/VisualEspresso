@@ -233,6 +233,33 @@ def start_supervisor(workdir: Path, env: Mapping[str, str]) -> subprocess.Popen[
         raise RunError(f"Cannot start the job supervisor: {exc.strerror or exc}.") from exc
 
 
+class OutputTail:
+    """Incremental reader of a growing text file (a program's output): each :meth:`read`
+    returns the complete lines written since the last one."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._pos = 0
+        self._partial = b""
+
+    def read(self) -> list[str]:
+        try:
+            with self.path.open("rb") as f:
+                f.seek(self._pos)
+                data = f.read()
+        except OSError:
+            return []
+        self._pos += len(data)
+        data = self._partial + data
+        *lines, self._partial = data.split(b"\n")
+        return [ln.decode(errors="replace").rstrip("\r") for ln in lines]
+
+    def flush(self) -> list[str]:
+        """The last line if the file does not end with a newline (once the writer is done)."""
+        rest, self._partial = self._partial, b""
+        return [rest.decode(errors="replace")] if rest else []
+
+
 class LocalJob:
     """A detached pw.x run, known by its work directory (``job.json``).
 
@@ -242,8 +269,7 @@ class LocalJob:
     def __init__(self, workdir: Path, proc: subprocess.Popen[bytes] | None = None) -> None:
         self.workdir = Path(workdir)
         self._proc = proc  # the supervisor, when we started it (reaped by status())
-        self._out_pos = 0
-        self._partial = b""
+        self._tail = OutputTail(self.workdir / OUTPUT_NAME)
 
     def __repr__(self) -> str:
         return f"LocalJob({str(self.workdir)!r})"
@@ -304,21 +330,11 @@ class LocalJob:
 
     def read_output(self) -> list[str]:
         """Complete lines of pw.out written since the last call (incremental tail)."""
-        try:
-            with self.stdout_path.open("rb") as f:
-                f.seek(self._out_pos)
-                data = f.read()
-        except OSError:
-            return []
-        self._out_pos += len(data)
-        data = self._partial + data
-        *lines, self._partial = data.split(b"\n")
-        return [ln.decode(errors="replace").rstrip("\r") for ln in lines]
+        return self._tail.read()
 
     def flush_output(self) -> list[str]:
         """The last line if pw.out does not end with a newline (call once the job finished)."""
-        rest, self._partial = self._partial, b""
-        return [rest.decode(errors="replace")] if rest else []
+        return self._tail.flush()
 
     def wait(
         self,
@@ -526,6 +542,7 @@ def _crash_message(text: str) -> str:
 __all__ = [
     "KILL_GRACE_S",
     "LocalJob",
+    "OutputTail",
     "RunOutcome",
     "RunResult",
     "RunSpec",

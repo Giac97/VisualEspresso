@@ -145,3 +145,113 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
     window.workflow_actions["DOS / PDOS"].trigger()
     window.workflow_actions["Band Structure"].trigger()
     assert opened == [(("dos", "pdos"), "Properties"), (("bands",), "Properties")]
+
+
+def monitor_rows(monitor) -> list[list[str]]:
+    table = monitor.workflow_table
+    return [
+        [table.item(r, c).text() for c in range(table.columnCount())]
+        for r in range(table.rowCount())
+    ]
+
+
+def test_monitor_follows_the_steps(qtbot, window, tmp_path, monkeypatch) -> None:
+    """M2 WP7: the monitor of a running workflow lists its steps with their state, times and
+    outcome, shows every step's output under a header, plots the latest pw.x step, and Stop
+    cancels the workflow. A running step opens its workflow's monitor."""
+    from pwgui.gui.documents.monitor import MonitorDocument
+    from pwgui.gui.jobs import step_header
+
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "dos.x")
+    window.new_project(tmp_path / "Study")
+    job = window.submit_workflow(si_workflow(window), RunSpec(), "Si props")
+    (record,) = window.project.list_workflows()
+    qtbot.waitUntil(lambda: job.step == "dos" and "nscf" in job.step_messages, timeout=20000)
+    window.open_project_workflow(record.id)
+    monitor = window.documents.currentWidget()
+    assert isinstance(monitor, MonitorDocument)
+    assert monitor.job is job
+    assert window.documents.tabText(window.documents.currentIndex()) == "Monitor: Si props"
+    assert monitor.workflow_table.isVisibleTo(monitor)
+    rows = monitor_rows(monitor)
+    assert [r[:3] for r in rows] == [
+        ["scf", "pw.x", "done"],
+        ["bands", "pw.x", "done"],
+        ["nscf", "pw.x", "done"],
+        ["dos", "dos.x", "running"],
+    ]
+    assert rows[0][5].startswith("E = ")
+    assert all(r[3] and r[4] for r in rows)  # started, elapsed (also while running)
+    assert "step 4 of 4: dos (dos.x)" in monitor.detail.text()
+    assert "nscf" not in monitor.detail.text()  # its header describes the running step
+    assert not monitor.plot_area.isVisibleTo(monitor)  # an nscf run has no SCF to plot
+    assert job.progress_step == "nscf"
+    assert job.targets is not None
+    assert job.targets.calculation == "nscf"
+    output = monitor.output.toPlainText()
+    for name, program in (("scf", "pw.x"), ("bands", "pw.x"), ("nscf", "pw.x"), ("dos", "dos.x")):
+        assert step_header(name, program) in output
+    assert output.index(step_header("scf", "pw.x")) < output.index(step_header("dos", "dos.x"))
+    assert not monitor.results_button.isVisibleTo(monitor)
+    assert "workflow" in monitor.stop_button.toolTip()
+
+    dos = next(c for c in window.project.workflow_steps(record.id) if c.step == "dos")
+    window.documents.setCurrentIndex(0)
+    window.open_project_calculation(dos.id)  # running: its workflow's monitor
+    assert window.documents.currentWidget() is monitor
+
+    monitor.stop_button.click()
+    qtbot.waitUntil(lambda: job.finished, timeout=15000)
+    assert job.status == "cancelled"
+    assert monitor_rows(monitor)[3][2] == "cancelled"
+    qtbot.waitUntil(
+        lambda: window.project.get_workflow(record.id).status == "cancelled", timeout=5000
+    )
+    monitor.step_requested.emit(job, "scf")  # a double-click on a step: its results
+    assert window.results_documents()
+    assert window.results_documents()[-1].source.project_calc[1] == next(
+        c.id for c in window.project.workflow_steps(record.id) if c.step == "scf"
+    )
+
+
+def test_finished_workflow_opens_from_its_directory(qtbot, window, tmp_path) -> None:
+    """A workflow that no job of this window follows (it finished before the project was
+    reopened) opens as a monitor read from its directory, with the recorded outcomes."""
+    from pwgui.gui.documents.monitor import MonitorDocument
+    from pwgui.gui.jobs import step_header
+
+    window.new_project(tmp_path / "Study")
+    job = window.submit_workflow(si_workflow(window), RunSpec(), "Si props")
+    (record,) = window.project.list_workflows()
+    qtbot.waitUntil(lambda: job.finished, timeout=30000)
+    qtbot.waitUntil(
+        lambda: window.project.get_workflow(record.id).status == "finished", timeout=5000
+    )
+    window.job_manager.jobs.clear()  # as after reopening the project
+    window.open_project_workflow(record.id)
+    qtbot.waitUntil(lambda: bool(window.monitor_documents()), timeout=10000)
+    (monitor,) = window.monitor_documents()
+    assert isinstance(monitor, MonitorDocument)
+    assert window.documents.tabText(window.documents.indexOf(monitor)) == "Workflow: Si props"
+    assert monitor.job.status == "done"
+    assert monitor.job.project_workflow == (window.project.root, record.id)
+    rows = monitor_rows(monitor)
+    assert [r[2] for r in rows] == ["done"] * 4
+    assert rows[0][5].startswith("E = ")
+    assert rows[3][5].startswith("analysis failed")  # the fake dos.x writes no real DOS
+    assert step_header("bands", "pw.x") in monitor.output.toPlainText()
+    assert not monitor.stop_button.isEnabled()
+    window.open_project_workflow(record.id)  # the same tab again
+    assert len(window.monitor_documents()) == 1
+
+
+def test_session_step_points_at_its_folder(qtbot, window) -> None:
+    job = window.submit_workflow(si_workflow(window, ["charge_density"]), RunSpec(), "Si rho")
+    qtbot.waitUntil(lambda: job.finished, timeout=30000)
+    monitor = window.open_monitor(job)
+    assert [r[0] for r in monitor_rows(monitor)] == ["scf", "density"]
+    rows = monitor_rows(monitor)
+    assert rows[0][5].startswith("E = ")
+    assert rows[1][5].startswith("analysis failed")  # the fake pp.x writes no real cube
+    monitor.step_requested.emit(job, "density")
+    assert str(job.workdir / "steps" / "density") in window.statusBar().currentMessage()

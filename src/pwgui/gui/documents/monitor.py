@@ -10,17 +10,23 @@ the :class:`~pwgui.gui.jobs.JobManager`:
 - the current geometry in 3D (ionic runs);
 - the pw.out tail and every series as a table (accessibility, and what tests check).
 
+A workflow job (M2 WP7) adds a table of its steps (state, start, elapsed time, outcome; a
+double-click asks for the step's results), and its plots follow the latest pw.x step. Its
+output is every step's output in turn, under a header line per step. Stop cancels the workflow.
+
 The monitor only reads the job; parsing happens in the manager's poll task.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from ase import Atoms
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGridLayout,
@@ -71,6 +77,19 @@ STEP_COLUMNS = (
     "SCF iterations",
 )
 SCF_COLUMNS = ("Iteration", "Energy (eV)", "Estimated accuracy (eV)")
+#: steps shown without scrolling in a workflow's steps table
+MAX_STEP_ROWS = 8
+WORKFLOW_COLUMNS = ("Step", "Program", "State", "Started", "Elapsed", "Result")
+STEP_STATE_TEXT = {
+    "pending": "waiting",
+    "running": "running",
+    "done": "done",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "timeout": "timed out",
+    "skipped": "skipped",
+    "interrupted": "interrupted",
+}
 
 
 # ---------------------------------------------------------------------- pure helpers
@@ -103,6 +122,13 @@ def detail_text(job: Job) -> str:
     """The header's second line: calculation, phase, step, elapsed time, size of the run."""
     parts: list[str] = []
     t, p = job.targets, job.progress
+    if job.is_workflow:
+        if job.status == "running" and job.message:
+            parts.append(job.message)  # "step 2 of 4: bands (pw.x)"
+        if job.progress_step != job.step:  # the parsed pw.x step is over: only its plots stay
+            if p is not None and p.scf and job.progress_step is not None:
+                parts.append(f"plots: step {job.progress_step}")
+            t = p = None
     if t is not None:
         parts.append(CALCULATION_TEXT.get(t.calculation, t.calculation))
     if p is not None and job.status == "running":
@@ -119,6 +145,33 @@ def detail_text(job: Job) -> str:
         if p.estimated_ram_mb is not None:
             parts.append(f"≈{p.estimated_ram_mb:.0f} MB")
     return "  ·  ".join(parts)
+
+
+def step_rows(job: Job, now: float | None = None) -> list[tuple[str, ...]]:
+    """The rows of a workflow's steps table: name, program, state, start, elapsed, result."""
+    now = time.time() if now is None else now
+    rows: list[tuple[str, ...]] = []
+    for s in job.step_info:
+        started = (
+            _dt.datetime.fromtimestamp(float(s.started)).strftime("%H:%M:%S") if s.started else ""
+        )
+        elapsed = s.elapsed_s
+        if elapsed is None and s.started and s.state == "running":
+            elapsed = now - float(s.started)
+        result = job.step_messages.get(s.name, "")
+        if not result and s.state in ("skipped", "failed") and s.error:
+            result = s.error
+        rows.append(
+            (
+                s.name,
+                s.program,
+                STEP_STATE_TEXT.get(s.state, s.state),
+                started,
+                elapsed_text(elapsed),
+                result,
+            )
+        )
+    return rows
 
 
 def atoms_of_step(step: IonicStep, pbc: Sequence[bool]) -> Atoms | None:
@@ -155,6 +208,7 @@ class MonitorDocument(QWidget):
     """Live view of one job. Call :meth:`dispose` before discarding it (3D view)."""
 
     results_requested = Signal(object)  # Job: open its results document
+    step_requested = Signal(object, str)  # Job, step name: open that step's results
 
     def __init__(self, job: Job, manager: JobManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -177,7 +231,11 @@ class MonitorDocument(QWidget):
         self.problems.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.problems.hide()
         self.stop_button = QPushButton("Stop", self)
-        self.stop_button.setToolTip("Stop this job (terminates pw.x and its MPI ranks)")
+        self.stop_button.setToolTip(
+            "Stop the workflow: the running step and every step after it"
+            if job.is_workflow
+            else "Stop this job (terminates pw.x and its MPI ranks)"
+        )
         self.stop_button.clicked.connect(lambda: self.manager.stop(self.job))
         self.results_button = QPushButton("Results", self)
         self.results_button.setToolTip("Open the results: summary, trajectory and next steps")
@@ -231,12 +289,19 @@ class MonitorDocument(QWidget):
         self.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.output.setAccessibleName("pw.x output")
         self.output.setPlainText("\n".join(job.output))
+        self.output.moveCursor(QTextCursor.MoveOperation.End)  # follow the output from its end
         self.steps_table = _table(STEP_COLUMNS, "Ionic steps", self)
         self.scf_table = _table(SCF_COLUMNS, "Current SCF", self)
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self.output, "Output")
         self.tabs.addTab(self.steps_table, "Ionic Steps")
         self.tabs.addTab(self.scf_table, "SCF")
+
+        self.workflow_table = _table(WORKFLOW_COLUMNS, "Workflow steps", self)
+        self.workflow_table.horizontalHeader().setStretchLastSection(True)
+        self.workflow_table.setToolTip("Double-click a finished step to open its results")
+        self.workflow_table.doubleClicked.connect(self._on_step_activated)
+        self.workflow_table.setVisible(job.is_workflow)
 
         body = QSplitter(Qt.Orientation.Vertical, self)
         body.addWidget(self.plot_area)
@@ -246,11 +311,12 @@ class MonitorDocument(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addLayout(header)
+        layout.addWidget(self.workflow_table)  # as tall as its rows (a workflow has few)
         layout.addWidget(body, 1)
 
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
-        self._clock.timeout.connect(self._refresh_header)
+        self._clock.timeout.connect(self._tick)
         manager.job_progress.connect(self._on_progress)
         manager.job_changed.connect(self._on_changed)
         manager.job_output.connect(self._on_output)
@@ -276,6 +342,9 @@ class MonitorDocument(QWidget):
         shown = visible_plots(targets, progress)
         for name, plot in self.plots.items():
             plot.setVisible(name in shown)
+        if job.is_workflow:  # bands and nscf runs have no SCF to plot
+            self.plot_area.setVisible(progress is not None and bool(progress.scf))
+            self._fill_workflow()
         if progress is not None:
             self._plot(progress, targets)
             self._fill_tables(progress)
@@ -287,6 +356,35 @@ class MonitorDocument(QWidget):
             self._clock.start()
         elif not running:
             self._clock.stop()
+
+    def _tick(self) -> None:
+        self._refresh_header()
+        if self.job.is_workflow:
+            self._fill_workflow()
+
+    def _fill_workflow(self) -> None:
+        rows = step_rows(self.job)
+        self.workflow_table.setRowCount(len(rows))
+        for r, values in enumerate(rows):
+            for c, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                if c == 4:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                if c == 5:
+                    item.setToolTip(text)
+                self.workflow_table.setItem(r, c, item)
+        table = self.workflow_table
+        height = table.horizontalHeader().height() + 2 * table.frameWidth()
+        height += sum(table.rowHeight(r) for r in range(min(len(rows), MAX_STEP_ROWS)))
+        table.setFixedHeight(height)
+
+    def _on_step_activated(self, index: object) -> None:
+        row = self.workflow_table.currentRow()
+        item = self.workflow_table.item(row, 0) if row >= 0 else None
+        if item is not None:
+            self.step_requested.emit(self.job, item.text())
 
     def _refresh_header(self) -> None:
         job = self.job
@@ -300,7 +398,7 @@ class MonitorDocument(QWidget):
         step = job.progress.last_step if job.progress is not None else None
         self.energy.setText(f"E = {step.energy_ev:.6f} eV" if step is not None else "")
         self.stop_button.setEnabled(not job.finished)
-        self.results_button.setVisible(job.finished)
+        self.results_button.setVisible(job.finished and not job.is_workflow)
         self.results_button.setEnabled(job.run is not None)
         if job.finished and (job.diagnoses or (job.message and job.status != "done")):
             lines = [f"Problem: {d.message} Fix: {d.suggestion}" for d in job.diagnoses]
@@ -395,5 +493,6 @@ __all__ = [
     "atoms_of_step",
     "detail_text",
     "step_label",
+    "step_rows",
     "visible_plots",
 ]
