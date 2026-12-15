@@ -86,6 +86,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   prompt that tests patch.
 - `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
+  New geometries (`set_atoms`: trajectory steps, live relax updates, edits) keep the user's camera;
+  it is framed only on the first draw and by Reset, along `default_view()`, which keeps atoms apart
+  on screen (the isometric view stacks diamond Si's two atoms).
 - On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. It first
   probes the X server (libX11 in a child process). After a GNOME Shell restart, a shell's `XAUTHORITY`
   is stale and Qt would abort. The probe then switches to the newest working

@@ -30,6 +30,55 @@ SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
 CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
 
 
+# Default camera: looking down from about 20° elevation, 35° around from +x (z up). Directions
+# within ±30° of it are tried, and the first that keeps the atoms apart on screen wins (the
+# isometric (1,1,1) view stacks diamond Si's two atoms on top of each other).
+PREFERRED_AZIMUTH = 35.0  # degrees
+PREFERRED_ELEVATION = 20.0
+MAX_SCORED_ATOMS = 200
+
+
+def default_view(atoms: Atoms) -> tuple[np.ndarray, np.ndarray]:
+    """(direction, up): unit vector from the focal point towards the camera, and the view-up
+    vector (world z made orthogonal to the direction). Deterministic."""
+    candidates = sorted(
+        (
+            (az, el)
+            for az in np.arange(PREFERRED_AZIMUTH - 30, PREFERRED_AZIMUTH + 31, 5.0)
+            for el in np.arange(PREFERRED_ELEVATION - 10, PREFERRED_ELEVATION + 21, 5.0)
+        ),
+        key=lambda c: (c[0] - PREFERRED_AZIMUTH) ** 2 + (c[1] - PREFERRED_ELEVATION) ** 2,
+    )
+
+    def direction(az: float, el: float) -> np.ndarray:
+        a, e = np.radians(az), np.radians(el)
+        return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+
+    positions = np.asarray(atoms.positions, dtype=float)[:MAX_SCORED_ATOMS]
+    best = direction(*candidates[0])
+    if len(positions) > 1:
+        radii = ATOM_SCALE * covalent_radii[np.asarray(atoms.numbers)[:MAX_SCORED_ATOMS]]
+        pairs = np.triu_indices(len(positions), 1)
+        delta = (positions[:, None] - positions[None, :])[pairs]  # (npairs, 3)
+        touching = radii[pairs[0]] + radii[pairs[1]]
+        # The empty space between the drawn spheres on screen; 0.4 Å is enough to tell two
+        # atoms apart (less when the atoms nearly touch in 3D anyway).
+        clearance = float((np.linalg.norm(delta, axis=1) - touching).min())
+        enough = min(0.4, 0.6 * clearance)
+        best_gap = -np.inf
+        for az, el in candidates:
+            d = direction(az, el)
+            flat = np.linalg.norm(delta - np.outer(delta @ d, d), axis=1)
+            gap = float((flat - touching).min())
+            if gap >= enough:
+                best = d
+                break
+            if gap > best_gap:
+                best, best_gap = d, gap
+    up = np.array([0.0, 0.0, 1.0]) - best[2] * best
+    return best, up / np.linalg.norm(up)
+
+
 def three_d_disabled() -> bool:
     return os.environ.get("PWGUI_NO_3D", "") not in ("", "0")
 
@@ -87,7 +136,7 @@ class StructureView(QWidget):
             layout.addWidget(self.placeholder, 1)
 
         self._build_toolbar()
-        self.redraw()
+        self.redraw(reset_camera=True)
 
     # ------------------------------------------------------------------ toolbar
     def _build_toolbar(self) -> None:
@@ -121,7 +170,9 @@ class StructureView(QWidget):
         self.redraw()
 
     # ------------------------------------------------------------------ rendering
-    def set_atoms(self, atoms: Atoms, reset_camera: bool = True) -> None:
+    def set_atoms(self, atoms: Atoms, reset_camera: bool = False) -> None:
+        """Show a new geometry. The camera stays where the user put it (trajectory steps, live
+        relax updates and edits must be comparable); ``reset_camera=True`` frames it anew."""
         if len(atoms) != len(self.atoms):
             self.selection = []
         self.atoms = atoms
@@ -207,7 +258,7 @@ class StructureView(QWidget):
             "3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
         )
 
-    def redraw(self, reset_camera: bool = True) -> None:
+    def redraw(self, reset_camera: bool = False) -> None:
         if self._plotter is None:
             self._update_placeholder()
             return
@@ -243,6 +294,8 @@ class StructureView(QWidget):
         self._draw_selection()
         if reset_camera:
             self.reset_camera()
+        else:
+            p.reset_camera_clipping_range()  # moved atoms must not be clipped
         p.render()
 
     def _add_bonds(self, pv: Any) -> None:
@@ -296,7 +349,8 @@ class StructureView(QWidget):
     def reset_camera(self) -> None:
         if self._plotter is None:
             return
-        self._plotter.view_isometric()
+        direction, up = default_view(self.atoms)
+        self._plotter.view_vector(direction, viewup=up)
         self._plotter.reset_camera()
         self._plotter.render()
 

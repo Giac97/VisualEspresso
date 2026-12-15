@@ -86,7 +86,12 @@ def test_project_relaxation_results(qtbot, window, tmp_path, monkeypatch) -> Non
     assert set(doc.plots) == {"energy", "force", "pressure"}
     assert (doc.slider.maximum(), doc.slider.value()) == (n - 1, n - 1)
     assert doc.plots["energy"].marker() == n
+    from tests.gui.test_structure_view import RecordingPlotter
+
+    doc.view._plotter = plotter = RecordingPlotter()
     doc.slider.setValue(0)
+    assert plotter.camera_calls() == []  # stepping keeps the user's camera
+    doc.view._plotter = None
     assert np.allclose(doc.view.atoms.positions, expected.steps[0].positions_ang)
     assert doc.plots["force"].marker() == 1
     assert doc.step_label.text().startswith(f"1 of {n} · E = ")
