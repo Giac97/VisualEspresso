@@ -82,6 +82,7 @@ from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
@@ -92,6 +93,7 @@ from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
+from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager, workflow_view
 from pwgui.gui.settings import GuiSettings
@@ -119,6 +121,7 @@ def _step_record_message(record: CalculationRecord) -> str:
 
 #: workflow step kinds whose results the band and DOS document shows
 ELECTRONIC_KINDS = frozenset({"bands", "dos", "projwfc"})
+VOLUME_KINDS = frozenset({"pp"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
 PROJECT_FILTER = "PWGui projects (*.pwgui)"
@@ -359,6 +362,12 @@ class MainWindow(QMainWindow):
             self.show_electronic,
             tip="DOS and PDOS of the workflow selected in the project tree or monitored",
         )
+        self.act_volumetric = self._action(
+            "&Volumetric Data",
+            self.show_volumetric,
+            tip="Densities, ELF and the work function of the workflow selected in the "
+            "project tree or monitored",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -457,9 +466,8 @@ class MainWindow(QMainWindow):
             workflows.addAction(self._planned(text, ms))
 
         analysis = menu("&Analysis")
-        analysis.addActions([self.act_band_structure, self.act_dos])
+        analysis.addActions([self.act_band_structure, self.act_dos, self.act_volumetric])
         for text, ms in [
-            ("&Volumetric Data", "M2"),
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
             ("&Compare Calculations", "M7"),
@@ -626,10 +634,59 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
+    def volume_documents(self) -> list[VolumeDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), VolumeDocument)
+        ]
+
+    def show_volumetric(self) -> None:
+        """Analysis → Volumetric Data: for the workflow selected in the project tree (or a
+        step of it), or the workflow whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a density, ELF or work-function step in the project "
+                "tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_volumetric(*target)
+
+    def open_volumetric(self, workdir: Path, name: str, step: str = "") -> None:
+        """The volumetric document of the workflow in ``workdir`` at ``step`` (its first pp.x
+        step by default; an open document is shown again)."""
+        for doc in self.volume_documents():
+            if doc.workdir == workdir:
+                self.documents.setCurrentWidget(doc)
+                if step:
+                    doc.show_step(step)
+                return
+
+        def shown(steps: list[VolumeStep]) -> None:
+            if not steps:
+                self.statusBar().showMessage(
+                    f"{name}: no finished density, ELF or work-function step", 15000
+                )
+                return
+            doc = VolumeDocument(name, workdir, steps, self)
+            doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
+            index = self.documents.addTab(doc, f"Volumetric: {name}")
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+            if step:
+                doc.show_step(step)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: volume_steps(workdir), shown, failed, self)
+
     def show_electronic(self) -> None:
         """Analysis → Band Structure / Density of States: for the workflow selected in the
         project tree (or a step of it), or the workflow whose monitor is shown."""
-        target = self._electronic_target()
+        target = self._workflow_target()
         if target is None:
             self.statusBar().showMessage(
                 "Select a workflow with a band structure or DOS in the project tree, or show "
@@ -639,12 +696,16 @@ class MainWindow(QMainWindow):
             return
         self.open_electronic(*target)
 
-    def _electronic_target(self) -> tuple[Path, str] | None:
+    def _workflow_target(self) -> tuple[Path, str] | None:
+        """(workdir, name) of the workflow the analysis actions apply to: the current
+        workflow document's, else the one selected in the project tree."""
         current = self.documents.currentWidget()
         if isinstance(current, MonitorDocument) and current.job.is_workflow:
             return current.job.workdir, current.job.name
         if isinstance(current, ElectronicDocument):
             return current.workdir, current.data.name
+        if isinstance(current, VolumeDocument):
+            return current.workdir, current.name
         if self.project is None:
             return None
         kind, ident = self.explorer.current()
@@ -832,7 +893,9 @@ class MainWindow(QMainWindow):
         self.documents.removeTab(index)
         if isinstance(widget, StructureDocument) and self.project is None:
             self.explorer.remove_structure(widget.doc_id)
-        if isinstance(widget, (StructureDocument, MonitorDocument, ResultsDocument)):
+        if isinstance(
+            widget, (StructureDocument, MonitorDocument, ResultsDocument, VolumeDocument)
+        ):
             widget.dispose()
         if isinstance(widget, StructureDocument):
             self.undo_group.removeStack(widget.undo_stack)
@@ -1522,10 +1585,14 @@ class MainWindow(QMainWindow):
         gone_calcs = {c.id for c in done.calculations}
         gone_structures = {r.id for r in done.structures}
         gone_workflows = {(self.project.root, w.id) for w in done.workflows}
+        gone_workdirs = {w.workdir for w in done.workflows}
         for index in reversed(range(self.documents.count())):
             widget = self.documents.widget(index)
             if isinstance(widget, MonitorDocument):
                 if widget.job.project_workflow in gone_workflows:
+                    self.close_tab(index)
+            elif isinstance(widget, (ElectronicDocument, VolumeDocument)):
+                if widget.workdir in gone_workdirs:
                     self.close_tab(index)
             elif isinstance(widget, ResultsDocument):
                 project_calc = widget.source.project_calc
@@ -1612,6 +1679,9 @@ class MainWindow(QMainWindow):
                 if wf is not None and kinds.get(step.step) in ELECTRONIC_KINDS:
                     self.open_electronic(wf.workdir, wf.label)  # its bands and DOS
                     return
+                if wf is not None and kinds.get(step.step) in VOLUME_KINDS and step.step:
+                    self.open_volumetric(wf.workdir, wf.label, step.step)
+                    return
         source = self.project_results_source(calc_id)
         if source is not None:
             self.open_results(source)
@@ -1684,6 +1754,9 @@ class MainWindow(QMainWindow):
         info = next((s for s in job.step_info if s.name == step), None)
         if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
             self.open_electronic(job.workdir, job.name)
+            return
+        if info is not None and info.kind in VOLUME_KINDS and info.state == "done":
+            self.open_volumetric(job.workdir, job.name, step)
             return
         project = self.project
         if (
@@ -1847,6 +1920,8 @@ class MainWindow(QMainWindow):
             results.restyle()
         for electronic in self.electronic_documents():
             electronic.restyle()
+        for volume in self.volume_documents():
+            volume.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -1927,5 +2002,7 @@ class MainWindow(QMainWindow):
             monitor.dispose()
         for results in self.results_documents():
             results.dispose()
+        for volume in self.volume_documents():
+            volume.dispose()
         self.log_panel.uninstall()
         super().closeEvent(event)

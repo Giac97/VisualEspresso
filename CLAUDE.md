@@ -131,6 +131,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   background) through the pure helpers of `core/workflow/electronic_data.py`. One energy zero
   per document, legends outside the plots (curve list, labelled points), tests on
   `CurvesPlot.curves()`/`points()`/`lines()`.
+- Volumetric data (`gui/documents/volume.py`) reads cubes in the background
+  (`core/workflow/volumetric.py`). `StructureView.set_volume` draws isosurfaces on a
+  downsampled grid; tests read `view.isosurfaces`/`view.plane` and `SlicePlot.values()`. The
+  document owns a 3D view: dispose it.
 - Results (`gui/documents/results.py`) come from a `ResultsSource`: the stored results JSON (core
   `results_table`, `input_rows`), never a re-parse in the GUI thread. pw.out and pw.in are read in the
   background. Document actions are signals that `MainWindow` carries out. Deck export goes through

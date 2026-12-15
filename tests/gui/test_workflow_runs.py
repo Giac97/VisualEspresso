@@ -253,5 +253,11 @@ def test_session_step_points_at_its_folder(qtbot, window) -> None:
     rows = monitor_rows(monitor)
     assert rows[0][5].startswith("E = ")
     assert rows[1][5].startswith("analysis failed")  # the fake pp.x writes no real cube
+    monitor.step_requested.emit(job, "scf")
+    assert str(job.workdir / "steps" / "scf") in window.statusBar().currentMessage()
+    # a finished pp.x step opens the volumetric document, which says why it shows nothing
     monitor.step_requested.emit(job, "density")
-    assert str(job.workdir / "steps" / "density") in window.statusBar().currentMessage()
+    qtbot.waitUntil(lambda: bool(window.volume_documents()), timeout=10000)
+    (doc,) = window.volume_documents()
+    qtbot.waitUntil(lambda: doc.info.text().startswith("Error: cannot read"), timeout=10000)
+    assert doc.volume is None

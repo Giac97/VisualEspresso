@@ -3,12 +3,19 @@
 
 If VTK/OpenGL is unavailable (CI, remote sessions) or ``PWGUI_NO_3D=1`` is set, the view degrades
 to a text placeholder so the rest of the application keeps working.
+
+Volumetric data (M2 WP9): :meth:`StructureView.set_volume` adds isosurfaces of a grid (each an
+:class:`Isosurface`: level, color, label) and optionally the outline of a slice plane. The
+surfaces are contoured on the grid padded periodically, so they close at the cell's faces and
+are drawn once per cell. ``isosurfaces`` and ``plane`` are plain data that tests read.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -19,6 +26,8 @@ from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import QFileDialog, QLabel, QToolBar, QVBoxLayout, QWidget
 
+from pwgui.core.qe.post_out import VolumeData
+from pwgui.core.workflow.volumetric import periodic_grid
 from pwgui.gui.theme import tokens
 
 log = logging.getLogger(__name__)
@@ -27,6 +36,7 @@ ATOM_SCALE = 0.45  # fraction of the covalent radius drawn as a sphere
 BOND_TOLERANCE = 1.15  # bond if d < tol * (r_cov_i + r_cov_j)
 BOND_RADIUS = 0.09  # Å
 SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
+VOLUME_ATOM_FACTOR = 0.5  # atoms shrink while isosurfaces are shown, so they don't hide them
 CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
 
 
@@ -79,6 +89,14 @@ def default_view(atoms: Atoms) -> tuple[np.ndarray, np.ndarray]:
     return best, up / np.linalg.norm(up)
 
 
+@dataclass(frozen=True)
+class Isosurface:
+    level: float
+    color: str
+    label: str  # says what the surface is ("+0.012 μB/Å³"), so color is not the only cue
+    opacity: float = 0.55
+
+
 def three_d_disabled() -> bool:
     return os.environ.get("PWGUI_NO_3D", "") not in ("", "0")
 
@@ -115,6 +133,10 @@ class StructureView(QWidget):
         #: created before the layout settles would otherwise stay framed for a tiny widget)
         self._auto_frame = True
         self._frame_pending = False
+        self.volume: VolumeData | None = None
+        self.isosurfaces: tuple[Isosurface, ...] = ()
+        self.plane: tuple[int, float] | None = None  # (axis, fraction) of a slice outline
+        self._grid: Any = None  # the volume as a VTK grid (built once per volume)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -181,6 +203,21 @@ class StructureView(QWidget):
             self.selection = []
         self.atoms = atoms
         self.redraw(reset_camera=reset_camera)
+
+    def set_volume(
+        self,
+        volume: VolumeData | None,
+        isosurfaces: Sequence[Isosurface] = (),
+        plane: tuple[int, float] | None = None,
+    ) -> None:
+        """Draw isosurfaces of ``volume`` (in the structure's cell) and a slice outline; the
+        camera stays. ``None`` removes the volume."""
+        if volume is not self.volume:
+            self._grid = None
+        self.volume = volume
+        self.isosurfaces = tuple(isosurfaces) if volume is not None else ()
+        self.plane = plane if volume is not None else None
+        self.redraw()
 
     # ------------------------------------------------------------------ selection
     def set_selection(self, indices: list[int]) -> None:
@@ -277,9 +314,10 @@ class StructureView(QWidget):
 
     def _update_placeholder(self) -> None:
         selected = f"\n{len(self.selection)} selected" if self.selection else ""
+        surfaces = "".join(f"\nIsosurface {s.label}" for s in self.isosurfaces)
         self.placeholder.setText(
-            f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}\n\n"
-            "3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
+            f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}{surfaces}"
+            "\n\n3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
         )
 
     def redraw(self, reset_camera: bool = False) -> None:
@@ -293,11 +331,12 @@ class StructureView(QWidget):
         p.set_background(tokens().viewer_background)
         positions = self.atoms.positions
         numbers = self.atoms.numbers
+        scale = ATOM_SCALE * (VOLUME_ATOM_FACTOR if self.isosurfaces else 1.0)
 
         for z in np.unique(numbers):
             mask = numbers == z
             sphere = pv.Sphere(
-                radius=ATOM_SCALE * covalent_radii[z], theta_resolution=32, phi_resolution=32
+                radius=scale * covalent_radii[z], theta_resolution=32, phi_resolution=32
             )
             glyphs = pv.PolyData(positions[mask]).glyph(geom=sphere, scale=False, orient=False)
             p.add_mesh(
@@ -314,6 +353,8 @@ class StructureView(QWidget):
             self._add_bonds(pv)
         if self.show_cell and self.atoms.cell.rank == 3:
             self._add_cell(pv)
+        if self.volume is not None:
+            self._add_volume(pv)
         self._selection_actor = None  # cleared with the other actors
         self._draw_selection()
         if reset_camera:
@@ -321,6 +362,41 @@ class StructureView(QWidget):
         else:
             p.reset_camera_clipping_range()  # moved atoms must not be clipped
         p.render()
+
+    def _add_volume(self, pv: Any) -> None:
+        volume = self.volume
+        assert volume is not None
+        if self._grid is None:
+            points, values = periodic_grid(volume)
+            grid = pv.StructuredGrid(points[..., 0], points[..., 1], points[..., 2])
+            grid.point_data["values"] = values.ravel(order="F")  # VTK: x runs fastest
+            self._grid = grid
+        for surface in self.isosurfaces:
+            mesh = self._grid.contour([surface.level], scalars="values")
+            if mesh.n_points == 0:
+                continue  # the level is outside the data
+            self._plotter.add_mesh(
+                mesh,
+                color=surface.color,
+                opacity=surface.opacity,
+                smooth_shading=True,
+                pickable=False,
+                render=False,
+            )
+        if self.plane is not None:
+            axis, fraction = self.plane
+            cell = volume.cell
+            a, b = (cell[i] for i in range(3) if i != axis)
+            o = volume.origin + fraction * cell[axis]
+            corners = np.array([o, o + a, o + a + b, o + b])
+            lines = np.array([2, 0, 1, 2, 1, 2, 2, 2, 3, 2, 3, 0])
+            self._plotter.add_mesh(
+                pv.PolyData(corners, lines=lines),
+                color=tokens().accent,
+                line_width=2.5,
+                pickable=False,
+                render=False,
+            )
 
     def _add_bonds(self, pv: Any) -> None:
         from ase.neighborlist import natural_cutoffs, neighbor_list

@@ -14,6 +14,7 @@ import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
 
@@ -21,7 +22,7 @@ import numpy as np
 import pyqtgraph as pg
 from numpy.typing import NDArray
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtGui import QColor, QPen, QTransform
 from PySide6.QtWidgets import QWidget
 
 from pwgui.gui.theme import series_color, text_color, tokens
@@ -221,7 +222,10 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         y_label: str,
         parent: QWidget | None = None,
         legend: bool = True,
+        legend_corner: Literal["top", "bottom"] = "top",
     ) -> None:
+        """``legend_corner``: the right-hand corner the legend sits in, where the curves
+        leave room for it."""
         super().__init__(parent)
         self.title = title
         self._curves: list[tuple[Curve, pg.PlotDataItem]] = []
@@ -241,7 +245,7 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
             item.getAxis(name).enableAutoSIPrefix(False)
         item.getAxis("left").setWidth(56)
         self.setMouseEnabled(x=False, y=False)
-        self.legend = item.addLegend(offset=(-10, 10))
+        self.legend = item.addLegend(offset=(-10, 10 if legend_corner == "top" else -10))
         self._legend_wanted = legend
         self.legend.setVisible(False)  # until it lists something
         self.setAccessibleName(title)
@@ -425,4 +429,97 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         self._style_ticks()
 
 
-__all__ = ["Curve", "CurvesPlot", "SeriesPlot"]
+class SlicePlot(pg.PlotWidget):  # type: ignore[misc]
+    """A 2D cut of a grid drawn in the plane's true shape (a skewed cell stays skewed), with a
+    color bar naming the quantity and its unit. ``signed`` data gets a diverging map centered
+    on 0."""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.title = title
+        self._values: NDArray[np.float64] | None = None
+        self._levels: tuple[float, float] = (0.0, 1.0)
+        self._signed = False
+        item = self.getPlotItem()
+        item.setLabel("bottom", "Å")
+        item.setLabel("left", "Å")
+        item.setMenuEnabled(False)
+        item.hideButtons()
+        for name in ("left", "bottom"):
+            item.getAxis(name).enableAutoSIPrefix(False)
+        item.setAspectLocked(True)
+        self.setMouseEnabled(x=False, y=False)
+        self.image = pg.ImageItem(axisOrder="col-major")
+        item.addItem(self.image)
+        self.colorbar = pg.ColorBarItem(
+            values=(0, 1), colorMap=pg.colormap.get("viridis"), interactive=False, width=14
+        )
+        self.colorbar.setImageItem(self.image, insert_in=item)
+        self.setAccessibleName(title)
+        self.setMinimumSize(200, 200)
+        self.restyle()
+
+    def set_slice(
+        self,
+        values: NDArray[np.float64],
+        u: Sequence[float],
+        v: Sequence[float],
+        label: str,
+        signed: bool = False,
+    ) -> None:
+        """``values[i, j]`` at i/nu · u + j/nv · v (2D vectors in Å); ``label`` names the
+        quantity and its unit for the color bar."""
+        self._values = np.asarray(values, dtype=float)
+        nu, nv = self._values.shape
+        self.image.setImage(self._values, autoLevels=False)
+        self.image.setTransform(QTransform(u[0] / nu, u[1] / nu, v[0] / nv, v[1] / nv, 0.0, 0.0))
+        if signed:
+            top = float(np.max(np.abs(self._values))) or 1.0
+            self._levels = (-top, top)
+            cmap = pg.colormap.get("CET-D1")
+        else:
+            lo, hi = float(np.min(self._values)), float(np.max(self._values))
+            self._levels = (lo, hi if hi > lo else lo + 1.0)
+            cmap = pg.colormap.get("viridis")
+        self._signed = signed
+        self.colorbar.setColorMap(cmap)
+        self.colorbar.setLevels(self._levels)
+        self.colorbar.setLabel("right", label)
+        corners = np.array([[0, 0], u, np.add(u, v), v], dtype=float)
+        self.getPlotItem().setRange(
+            xRange=(corners[:, 0].min(), corners[:, 0].max()),
+            yRange=(corners[:, 1].min(), corners[:, 1].max()),
+            padding=0.02,
+        )
+
+    def values(self) -> NDArray[np.float64] | None:
+        return self._values
+
+    def levels(self) -> tuple[float, float]:
+        return self._levels
+
+    def signed(self) -> bool:
+        return self._signed
+
+    def restyle(self) -> None:
+        t = tokens()
+        text = QColor(text_color())
+        self.setBackground(QColor(t.base))
+        item = self.getPlotItem()
+        item.setTitle(self.title, color=text.name(), size="10pt")
+        for name in ("left", "bottom"):
+            axis = item.getAxis(name)
+            axis.setPen(QPen(QColor(t.border)))
+            axis.setTextPen(QPen(QColor(t.text_muted)))
+            axis.label.setDefaultTextColor(text)
+        bar_axis = self.colorbar.getAxis("right")
+        bar_axis.setTextPen(QPen(QColor(t.text_muted)))
+        bar_axis.label.setDefaultTextColor(text)
+
+    def set_title(self, title: str) -> None:
+        self.title = title
+        self.setAccessibleName(title)
+        self.getPlotItem().setTitle(title, color=QColor(text_color()).name(), size="10pt")
+
+
+__all__ = ["Curve", "CurvesPlot", "SeriesPlot", "SlicePlot"]

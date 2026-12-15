@@ -524,6 +524,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       shifting either: both runs see the same SCF potential.
     - **Viewers analyze older runs again** rather than requiring a rerun: results files are
       extended, never replaced (same format number).
+28. **M2 WP9 as built (2026-12-15),** volumetric viewer and work-function plot:
+    - **The 3D preview thins large grids** (at most 96³ points, an integer stride). The
+      slice and the numbers use the full grid.
+    - **Signed data uses one color code everywhere:** red for +, blue for −, in 3D and on
+      the slice, and the legend names the colors.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
