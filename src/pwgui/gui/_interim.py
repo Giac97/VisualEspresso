@@ -8,32 +8,11 @@ the GUI instead. Do **not** add new logic here: anything non-trivial belongs in 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from ase import Atoms
-
-
-def pseudos_for_element(element: str, dirs: Sequence[Path]) -> list[Path]:
-    """TODO(M0 WP5): replace with ``PseudoLibrary.for_element``.
-
-    Matches by filename prefix only; the real library reads the UPF header.
-    """
-    found: list[Path] = []
-    for d in dirs:
-        if not d.is_dir():
-            continue
-        for f in sorted(d.iterdir()):
-            if f.suffix.lower() != ".upf":
-                continue
-            stem = f.name
-            for sep in (".", "_", "-"):
-                stem = stem.split(sep)[0]
-            if stem.lower() == element.lower():
-                found.append(f)
-    return found
 
 
 def _fortran(value: Any) -> str:

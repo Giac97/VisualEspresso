@@ -1,0 +1,5 @@
+<UPF version="2.0.1">
+  <PP_INFO>synthetic fixture</PP_INFO>
+  <PP_HEADER element="Na" pseudo_type="PAW" relativistic="scalar" is_ultrasoft="true" is_paw="true"
+    has_so="false" core_correction="true" functional="PBE" z_valence="9.0"
+    wfc_cutoff="66.1" rho_cutoff="323.0"/>

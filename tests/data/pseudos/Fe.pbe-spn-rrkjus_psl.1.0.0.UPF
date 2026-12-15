@@ -1,0 +1,4 @@
+<UPF version="2.0.1">
+  <PP_HEADER element="Fe" pseudo_type="US" relativistic="scalar" is_ultrasoft="true" is_paw="false"
+    has_so="false" core_correction="true" functional="PBE" z_valence="16.0"
+    wfc_cutoff="64.0" rho_cutoff="0.0"/>

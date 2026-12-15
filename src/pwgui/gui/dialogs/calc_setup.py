@@ -22,6 +22,7 @@ the shape of ``PwCalculation.parameters`` (M0 WP6). Preview and validation go th
 
 from __future__ import annotations
 
+import math
 import os
 import shlex
 from collections.abc import Callable
@@ -57,6 +58,13 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config
 from pwgui.core.qe.kpoints import mesh_from_spacing
+from pwgui.core.qe.pseudos import (
+    PseudoInfo,
+    PseudoLibrary,
+    common_directory,
+    default_cache_path,
+    suggested_cutoffs,
+)
 from pwgui.core.qe.pw_rules import is_managed, namelists_read
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
@@ -114,7 +122,7 @@ PRECISION_LEVELS = [  # label, cutoff factor, k-spacing (1/Å incl. 2π), conv_t
     ("Accurate", 1.4, 0.10, 1e-11),
 ]
 PAGE_MAX_WIDTH = 720  # px; long form rows are hard to scan
-BASE_ECUTWFC, BASE_ECUTRHO = 40.0, 320.0  # until pseudo-based recommendations exist (WP5)
+DEFAULT_PSEUDO_FUNCTIONAL = "PBE"
 
 
 def _combo(items: list[tuple[str, str]], parent: QWidget) -> QComboBox:
@@ -158,6 +166,7 @@ class CalculationSetupDialog(QDialog):
         config: Config,
         parent: QWidget | None = None,
         qe_version: str | None = None,
+        library: PseudoLibrary | None = None,
     ) -> None:
         super().__init__(parent)
         self.structure = structure
@@ -170,7 +179,11 @@ class CalculationSetupDialog(QDialog):
             self.schema = None
         #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections
         self.overrides: dict[tuple[str, str], Any] = {}
-        self.pseudo_dirs: tuple[Path, ...] = config.effective_pseudo_dirs()
+        if library is None:
+            library = PseudoLibrary(config.effective_pseudo_dirs(), cache=default_cache_path())
+            library.refresh()
+        self.library = library
+        self._cutoff_guess = False
         self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
         self.resize(1260, 780)
@@ -339,10 +352,14 @@ class CalculationSetupDialog(QDialog):
             self.precision.addItem(name)
         self.precision.setCurrentIndex(1)
         self._field(form, "Precision level", self.precision)
-        self.ecutwfc = _dspin(5, 500, BASE_ECUTWFC, 5, 1, self)
+        self.ecutwfc = _dspin(5, 500, 40, 5, 1, self)
         self._field(form, "Wavefunction cutoff, ecutwfc (Ry)", self.ecutwfc, "system.ecutwfc")
-        self.ecutrho = _dspin(20, 4000, BASE_ECUTRHO, 20, 1, self)
+        self.ecutrho = _dspin(20, 4000, 320, 20, 1, self)
         self._field(form, "Density cutoff, ecutrho (Ry)", self.ecutrho, "system.ecutrho")
+        self.cutoff_source = QLabel(self)
+        self.cutoff_source.setProperty("role", "muted")
+        self.cutoff_source.setWordWrap(True)
+        self._field(form, "", self.cutoff_source)
         self.kspacing = _dspin(0.03, 1.5, 0.20, 0.01, 3, self)
         self._field(form, "k-point spacing (1/Å, incl. 2π)", self.kspacing)
         self.kmesh_label = QLabel()
@@ -377,10 +394,8 @@ class CalculationSetupDialog(QDialog):
             box,
             self._note(
                 "The precision level sets cutoffs, k-point spacing and SCF threshold together. "
-                "Cutoffs "
-                "will follow the selected pseudopotentials' recommendations once the "
-                "pseudopotential "
-                "library is available (WP5)."
+                "Cutoffs are the largest suggestions of the selected pseudopotentials, scaled by "
+                "the level (Low ×0.8 … Accurate ×1.4); edit them freely afterwards."
             ),
         )
 
@@ -483,23 +498,36 @@ class CalculationSetupDialog(QDialog):
         return self._page(box)
 
     def _tab_pseudos(self) -> QWidget:
-        self.pseudo_table = QTableWidget(len(self.elements), 2)
-        self.pseudo_table.setHorizontalHeaderLabels(["Element", "Pseudopotential"])
+        self.pseudo_table = QTableWidget(len(self.elements), 3)
+        self.pseudo_table.setHorizontalHeaderLabels(["Element", "Pseudopotential", "Details"])
         self.pseudo_table.verticalHeader().setVisible(False)
-        self.pseudo_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header = self.pseudo_table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.pseudo_combos: dict[str, QComboBox] = {}
         for row, el in enumerate(self.elements):
             self.pseudo_table.setCellWidget(row, 0, QLabel(f"  {el}"))
             combo = QComboBox()
-            files = _interim.pseudos_for_element(el, self.pseudo_dirs)
-            if not files:
-                combo.addItem("— none found —", "")
-            for f in files:
-                combo.addItem(f.name, f.name)
-                combo.setItemData(combo.count() - 1, str(f), Qt.ItemDataRole.ToolTipRole)
+            combo.setAccessibleName(f"Pseudopotential for {el}")
+            candidates = self.library.for_element(el)
+            if not candidates:
+                combo.addItem("— none found —", None)
+            for info in candidates:
+                combo.addItem(info.filename, info)
+                combo.setItemData(
+                    combo.count() - 1,
+                    f"{info.path}\n{info.describe()}",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+            default = self.library.choose(el, functional=DEFAULT_PSEUDO_FUNCTIONAL)
+            if default is not None:
+                combo.setCurrentIndex(candidates.index(default))
+            combo.currentIndexChanged.connect(self._on_pseudo_changed)
             self.pseudo_combos[el] = combo
             self.pseudo_table.setCellWidget(row, 1, combo)
-        dirs = ", ".join(str(d) for d in self.pseudo_dirs) or "(none)"
+            self.pseudo_table.setItem(row, 2, QTableWidgetItem())
+        self._update_pseudo_details()
+        dirs = ", ".join(str(d) for d in self.library.dirs) or "(none)"
         issue = QLabel()
         issue.setWordWrap(True)
         issue.hide()
@@ -508,10 +536,9 @@ class CalculationSetupDialog(QDialog):
             self.pseudo_table,
             issue,
             self._note(
-                f"Searched: {dirs}. Change the directories in Preferences. Header-based indexing "
-                "with "
-                "type, functional and suggested cutoffs (and SSSP/PseudoDojo families) arrives "
-                "with WP5."
+                f"Library: {dirs} ({len(self.library)} files). Defaults prefer "
+                f"{DEFAULT_PSEUDO_FUNCTIONAL} files with suggested cutoffs, PAW before "
+                "ultrasoft before norm-conserving. Change the directories in Preferences."
             ),
         )
 
@@ -653,8 +680,18 @@ class CalculationSetupDialog(QDialog):
 
     def _apply_precision_level(self) -> None:
         _, factor, spacing, conv = PRECISION_LEVELS[self.precision.currentIndex()]
-        self.ecutwfc.setValue(round(BASE_ECUTWFC * factor))
-        self.ecutrho.setValue(round(BASE_ECUTRHO * factor))
+        selected = [p for p in self.selected_pseudos().values() if p is not None]
+        base = suggested_cutoffs(selected)
+        ecutwfc = math.ceil(base.ecutwfc * factor)
+        self.ecutwfc.setValue(ecutwfc)
+        self.ecutrho.setValue(max(math.ceil(base.ecutrho * factor), 4 * ecutwfc))  # QE: ≥ 4×
+        text = f"Suggested by the pseudopotentials: {base.ecutwfc:.0f} / {base.ecutrho:.0f} Ry"
+        if base.missing:
+            text += f"; no suggestion in {', '.join(base.missing)}, generic values used"
+        if not selected:
+            text = "No pseudopotentials selected: generic cutoffs."
+        self.cutoff_source.setText(f"{text} (×{factor:g} for this level).")
+        self._cutoff_guess = bool(base.missing) or not selected
         self.kspacing.setValue(spacing)
         self.conv_thr.setText(f"{conv * self.structure.nat:.0e}")
 
@@ -673,8 +710,35 @@ class CalculationSetupDialog(QDialog):
     def kmesh(self) -> tuple[int, int, int]:
         return mesh_from_spacing(self.structure.cell, self.kspacing.value(), self.structure.pbc)
 
+    def selected_pseudos(self) -> dict[str, PseudoInfo | None]:
+        """Element → selected pseudopotential (None if none is available)."""
+        result: dict[str, PseudoInfo | None] = {}
+        for el, combo in getattr(self, "pseudo_combos", {}).items():
+            info = combo.currentData()
+            result[el] = info if isinstance(info, PseudoInfo) else None
+        return result
+
     def pseudos(self) -> dict[str, str]:
-        return {el: str(c.currentData() or "") for el, c in self.pseudo_combos.items()}
+        return {el: p.filename if p else "" for el, p in self.selected_pseudos().items()}
+
+    def _pseudo_dir(self) -> Path:
+        selected = [p for p in self.selected_pseudos().values() if p is not None]
+        common = common_directory(selected)
+        if common is not None:
+            return common
+        return self.library.dirs[0] if self.library.dirs else Path("./pseudo")
+
+    def _on_pseudo_changed(self) -> None:
+        self._update_pseudo_details()
+        self._apply_precision_level()
+
+    def _update_pseudo_details(self) -> None:
+        for row, el in enumerate(self.elements):
+            info = self.selected_pseudos().get(el)
+            item = self.pseudo_table.item(row, 2)
+            if item is not None:
+                item.setText(info.describe() if info else "")
+                item.setToolTip(str(info.path) if info else "")
 
     def parameters(self) -> dict[str, dict[str, Any]]:
         calc = str(self.calc_type.currentData())
@@ -683,7 +747,7 @@ class CalculationSetupDialog(QDialog):
             "title": self.title_edit.text(),
             "prefix": self.prefix_edit.text() or "pwgui",
             "outdir": "./out",
-            "pseudo_dir": str(self.pseudo_dirs[0]) if self.pseudo_dirs else "./pseudo",
+            "pseudo_dir": str(self._pseudo_dir()),
             "tprnfor": True,
             "tstress": True,
         }
@@ -868,6 +932,16 @@ class CalculationSetupDialog(QDialog):
         )
 
         issues = list(_interim.quick_checks(params, pseudos))
+        if self._cutoff_guess:
+            issues.append(
+                _interim.Issue(
+                    "warning",
+                    "pseudo.cutoff_unknown",
+                    "A selected pseudopotential suggests no cutoffs, so generic values are used. "
+                    "Check its documentation or run a cutoff convergence test.",
+                    "system.ecutwfc",
+                )
+            )
         if isinstance(params["electrons"]["conv_thr"], str):
             issues.append(
                 _interim.Issue(

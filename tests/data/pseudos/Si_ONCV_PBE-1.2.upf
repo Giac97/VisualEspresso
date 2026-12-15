@@ -1,0 +1,17 @@
+<UPF version="2.0.1">
+  <PP_INFO>
+
+    <PP_HEADER
+       generated="synthetic ONCV-style fixture"
+       element="Si"
+       pseudo_type="NC"
+       relativistic="scalar"
+       is_ultrasoft="F"
+       is_paw="F"
+       has_so="F"
+       core_correction="F"
+       functional="PBE"
+       z_valence="    4.00"
+       rho_cutoff="   6.01000000000E+00"
+       l_max="1"
+       mesh_size="   602"/>

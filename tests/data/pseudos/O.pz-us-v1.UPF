@@ -1,0 +1,20 @@
+<PP_INFO>
+  Synthetic UPF v1 header-only test fixture
+</PP_INFO>
+<PP_HEADER>
+   0                   Version Number
+   O                   Element
+   US                  Ultrasoft pseudopotential
+    T                  Nonlinear Core Correction
+ SLA  PZ   NOGX NOGC   PZ   Exchange-Correlation functional
+    6.00000000000      Z valence
+  -31.4000000000      Total energy
+   30.0000000  240.0000000 Suggested cutoff for wfc and rho
+    1                  Max angular momentum component
+  883                  Number of points in mesh
+    2    4             Number of Wavefunctions, Number of Projectors
+ Wavefunctions         nl  l   occ
+                       2S  0  2.00
+                       2P  1  4.00
+</PP_HEADER>
+<PP_MESH>

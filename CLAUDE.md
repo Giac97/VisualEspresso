@@ -110,10 +110,15 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `OMP_NUM_THREADS=1` unless the user configures threads.
 - When reading UPF files, read **only the `PP_HEADER`** (streamed, regex on attributes). Many files have PP_INFO
   that isn't valid XML. Suggested cutoffs are often 0, which means unknown. Support UPF v1 too.
+- **ONCVPSP files (SG15, PseudoDojo) put a radius in bohr into `rho_cutoff`** and have no `wfc_cutoff`. Trust
+  suggested cutoffs only when `wfc_cutoff > 0`. Rounding cutoffs up separately can break `ecutrho ≥ 4·ecutwfc`;
+  re-apply the floor after rounding.
 
 ## Testing
 - GUI tests (`tests/gui/`, marker `gui`) use pytest-qt, run offscreen, and isolate QSettings into `tmp_path`
   (see `tests/gui/conftest.py`). They must never touch the user's real settings.
+- Tests never touch the user's config or cache: `tests/conftest.py` points `PWGUI_CONFIG` and `PWGUI_CACHE_DIR`
+  at temporary paths.
 - Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
   **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos

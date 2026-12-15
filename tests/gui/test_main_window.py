@@ -174,3 +174,37 @@ def test_variable_reference_action_opens_dialog(window, qtbot) -> None:
     assert len(dialogs) == 1
     assert dialogs[0].isVisible()
     dialogs[0].close()
+
+
+def test_pseudo_library_dialog(window, qtbot) -> None:
+    from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
+
+    assert window.act_pseudo_library.isEnabled()
+    window.act_pseudo_library.trigger()
+    (dialog,) = window.findChildren(PseudoLibraryDialog)
+    assert dialog.table.rowCount() == 6
+    assert dialog.table.item(0, 0).text() == "Fe"  # ascending by element
+    assert "6 files for 4 elements" in dialog.status.text()
+    dialog.filter.setText("fe")
+    assert sorted(dialog.visible_files()) == [
+        "Fe.pbe-spn-rrkjus_psl.1.0.0.UPF",
+        "Fe.rel-pbe-spn-kjpaw_psl.1.0.0.UPF",
+    ]
+    dialog.filter.setText("oncv")
+    assert dialog.visible_files() == ["Si_ONCV_PBE-1.2.upf"]
+    dialog.rescan()
+    qtbot.waitUntil(lambda: dialog.rescan_button.isEnabled(), timeout=5000)
+    assert "Rescan: 0 added" in dialog.status.text()
+    dialog.close()
+
+
+def test_new_calculation_uses_window_library(window, monkeypatch) -> None:
+    from pwgui.gui.dialogs import calc_setup
+
+    seen = {}
+    monkeypatch.setattr(
+        calc_setup.CalculationSetupDialog, "exec", lambda self: seen.setdefault("d", self)
+    )
+    window.open_example("Si (diamond)")
+    window.new_calculation()
+    assert seen["d"].library is window.pseudo_library()

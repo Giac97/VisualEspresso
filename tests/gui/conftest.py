@@ -2,6 +2,8 @@
 """GUI tests run offscreen, without OpenGL, and with throw-away settings."""
 
 import os
+import shutil
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PWGUI_NO_3D", "1")
@@ -22,9 +24,7 @@ def isolated_settings(tmp_path, monkeypatch):
     QCoreApplication.setOrganizationName("PWGuiTest")
     QCoreApplication.setApplicationName("PWGuiTest")
     pseudo = tmp_path / "pseudo"
-    pseudo.mkdir()
-    for name in ("Si.pbe-n-kjpaw_psl.1.0.0.UPF", "Si_ONCV_PBE-1.2.upf", "Na.pbe-spn.UPF"):
-        (pseudo / name).write_text('<UPF version="2.0.1"></UPF>\n')
+    shutil.copytree(Path(__file__).parents[1] / "data" / "pseudos", pseudo)
     monkeypatch.setenv("ESPRESSO_PSEUDO", str(pseudo))
     # Never probe a real pw.x from GUI tests: point QE at an empty directory by default.
     empty_bin = tmp_path / "qe-bin"

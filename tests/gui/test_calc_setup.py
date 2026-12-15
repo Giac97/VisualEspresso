@@ -198,3 +198,39 @@ def test_section_rows_do_not_overlap(qtbot, qapp) -> None:
     qtbot.addWidget(d)
     rects = [d.nav.visualItemRect(d.nav.item(i)) for i in range(d.nav.count())]
     assert all(b.top() > a.top() + a.height() - 2 for a, b in itertools.pairwise(rects))
+
+
+# ------------------------------------------------------------------ pseudopotentials (WP5)
+def test_default_pseudo_and_cutoffs_from_suggestions(dialog) -> None:
+    assert dialog.pseudos() == {"Si": "Si.pbe-n-kjpaw_psl.1.0.0.UPF"}
+    assert dialog.precision.currentText() == "Normal"
+    assert dialog.ecutwfc.value() == 44  # 43.7 suggested, rounded up
+    assert dialog.ecutrho.value() == 176  # 175 suggested, but QE needs ≥ 4 × ecutwfc
+    assert "Suggested by the pseudopotentials: 44 / 175 Ry" in dialog.cutoff_source.text()
+    assert dialog.parameters()["control"]["pseudo_dir"].endswith("pseudo")
+    dialog.precision.setCurrentIndex(3)  # Accurate ×1.4
+    assert dialog.ecutwfc.value() == 62
+
+
+def test_pseudo_without_suggestion_uses_fallback_and_warns(dialog) -> None:
+    combo = dialog.pseudo_combos["Si"]
+    combo.setCurrentIndex(combo.findText("Si_ONCV_PBE-1.2.upf"))
+    assert (dialog.ecutwfc.value(), dialog.ecutrho.value()) == (60, 240)  # NC fallback
+    assert "no suggestion in Si_ONCV_PBE-1.2.upf" in dialog.cutoff_source.text()
+    dialog.refresh()
+    texts = [dialog.issues.item(i).text() for i in range(dialog.issues.count())]
+    assert any(
+        t.startswith("Warning: A selected pseudopotential suggests no cutoffs") for t in texts
+    )
+    details = dialog.pseudo_table.item(0, 2).text()
+    assert details == "NC · PBE · 4 e⁻"
+
+
+def test_element_without_pseudo(qtbot) -> None:
+    from ase import Atoms
+
+    au = Structure.from_ase(Atoms("Au", cell=[4, 4, 4], pbc=True), label="Au")
+    d = CalculationSetupDialog(au, Config.load())
+    qtbot.addWidget(d)
+    assert d.pseudos() == {"Au": ""}
+    assert d.selected_pseudos() == {"Au": None}

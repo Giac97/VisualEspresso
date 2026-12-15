@@ -56,6 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--vacuum", type=float, help="box cell-less molecules with this vacuum (Å)")
 
+    pseudo = sub.add_parser("pseudo", help="index and list pseudopotentials")
+    psub = pseudo.add_subparsers(dest="action", metavar="ACTION", required=True)
+    scan = psub.add_parser("scan", help="(re)index the configured directories (or DIR …)")
+    scan.add_argument("dirs", nargs="*", type=Path, help="directories instead of the config")
+    plist = psub.add_parser("list", help="list indexed pseudopotentials")
+    plist.add_argument("element", nargs="?", help="only this element")
+    plist.add_argument("--functional", help="only this functional, e.g. PBE or PBEsol")
+
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -179,6 +187,46 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pseudo(args: argparse.Namespace) -> int:
+    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+
+    dirs = tuple(getattr(args, "dirs", None) or Config.load().effective_pseudo_dirs())
+    library = PseudoLibrary(dirs, cache=default_cache_path())
+    report = library.refresh()
+    if args.action == "scan":
+        print(f"{', '.join(str(d) for d in dirs) or '(no directories)'}: {report.summary()}")
+        print(
+            f"{len(library)} files for {len(library.elements())} elements: "
+            + " ".join(library.elements())
+        )
+        for _path, message in report.errors:
+            print(f"warning: {message}", file=sys.stderr)
+        return 0
+    infos = (
+        library.for_element(args.element, functional=args.functional)
+        if args.element
+        else [
+            p
+            for p in library.all()
+            if not args.functional or (p.functional or "").lower() == args.functional.lower()
+        ]
+    )
+    if not infos:
+        what = args.element or "any element"
+        print(
+            f"No pseudopotentials for {what} in {', '.join(str(d) for d in dirs)}.", file=sys.stderr
+        )
+        return 1
+    width = max(len(p.filename) for p in infos)
+    for p in infos:
+        print(f"{p.element:<3} {p.filename:<{width}}  {p.describe()}")
+    if args.element:
+        best = library.choose(args.element, functional=args.functional or "PBE")
+        if best is not None:
+            print(f"default: {best.filename}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -187,6 +235,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_config(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
+        if args.command == "pseudo":
+            return _cmd_pseudo(args)
         if args.command == "doc":
             return _cmd_doc(args)
         if args.command == "info":

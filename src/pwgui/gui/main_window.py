@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
+from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.version import QEVersion, detect_qe_version
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
@@ -55,6 +56,7 @@ from pwgui.errors import ConfigError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
+from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
@@ -107,6 +109,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings or GuiSettings()
         self.config = self._load_config()
+        self._pseudo_library: PseudoLibrary | None = None
         self._ids = itertools.count(1)
         self.setWindowTitle("PWGui")
         self.setObjectName("MainWindow")
@@ -252,6 +255,11 @@ class MainWindow(QMainWindow):
         self.act_welcome = self._action("&Welcome Page", self.show_welcome)
         self.act_about = self._action("&About PWGui", lambda: show_about(self))
         self.act_about_qt = self._action("About &Qt", QApplication.aboutQt)
+        self.act_pseudo_library = self._action(
+            "&Pseudopotential Library…",
+            self.open_pseudo_library,
+            tip="Browse the indexed pseudopotentials: type, functional, suggested cutoffs",
+        )
         self.act_variable_reference = self._action(
             "Input &Variable Reference…",
             self.open_variable_reference,
@@ -352,9 +360,7 @@ class MainWindow(QMainWindow):
             analysis.addAction(self._planned(text, ms))
 
         tools = menu("&Tools")
-        tools.addAction(
-            self._planned("&Pseudopotential Library…", "M0 WP5", "index, families, cutoffs")
-        )
+        tools.addAction(self.act_pseudo_library)
         tools.addAction(self.act_variable_reference)
 
         help_ = menu("&Help")
@@ -536,9 +542,28 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
             return
         dialog = CalculationSetupDialog(
-            doc.structure, self.config, self, qe_version=self._qe_version_text()
+            doc.structure,
+            self.config,
+            self,
+            qe_version=self._qe_version_text(),
+            library=self.pseudo_library(),
         )
         dialog.exec()
+
+    def pseudo_library(self) -> PseudoLibrary:
+        """The pseudopotential library for the current config, refreshed (incremental, cached)."""
+        dirs = self.config.effective_pseudo_dirs()
+        if self._pseudo_library is None or self._pseudo_library.dirs != dirs:
+            self._pseudo_library = PseudoLibrary(dirs, cache=default_cache_path())
+        report = self._pseudo_library.refresh()
+        for path, message in report.errors:
+            log.warning("Unreadable pseudopotential %s: %s", path, message)
+        return self._pseudo_library
+
+    def open_pseudo_library(self) -> None:
+        dialog = PseudoLibraryDialog(self.pseudo_library(), self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
 
     def _qe_version_text(self) -> str | None:
         return self.qe_version.version if self.qe_version is not None else None

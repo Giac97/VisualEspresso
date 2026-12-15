@@ -96,3 +96,21 @@ def test_info_molecule(capsys, data_dir) -> None:
     code, out, _ = run(capsys, "info", path, "--vacuum", "6")
     assert code == 0
     assert "k-mesh    1×1×1" in out
+
+
+def test_pseudo_scan_and_list(capsys, data_dir, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    code, out, err = run(capsys, "pseudo", "scan")
+    assert code == 0
+    assert "6 added" in out
+    assert "Fe Na O Si" in out
+    assert "broken.UPF" in err
+    code, out, _ = run(capsys, "pseudo", "list", "Si")
+    assert code == 0
+    assert "Si.pbe-n-kjpaw_psl.1.0.0.UPF  PAW · PBE · 4 e⁻ · 44/175 Ry" in out
+    assert out.strip().endswith("default: Si.pbe-n-kjpaw_psl.1.0.0.UPF")
+    code, out, _ = run(capsys, "pseudo", "list", "--functional", "LDA")
+    assert out.split()[:2] == ["O", "O.pz-us-v1.UPF"]
+    code, _, err = run(capsys, "pseudo", "list", "Au")
+    assert code == 1
+    assert "No pseudopotentials for Au" in err

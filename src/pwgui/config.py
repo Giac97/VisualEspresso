@@ -39,6 +39,7 @@ from pwgui.errors import ConfigError
 log = logging.getLogger(__name__)
 
 ENV_CONFIG = "PWGUI_CONFIG"
+ENV_CACHE_DIR = "PWGUI_CACHE_DIR"
 ENV_BIN_DIR = "PWGUI_QE_BIN_DIR"
 ENV_MPIRUN = "PWGUI_MPIRUN"
 ENV_PSEUDO_DIRS = "PWGUI_PSEUDO_DIRS"
@@ -49,6 +50,14 @@ def default_config_path(env: Mapping[str, str] | None = None) -> Path:
     if env.get(ENV_CONFIG):
         return Path(env[ENV_CONFIG]).expanduser()
     return Path(platformdirs.user_config_dir("pwgui")) / "config.toml"
+
+
+def default_cache_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Cache directory (pseudopotential index, …): ``$PWGUI_CACHE_DIR`` or the platform default."""
+    env = os.environ if env is None else env
+    if env.get(ENV_CACHE_DIR):
+        return Path(env[ENV_CACHE_DIR]).expanduser()
+    return Path(platformdirs.user_cache_dir("pwgui"))
 
 
 def qe_default_pseudo_dir(env: Mapping[str, str] | None = None) -> Path:

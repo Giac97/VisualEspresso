@@ -1,0 +1,12 @@
+<UPF version="2.0.1">
+  <PP_INFO>
+    Synthetic header-only test fixture (not a usable pseudopotential).
+    PP_INFO is often not valid XML: a < b & c
+  </PP_INFO>
+  <PP_HEADER generated="synthetic &quot;fixture&quot;" author="pwgui tests" date="" comment=""
+    element="Si" pseudo_type="PAW" relativistic="scalar" is_ultrasoft="true" is_paw="true"
+    is_coulomb="false" has_so="false" has_wfc="false" has_gipaw="false" paw_as_gipaw="false"
+    core_correction="true" functional=" SLA  PW   PBX  PBC" z_valence="4.000000000000e0"
+    total_psenergy="-9.3e1" wfc_cutoff="4.374353992864e1" rho_cutoff="1.749741597146e2"
+    l_max="2" l_max_rho="4" l_local="-1" mesh_size="1141" number_of_wfc="2" number_of_proj="4"/>
+  <PP_MESH dx="1.25e-2" mesh="1141">
