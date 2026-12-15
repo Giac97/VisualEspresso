@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tools → Pseudopotential Library: browse the indexed UPF files and rescan the directories."""
+"""Tools → Pseudopotential Library: browse the indexed UPF files and rescan the directories
+(Files), and see which families (SSSP, PseudoDojo) the library covers, downloading the
+PseudoDojo metadata on request (Families)."""
 
 from __future__ import annotations
 
@@ -13,10 +15,18 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from pwgui.core.qe.families import (
+    FAMILIES,
+    FamilyCoverage,
+    FamilySpec,
+    family_available,
+    fetch_family_metadata,
+)
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary, RefreshReport
 from pwgui.gui.workers import run_in_background
 
@@ -51,6 +61,9 @@ def _row(info: PseudoInfo) -> list[str]:
         cutoffs or "—",
         info.library_hint or "",
     ]
+
+
+FAMILY_COLUMNS = ("Family", "Functional", "In the library", "Metadata")
 
 
 class PseudoLibraryDialog(QDialog):
@@ -91,16 +104,159 @@ class PseudoLibraryDialog(QDialog):
         top = QHBoxLayout()
         top.addWidget(self.filter, 1)
         top.addWidget(self.rescan_button)
+        files = QWidget(self)
+        column = QVBoxLayout(files)
+        column.addLayout(top)
+        column.addWidget(self.table, 1)
+        column.addWidget(self.status)
+        column.addWidget(self.errors)
+        column.addWidget(dirs)
+        self.tabs = QTabWidget(self)
+        self.tabs.addTab(files, "Files")
+        self.tabs.addTab(self._families_page(), "Families")
         layout = QVBoxLayout(self)
-        layout.addLayout(top)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(self.status)
-        layout.addWidget(self.errors)
-        layout.addWidget(dirs)
+        layout.addWidget(self.tabs)
 
         self.filter.textChanged.connect(self.apply_filter)
         self.rescan_button.clicked.connect(self.rescan)
         self.populate()
+        self.tabs.currentChanged.connect(self._on_tab)
+
+    # ------------------------------------------------------------------ families
+    def _families_page(self) -> QWidget:
+        #: coverage by family key, once computed (in the background: it hashes files)
+        self.coverages: dict[str, FamilyCoverage] = {}
+        self._coverage_pending = False
+        self.family_table = QTableWidget(len(FAMILIES), len(FAMILY_COLUMNS), self)
+        self.family_table.setHorizontalHeaderLabels(list(FAMILY_COLUMNS))
+        self.family_table.verticalHeader().hide()
+        self.family_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.family_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.family_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.family_table.setAccessibleName("Pseudopotential families")
+        header = self.family_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.download_button = QPushButton("Download Metadata", self)
+        self.download_button.setToolTip(
+            "Download the family's file list, md5s and recommended cutoffs (not the "
+            "pseudopotential files), checked against the checksum PWGui pins"
+        )
+        self.download_button.setEnabled(False)
+        self.family_status = QLabel(self)
+        self.family_status.setWordWrap(True)
+        self.family_details = QLabel(self)
+        self.family_details.setWordWrap(True)
+        self.family_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        note = QLabel(
+            "A library file belongs to a family when its md5 matches the family's file. "
+            "SSSP metadata ships with PWGui (CC BY 4.0); PseudoDojo metadata is downloaded on "
+            "request. The pseudopotential files themselves come from the families' sites: "
+            "put them in a directory listed in Preferences.",
+            self,
+        )
+        note.setProperty("role", "muted")
+        note.setWordWrap(True)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.family_status, 1)
+        buttons.addWidget(self.download_button)
+        page = QWidget(self)
+        column = QVBoxLayout(page)
+        column.addWidget(self.family_table, 1)
+        column.addLayout(buttons)
+        column.addWidget(self.family_details)
+        column.addWidget(note)
+        self.family_table.itemSelectionChanged.connect(self._on_family_selected)
+        self.download_button.clicked.connect(self.download_selected)
+        self._fill_family_table()
+        return page
+
+    def _on_tab(self, index: int) -> None:
+        if self.tabs.widget(index) is not None and self.tabs.tabText(index) == "Families":
+            self.update_coverage()
+
+    def _fill_family_table(self) -> None:
+        for r, spec in enumerate(FAMILIES):
+            cov = self.coverages.get(spec.key)
+            if not family_available(spec.key):
+                present, metadata = "—", "not downloaded"
+            elif cov is None:
+                present, metadata = "…", "shipped" if not spec.downloaded else "downloaded"
+            else:
+                present = f"{len(cov.present)} / {len(cov.family.entries)}"
+                if cov.modified:
+                    present += f" ({len(cov.modified)} modified)"
+                metadata = "shipped" if not spec.downloaded else "downloaded"
+            for c, text in enumerate((spec.label, spec.functional, present, metadata)):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, spec.key)
+                item.setToolTip(spec.citation)
+                self.family_table.setItem(r, c, item)
+        self._on_family_selected()
+
+    def update_coverage(self) -> None:
+        """Match the library against every available family, in the background."""
+        if self._coverage_pending:
+            return
+        self._coverage_pending = True
+        self.family_status.setText("Matching the library against the families…")
+
+        def done(result: list[FamilyCoverage]) -> None:
+            self._coverage_pending = False
+            self.coverages = {c.family.spec.key: c for c in result}
+            self.family_status.setText(f"{len(self.library)} library files matched by md5.")
+            self._fill_family_table()
+
+        def failed(exc: BaseException) -> None:
+            self._coverage_pending = False
+            self.family_status.setText(f"Error: could not match the families: {exc}")
+
+        run_in_background(self.library.families, done, failed, owner=self)
+
+    def selected_family(self) -> FamilySpec | None:
+        rows = self.family_table.selectionModel().selectedRows()
+        return FAMILIES[rows[0].row()] if rows else None
+
+    def select_family(self, key: str) -> None:
+        index = next(i for i, s in enumerate(FAMILIES) if s.key == key)
+        self.family_table.selectRow(index)
+
+    def _on_family_selected(self) -> None:
+        spec = self.selected_family()
+        self.download_button.setEnabled(spec is not None and spec.downloaded)
+        if spec is None:
+            self.family_details.setText("")
+            return
+        self.download_button.setText(
+            "Download Metadata Again" if family_available(spec.key) else "Download Metadata"
+        )
+        lines = [f"Cite: {spec.citation}.", f"Source: {spec.source}"]
+        cov = self.coverages.get(spec.key)
+        if cov is not None and cov.modified:
+            names = ", ".join(sorted(i.filename for i in cov.modified.values()))
+            lines.append(
+                f"Warning: modified copies (the family's name, another md5): {names}. "
+                "Calculations using them get a pseudo.family_md5 error with this family."
+            )
+        self.family_details.setText("\n".join(lines))
+
+    def download_selected(self) -> None:
+        spec = self.selected_family()
+        if spec is None or not spec.downloaded:
+            return
+        self.download_button.setEnabled(False)
+        self.family_status.setText(f"Downloading the {spec.label} metadata…")
+
+        def done(_family: object) -> None:
+            self.family_status.setText(f"Downloaded the {spec.label} metadata.")
+            self._fill_family_table()
+            self.update_coverage()
+
+        def failed(exc: BaseException) -> None:
+            self.family_status.setText(f"Error: {exc}")
+            self._on_family_selected()
+
+        run_in_background(lambda: fetch_family_metadata(spec.key), done, failed, owner=self)
 
     def populate(self, report: RefreshReport | None = None) -> None:
         self.table.setSortingEnabled(False)
@@ -159,4 +315,4 @@ class PseudoLibraryDialog(QDialog):
         ]
 
 
-__all__ = ["PseudoLibraryDialog"]
+__all__ = ["FAMILY_COLUMNS", "PseudoLibraryDialog"]

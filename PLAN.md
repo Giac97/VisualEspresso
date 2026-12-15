@@ -431,6 +431,28 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - Magnetic helpers refuse what cannot be periodic (odd layer stacks, frustrated sublattices)
       instead of silently breaking the order at the cell boundary.
 
+20. **Pseudopotential families (M1 WP8, 2026-12-15):**
+    - **SSSP 1.3.0** metadata (file names, md5s, cutoffs; PBE and PBEsol, Efficiency and
+      Precision) is **vendored** unmodified in `core/qe/family_data/`, because the Materials Cloud
+      record licenses it CC BY 4.0. `tools/fetch_families.py` refreshes it and writes `SOURCE.txt`
+      with the attribution.
+    - **PseudoDojo 0.4** metadata (the `djrepo` files) is **fetched on request** into the cache and
+      checked against a pinned sha256. Its repositories and site state no licence for that data:
+      CC BY 4.0 covers only the pseudopotentials and their inputs.
+    - Membership is by **md5, never by name**. A file with a family's name but another md5 is an
+      error (`pseudo.family_md5`) when that family is selected. Files of the family's functional
+      count; SSSP's PBEsol files keep the PBE names, so a PBE file is not a "modified" PBEsol one.
+    - A file a family lists gets the family's **tested cutoffs in place of its header hints**,
+      whether or not the family is selected, in both the defaults and the cutoff check. The
+      selected family wins when several list the file; otherwise the lowest recommendation does.
+      This makes ONCV files, which carry no usable hints, usable without guesswork.
+    - **Default family** (`default_family`, used by the dialog and the CLI): the first available
+      family of the pseudopotential functional whose files the library holds for *every* element,
+      SSSP Efficiency first, or PseudoDojo first for hybrids. Partial coverage selects nothing.
+      `--family none` and the dialog's "None" entry turn it off.
+    - PseudoDojo cutoffs are the `normal` hint (Ha → Ry), with ecutrho = 4·ecutwfc.
+    - PWGui never downloads pseudopotential files; the optional `pseudo fetch` is deferred.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

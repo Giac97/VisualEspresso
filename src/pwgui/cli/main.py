@@ -8,6 +8,7 @@ stays GUI-free. Each subcommand is a thin wrapper over :mod:`pwgui.core` / :mod:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import shlex
 import sys
 from collections.abc import Callable, Sequence
@@ -82,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--functional",
         default="PBE",
         help="functional of the pseudopotentials to prefer (default PBE)",
+    )
+    calc_options.add_argument(
+        "--family",
+        metavar="FAMILY",
+        help="follow this pseudopotential family: its files first, its tested cutoffs, e.g. "
+        "sssp-1.3-pbe-efficiency (see `pwgui pseudo families`). Default: the first family "
+        "whose files the library holds for every element; 'none' turns that off",
     )
     calc_options.add_argument(
         "--xc",
@@ -219,6 +227,17 @@ def build_parser() -> argparse.ArgumentParser:
     plist = psub.add_parser("list", help="list indexed pseudopotentials")
     plist.add_argument("element", nargs="?", help="only this element")
     plist.add_argument("--functional", help="only this functional, e.g. PBE or PBEsol")
+    pfam = psub.add_parser(
+        "families",
+        help="list the pseudopotential families (SSSP, PseudoDojo) and the library's coverage",
+    )
+    pfam.add_argument(
+        "--fetch",
+        metavar="FAMILY",
+        help="download a family's metadata (file names, md5s, cutoffs; no pseudopotentials), "
+        "or 'all'",
+    )
+    pfam.add_argument("--elements", help="coverage of these elements only, e.g. Si,O")
 
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
@@ -374,9 +393,28 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         occupations="fixed" if args.insulator else "smearing",
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
     )
+    from pwgui.core.qe.families import default_family, load_family
+
     functional = pseudo_functional(options, default=args.functional)
+    if args.family is None:  # default: a family that covers every element
+        family = default_family(
+            library, s.elements, functional, prefer_nc=prefer_norm_conserving(options)
+        )
+    elif args.family.lower() == "none":
+        family = None
+    else:
+        family = load_family(args.family)
+    args.family_used = family.spec.key if family is not None else None
+    if family is not None:
+        options = dataclasses.replace(options, pseudo_family=family.spec.key)
+        print(f"family: {family.spec.label}", file=sys.stderr)
     choices = select_pseudos(
-        s, library, explicit, functional=functional, prefer_nc=prefer_norm_conserving(options)
+        s,
+        library,
+        explicit,
+        functional=functional,
+        prefer_nc=prefer_norm_conserving(options),
+        family=family,
     )
     for c in choices:
         how = "given" if c.explicit else "chosen"
@@ -391,9 +429,14 @@ def _build_calculation(args: argparse.Namespace) -> Any:
     return apply_settings(calc, args.settings)
 
 
-def _report_issues(calc: Any) -> int:
-    """Print the issues; return the number of errors."""
+def _report_issues(calc: Any, args: argparse.Namespace) -> int:
+    """Print the issues (with ``--family``, also the family checks); return the number of
+    errors."""
     issues = calc.validate()
+    if getattr(args, "family_used", None):
+        from pwgui.core.qe.families import family_issues, load_family
+
+        issues += family_issues(calc, load_family(args.family_used))
     for issue in issues:
         print(f"{issue}  ({issue.code})", file=sys.stderr)
     return sum(1 for i in issues if i.level == "error")
@@ -401,7 +444,7 @@ def _report_issues(calc: Any) -> int:
 
 def _cmd_input(args: argparse.Namespace) -> int:
     calc = _build_calculation(args)
-    errors = _report_issues(calc)
+    errors = _report_issues(calc, args)
     if errors and not args.force:
         print(
             f"error: {errors} error(s); nothing written (use --force to write anyway).",
@@ -422,7 +465,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
     from pwgui.core.run.local import RunSpec
 
     calc = _build_calculation(args)
-    errors = _report_issues(calc)
+    errors = _report_issues(calc, args)
     if errors and not args.force:
         print(f"error: {errors} error(s); no deck written (use --force).", file=sys.stderr)
         return 1
@@ -455,7 +498,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("error: give a WORKDIR or --project (not both).", file=sys.stderr)
         return 2
     calc = _build_calculation(args)
-    if _report_issues(calc):
+    if _report_issues(calc, args):
         print("error: the input has errors; not running.", file=sys.stderr)
         return 1
     cfg = Config.load()
@@ -689,12 +732,56 @@ def _cmd_project(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pseudo_families(args: argparse.Namespace, library: Any) -> int:
+    from pwgui.core.qe.families import (
+        FAMILIES,
+        coverage,
+        family_available,
+        family_spec,
+        fetch_family_metadata,
+        load_family,
+    )
+
+    if args.fetch:
+        keys = [s.key for s in FAMILIES if s.downloaded] if args.fetch == "all" else [args.fetch]
+        for key in keys:
+            family = fetch_family_metadata(family_spec(key).key)
+            print(f"downloaded {family.spec.label}: {len(family.entries)} elements")
+    elements = (
+        [e.strip().capitalize() for e in args.elements.split(",") if e.strip()]
+        if args.elements
+        else None
+    )
+    width = max(len(s.label) for s in FAMILIES)
+    for spec in FAMILIES:
+        if not family_available(spec.key):
+            print(
+                f"{spec.label:<{width}}  {spec.key:<26}  not downloaded "
+                f"(pwgui pseudo families --fetch {spec.key})"
+            )
+            continue
+        cov = coverage(library, load_family(spec.key), elements)
+        have = cov.summary(elements or list(cov.family.entries)).rsplit(": ", 1)[1]
+        modified = f", {len(cov.modified)} modified" if cov.modified else ""
+        print(f"{spec.label:<{width}}  {spec.key:<26}  {have}{modified}")
+        if elements:
+            for element, info in sorted(cov.modified.items()):
+                print(
+                    f"  warning: {info.path} has the name of the family's {element} file but "
+                    "another md5 (modified or regenerated)",
+                    file=sys.stderr,
+                )
+    return 0
+
+
 def _cmd_pseudo(args: argparse.Namespace) -> int:
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 
     dirs = tuple(getattr(args, "dirs", None) or Config.load().effective_pseudo_dirs())
     library = PseudoLibrary(dirs, cache=default_cache_path())
     report = library.refresh()
+    if args.action == "families":
+        return _pseudo_families(args, library)
     if args.action == "scan":
         print(f"{', '.join(str(d) for d in dirs) or '(no directories)'}: {report.summary()}")
         print(

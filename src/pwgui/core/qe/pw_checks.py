@@ -9,12 +9,14 @@ fix.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from pwgui.core.qe.families import recommended_cutoffs
 from pwgui.core.qe.kpoints import KMesh
 from pwgui.core.qe.pseudos import (
     DUAL_NC,
@@ -408,6 +410,14 @@ def _cutoff_checks(calc: PwCalculation) -> Iterator[Issue]:
         info = calc.pseudos.get(kind)
         if info is None:
             continue
+        source = f"{info.filename} suggests"
+        tested = recommended_cutoffs(info)  # the lowest: below it is "below the suggestion"
+        if tested is not None:  # a family's tested values replace the header's hints
+            spec, entry = tested
+            info = dataclasses.replace(
+                info, wfc_cutoff_ry=entry.ecutwfc_ry, rho_cutoff_ry=entry.ecutrho_ry
+            )
+            source = f"{spec.label} recommends for {info.filename}"
         if info.wfc_cutoff_ry is None:
             yield Issue(
                 "warning",
@@ -423,7 +433,7 @@ def _cutoff_checks(calc: PwCalculation) -> Iterator[Issue]:
             yield Issue(
                 "warning",
                 "cutoff.below_suggestion",
-                f"{info.filename} suggests at least {info.wfc_cutoff_ry:.0f} / {rho_min:.0f} Ry "
+                f"{source} at least {info.wfc_cutoff_ry:.0f} / {rho_min:.0f} Ry "
                 f"(ecutwfc / ecutrho); the input has {ecutwfc:g} / {ecutrho:g} Ry.",
                 "system.ecutwfc" if ecutwfc < info.wfc_cutoff_ry - 0.5 else "system.ecutrho",
             )

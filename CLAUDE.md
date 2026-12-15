@@ -164,6 +164,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `OMP_NUM_THREADS=1` unless the user configures threads.
 - When reading UPF files, read **only the `PP_HEADER`** (streamed, regex on attributes). Many files have PP_INFO
   that isn't valid XML. Suggested cutoffs are often 0, which means unknown. Support UPF v1 too.
+- **Pseudopotential families** (`core/qe/families.py`): match files by **md5, never by name**. PseudoDojo
+  renames files (`Fe-sp.psp8` → `Fe.upf` in its UPF archive), and users rename them too. SSSP's PBEsol
+  files keep the PBE file names. SSSP metadata is vendored (CC BY 4.0, `tools/fetch_families.py`);
+  PseudoDojo metadata is fetched into the cache with a pinned sha256. Tests use synthetic families and
+  never download: the autouse fixture makes `families._download` fail.
 - **ONCVPSP files (SG15, PseudoDojo) put a radius in bohr into `rho_cutoff`** and have no `wfc_cutoff`. Trust
   suggested cutoffs only when `wfc_cutoff > 0`. Rounding cutoffs up separately can break `ecutrho ≥ 4·ecutwfc`;
   re-apply the floor after rounding.

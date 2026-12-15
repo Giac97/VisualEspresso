@@ -142,6 +142,9 @@ class CalcOptions:
     ecutrho_ry: float | None = None  # None: keeps the suggested dual (≥ 4·ecutwfc)
     kspacing: float | None = None  # Å⁻¹ incl. 2π; None: from precision
     functional: str | None = None  # input_dft; None: from the pseudopotentials
+    #: pseudopotential family key (families.FAMILIES): its files' cutoffs come from the
+    #: family's recommendation instead of the UPF suggestions
+    pseudo_family: str | None = None
     spin: Spin = "auto"  # auto: collinear when the structure has magnetic moments
     occupations: Occupations = "smearing"
     smearing: Literal["mv", "gaussian", "mp", "fd"] = "mv"
@@ -204,11 +207,18 @@ def cutoffs(
 ) -> tuple[float, float, tuple[str, ...]]:
     """(ecutwfc, ecutrho) in Ry and the files without a usable suggestion.
 
-    Suggestions × the precision factor, rounded up; ecutrho is raised to ≥ 4·ecutwfc after rounding.
+    Suggestions × the precision factor, rounded up; ecutrho is raised to ≥ 4·ecutwfc after
+    rounding. A file a family lists (by md5) suggests the family's tested cutoffs instead of
+    its header's (``pseudo_family`` first, else the lowest recommendation).
     An explicit ``ecutwfc_ry`` without ``ecutrho_ry`` keeps the suggested dual. An explicit
     ``ecutrho_ry`` is kept as given, so validation can report one below 4·ecutwfc.
     """
-    base = suggested_cutoffs(pseudos.values())
+    from pwgui.core.qe.families import load_family, with_recommended_cutoffs
+
+    if options.pseudo_family:
+        load_family(options.pseudo_family)  # a family that is not available is an error
+    selected = [with_recommended_cutoffs(p, options.pseudo_family) for p in pseudos.values()]
+    base = suggested_cutoffs(selected)
     factor = options.level.cutoff_factor
     wfc = math.ceil(base.ecutwfc * factor)
     rho = max(math.ceil(base.ecutrho * factor), 4 * wfc)

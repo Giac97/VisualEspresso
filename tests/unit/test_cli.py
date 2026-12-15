@@ -457,3 +457,39 @@ def test_project_show_calculation(capsys, data_dir, monkeypatch, tmp_path, fake_
     code, _, err = run(capsys, "project", "show", str(tmp_path / "Study.pwgui"), "zzz")
     assert code == 1
     assert "No calculation" in err
+
+
+def test_pseudo_families(capsys, data_dir, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    code, out, _err = run(capsys, "pseudo", "families", "--elements", "Si,O")
+    assert code == 0
+    assert "SSSP Efficiency 1.3.0 (PBE)  " in out
+    assert "sssp-1.3-pbe-efficiency     0/2 elements present" in out
+    assert "not downloaded (pwgui pseudo families --fetch dojo-0.4-pbe-standard)" in out
+
+
+def test_input_with_family(capsys, data_dir, monkeypatch) -> None:
+    from tests.unit.qe.test_families import oncv_family, write_cached_family
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    write_cached_family(oncv_family())
+    structure = str(data_dir / "structures" / "si-diamond.cif")
+    code, out, err = run(capsys, "input", structure, "--family", "dojo-0.4-pbe-standard")
+    assert code == 0, err
+    assert "Si: Si_ONCV_PBE-1.2.upf (chosen" in err
+    assert "ecutwfc = 36" in out
+    assert "pseudo.family" not in err
+    code, out, err = run(
+        capsys, "input", structure, "--family", "dojo-0.4-pbe-standard",
+        "--pseudo", "Si=Si.pbe-n-kjpaw_psl.1.0.0.UPF",
+    )  # fmt: skip
+    assert "(pseudo.family_mixed)" in err
+    code, out, err = run(capsys, "input", structure)  # default: the family covering Si
+    assert "family: PseudoDojo NC SR 0.4 standard (PBE)" in err
+    assert "Si: Si_ONCV_PBE-1.2.upf (chosen" in err
+    code, out, err = run(capsys, "input", structure, "--family", "none")
+    assert "family:" not in err
+    assert "Si: Si.pbe-n-kjpaw_psl.1.0.0.UPF (chosen" in err
+    code, _out, err = run(capsys, "input", structure, "--family", "dojo-0.4-pbe-stringent")
+    assert code != 0
+    assert "--fetch dojo-0.4-pbe-stringent" in err

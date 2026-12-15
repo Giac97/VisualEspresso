@@ -59,6 +59,19 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config
+from pwgui.core.qe.families import (
+    FAMILIES,
+    FamilyError,
+    PseudoFamily,
+    coverage,
+    default_family,
+    family_available,
+    family_file,
+    family_issues,
+    load_family,
+    recommended_cutoffs,
+    with_recommended_cutoffs,
+)
 from pwgui.core.qe.fortran import format_value
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.options import (
@@ -672,6 +685,24 @@ class CalculationSetupDialog(QDialog):
         return self._page(box)
 
     def _tab_pseudos(self) -> QWidget:
+        self.family = QComboBox(self)
+        self.family.setAccessibleName("Pseudopotential family")
+        self.family.addItem("None: choose from the library", None)
+        self.family.setItemData(
+            0,
+            "The library's own preference per element; cutoffs from the files' suggestions.",
+            Qt.ItemDataRole.ToolTipRole,
+        )
+        self._fill_families()
+        #: the family was picked by the user (else it follows core's default_family)
+        self._family_by_hand = False
+        self.family.currentIndexChanged.connect(self._on_family_changed)
+        self.family_note = QLabel(self)
+        self.family_note.setWordWrap(True)
+        self.family_note.setProperty("role", "muted")
+        family_row = QFormLayout()
+        family_row.addRow("Family:", self.family)
+        family_row.addRow("", self.family_note)
         self.pseudo_table = QTableWidget(len(self.elements), 3)
         self.pseudo_table.setHorizontalHeaderLabels(["Element", "Pseudopotential", "Details"])
         self.pseudo_table.verticalHeader().setVisible(False)
@@ -703,7 +734,9 @@ class CalculationSetupDialog(QDialog):
         issue.setWordWrap(True)
         issue.hide()
         self._issue_labels["pseudos"] = issue
+        self._update_family_note()
         return self._page(
+            family_row,
             self.pseudo_table,
             issue,
             self._note(
@@ -711,9 +744,79 @@ class CalculationSetupDialog(QDialog):
                 f"selected functional ({DEFAULT_PSEUDO_FUNCTIONAL} if it comes from the "
                 "pseudopotentials) with suggested cutoffs, PAW before ultrasoft before "
                 "norm-conserving. Hybrids (PBE0, HSE) use their parent functional's files and "
-                "prefer norm-conserving ones. Change the directories in Preferences."
+                "prefer norm-conserving ones. A family's files (matched by md5) come first, "
+                "with the family's tested cutoffs. Change the directories in Preferences; "
+                "download PseudoDojo metadata in Tools → Pseudopotential Library → Families."
             ),
         )
+
+    def _fill_families(self) -> None:
+        """One entry per family; those whose metadata is missing are shown disabled."""
+        self._families: dict[str, PseudoFamily] = {}
+        model = self.family.model()
+        for spec in FAMILIES:
+            if not family_available(spec.key):
+                self.family.addItem(f"{spec.label}: not downloaded", spec.key)
+                item = model.item(self.family.count() - 1)  # type: ignore[attr-defined]
+                item.setEnabled(False)
+                item.setToolTip("Download it in Tools → Pseudopotential Library → Families.")
+                continue
+            try:
+                family = load_family(spec.key)
+            except FamilyError as exc:
+                self.family.addItem(f"{spec.label}: unusable", spec.key)
+                item = model.item(self.family.count() - 1)  # type: ignore[attr-defined]
+                item.setEnabled(False)
+                item.setToolTip(str(exc))
+                continue
+            self._families[spec.key] = family
+            have = coverage(self.library, family, self.elements)
+            self.family.addItem(
+                f"{spec.label}: {len(have.present)}/{len(self.elements)} elements in the library",
+                spec.key,
+            )
+            self.family.setItemData(
+                self.family.count() - 1, spec.citation, Qt.ItemDataRole.ToolTipRole
+            )
+
+    def selected_family(self) -> PseudoFamily | None:
+        key = self.family.currentData() if hasattr(self, "family") else None
+        return self._families.get(key) if key else None
+
+    def _set_family(self, key: str | None) -> None:
+        """Show ``key`` (None: no family) without re-choosing the pseudopotentials."""
+        index = self.family.findData(key) if key in self._families else 0
+        self.family.blockSignals(True)
+        self.family.setCurrentIndex(max(index, 0))
+        self.family.blockSignals(False)
+        self._update_family_note()
+
+    def _on_family_changed(self) -> None:
+        # choosing a family is an explicit choice for every element: it replaces picks by hand
+        self._family_by_hand = True
+        self._pseudos_by_hand.clear()
+        self._choose_default_pseudos()
+        self._update_family_note()
+
+    def _update_family_note(self) -> None:
+        family = self.selected_family()
+        if family is None:
+            self.family_note.hide()
+            return
+        have = coverage(self.library, family, self.elements)
+        missing = [el for el in self.elements if el not in have.present]
+        text = f"Cite: {family.spec.citation}."
+        if missing:
+            files = ", ".join(
+                f"{el}: {family.entries[el].filename}" if el in family.entries else f"{el}: none"
+                for el in missing
+            )
+            text = (
+                f"Not in the library ({files}): get the family's files and add their "
+                f"directory in Preferences. {text}"
+            )
+        self.family_note.setText(text)
+        self.family_note.show()
 
     def _tab_resources(self) -> QWidget:
         form = QFormLayout()
@@ -860,14 +963,34 @@ class CalculationSetupDialog(QDialog):
 
     def _apply_precision_level(self) -> None:
         """Set the fields a precision level controls (core values; the user may edit them)."""
-        options = CalcOptions(precision=self.precision.currentData())
+        options = CalcOptions(
+            precision=self.precision.currentData(),
+            pseudo_family=self.family.currentData() or None if hasattr(self, "family") else None,
+        )
         level = options.level
         selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
         ecutwfc, ecutrho, _missing = cutoffs(selected, options)
         self.ecutwfc.setValue(ecutwfc)
         self.ecutrho.setValue(ecutrho)
-        base = suggested_cutoffs(selected.values())
+        tested = {
+            el: found
+            for el, p in selected.items()
+            if (found := recommended_cutoffs(p, options.pseudo_family)) is not None
+        }
+        base = suggested_cutoffs(
+            with_recommended_cutoffs(p, options.pseudo_family) for p in selected.values()
+        )
         text = f"Suggested by the pseudopotentials: {base.ecutwfc:.0f} / {base.ecutrho:.0f} Ry"
+        if tested:
+            names = " and ".join(sorted({spec.label for spec, _entry in tested.values()}))
+            untested = [el for el in selected if el not in tested]
+            if untested:
+                text += (
+                    f" (tested by {names} for {', '.join(tested)}; "
+                    f"file hints for {', '.join(untested)})"
+                )
+            else:
+                text += f" (tested by {names})"
         if base.missing:
             text += f"; no suggestion in {', '.join(base.missing)}, generic values used"
         if not selected:
@@ -989,6 +1112,7 @@ class CalculationSetupDialog(QDialog):
             ecutrho_ry=self.ecutrho.value(),
             kspacing=self.kspacing.value(),
             functional=self.functional.currentData() or None,
+            pseudo_family=self.family.currentData() or None,
             spin=self.spin.currentData(),
             occupations=self.occupations.currentData(),
             smearing=self.smearing.currentData(),
@@ -1048,6 +1172,8 @@ class CalculationSetupDialog(QDialog):
         self.title_edit.setText(options.title)
         self.prefix_edit.setText(options.prefix)
         self._select(self.functional, options.functional or "")
+        self._set_family(options.pseudo_family)  # keeps the pseudopotentials chosen so far
+        self._family_by_hand = True
         self._apply_precision_level()  # level values for every field ``options`` leaves to it
         selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
         ecutwfc, ecutrho, _ = cutoffs(selected, options)
@@ -1193,12 +1319,31 @@ class CalculationSetupDialog(QDialog):
         options = CalcOptions(functional=self.functional.currentData() or None)
         functional = pseudo_functional(options, default=DEFAULT_PSEUDO_FUNCTIONAL)
         prefer_nc = prefer_norm_conserving(options)
+        family = self.selected_family()
+        if not self._family_by_hand or (
+            family is not None and family.spec.functional.lower() != functional.lower()
+        ):  # core's default: a family of this functional that covers every element
+            self._family_by_hand = False
+            family = default_family(self.library, self.elements, functional, prefer_nc)
+            self._set_family(family.spec.key if family is not None else None)
         self._choosing = True
         try:
             for el, combo in self.pseudo_combos.items():
                 if el in self._pseudos_by_hand:
                     continue
-                best = self.library.choose(el, functional=functional, prefer_nc=prefer_nc)
+                best = family_file(self.library, family, el) if family is not None else None
+                if best is not None:
+                    best = next(
+                        (
+                            d
+                            for i in range(combo.count())
+                            if isinstance(d := combo.itemData(i), PseudoInfo)
+                            and d.path == best.path
+                        ),
+                        None,
+                    )
+                if best is None:
+                    best = self.library.choose(el, functional=functional, prefer_nc=prefer_nc)
                 if best is not None:
                     combo.setCurrentIndex(combo.findData(best))
         finally:
@@ -1218,9 +1363,25 @@ class CalculationSetupDialog(QDialog):
         for row, el in enumerate(self.elements):
             info = self.selected_pseudos().get(el)
             item = self.pseudo_table.item(row, 2)
-            if item is not None:
-                item.setText(info.describe() if info else "")
-                item.setToolTip(str(info.path) if info else "")
+            if item is None:
+                continue
+            if info is None:
+                item.setText("")
+                item.setToolTip("")
+                continue
+            family = self.family.currentData() if hasattr(self, "family") else None
+            found = recommended_cutoffs(info, family)
+            if found is None:
+                item.setText(info.describe())
+                item.setToolTip(str(info.path))
+                continue
+            spec, entry = found
+            # the family's tested cutoffs, not the header's hints
+            item.setText(f"{with_recommended_cutoffs(info, family).describe()} · {spec.name}")
+            item.setToolTip(
+                f"{info.path}\nIn {spec.label} (md5 {entry.md5}): tested cutoffs "
+                f"{entry.ecutwfc_ry:g} / {entry.ecutrho_ry:g} Ry"
+            )
 
     # ================================================================== expert overrides
     def _on_expert_variable(self, var: Variable | None) -> None:
@@ -1345,6 +1506,9 @@ class CalculationSetupDialog(QDialog):
         self.kmesh_label.setText(kpoints_text(calc.kpoints))
         self.preview.setPlainText(calc.to_text(force=True))
         issues = self._bad_numbers() + calc.validate()
+        family = self.selected_family()
+        if family is not None:
+            issues += family_issues(calc, family)
         for k, issue in enumerate(issues):
             if issue.code == "schema.namelist_not_read":  # only possible through overrides
                 issues[k] = dataclasses.replace(issue, where="expert.overrides")

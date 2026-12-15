@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from pwgui.core.qe.families import PseudoFamily, family_file
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary, read_upf_header
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import IonicStep
@@ -43,11 +44,13 @@ def select_pseudos(
     explicit: Mapping[str, str] | None = None,
     functional: str = "PBE",
     prefer_nc: bool = False,
+    family: PseudoFamily | None = None,
 ) -> list[PseudoChoice]:
     """A pseudopotential per element: ``explicit`` (element → file name, md5 or path) first,
     otherwise :meth:`PseudoLibrary.choose`. Raises PseudoError naming every element without one.
     ``functional`` and ``prefer_nc`` come from the options (:func:`~pwgui.core.qe.options.
-    pseudo_functional`, :func:`~pwgui.core.qe.options.prefer_norm_conserving`).
+    pseudo_functional`, :func:`~pwgui.core.qe.options.prefer_norm_conserving`). With a
+    ``family``, its file (md5 match in the library) wins over the library's own preference.
     """
     explicit = {k.capitalize(): v for k, v in (explicit or {}).items()}
     unknown = sorted(set(explicit) - set(structure.elements))
@@ -69,7 +72,9 @@ def select_pseudos(
                 )
             choices.append(PseudoChoice(element, info, True))
             continue
-        best = library.choose(element, functional=functional, prefer_nc=prefer_nc)
+        best = family_file(library, family, element) if family is not None else None
+        if best is None:
+            best = library.choose(element, functional=functional, prefer_nc=prefer_nc)
         if best is None:
             missing.append(element)
         else:

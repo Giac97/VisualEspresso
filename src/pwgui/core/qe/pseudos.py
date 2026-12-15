@@ -21,9 +21,12 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pwgui.errors import PseudoError
+
+if TYPE_CHECKING:
+    from pwgui.core.qe.families import FamilyCoverage
 
 log = logging.getLogger(__name__)
 
@@ -522,6 +525,17 @@ class PseudoLibrary:
             )
             self.save_cache()
         return digest
+
+    def families(self, cache_dir: Path | None = None) -> list[FamilyCoverage]:
+        """Coverage of every family whose metadata is available (shipped, or downloaded into
+        ``cache_dir``), matched by md5."""
+        from pwgui.core.qe.families import FAMILIES, coverage, family_available, load_family
+
+        return [
+            coverage(self, load_family(spec.key, cache_dir))
+            for spec in FAMILIES
+            if family_available(spec.key, cache_dir)
+        ]
 
     def __len__(self) -> int:
         return len(self._entries)
