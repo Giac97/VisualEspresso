@@ -493,3 +493,36 @@ def test_input_with_family(capsys, data_dir, monkeypatch) -> None:
     code, _out, err = run(capsys, "input", structure, "--family", "dojo-0.4-pbe-stringent")
     assert code != 0
     assert "--fetch dojo-0.4-pbe-stringent" in err
+
+
+def test_pseudo_fetch(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    from pwgui.core.qe import family_files
+    from tests.unit.qe.test_families import DOJO, oncv_family, write_cached_family
+    from tests.unit.qe.test_family_files import pin, serving, tarball
+
+    archive = tarball(
+        {"Si_ONCV_PBE-1.2.upf": (data_dir / "pseudos" / "Si_ONCV_PBE-1.2.upf").read_bytes()}
+    )
+    write_cached_family(oncv_family())
+    pin(monkeypatch, archive=archive)
+    monkeypatch.setattr(family_files, "_download_to", serving(archive))
+    monkeypatch.setenv("ESPRESSO_PSEUDO", str(tmp_path / "none"))  # no QE default directory
+    code, out, err = run(capsys, "pseudo", "fetch", DOJO)
+    assert code == 0, err
+    target = family_files.default_family_dir(DOJO)
+    assert (target / "Si_ONCV_PBE-1.2.upf").is_file()
+    assert "1 files written" in out
+    assert "Cite: M. J. van Setten" in out
+    assert f"Added {target} to pseudos.dirs" in out
+    assert out.rstrip().endswith("1/3 elements present")  # indexed right away
+    assert "0% of 5 MB" in err  # progress against the expected size (no length sent)
+    assert Config.load_file().pseudo_dirs == (target,)
+    code, out, err = run(
+        capsys, "pseudo", "fetch", DOJO, "--dir", str(tmp_path / "x"), "--no-config"
+    )
+    assert "1 files written" in out
+    assert f"Add {tmp_path / 'x'} to pseudos.dirs" in out
+    assert Config.load_file().pseudo_dirs == (target,)
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(tmp_path))
+    code, out, err = run(capsys, "pseudo", "fetch", DOJO)
+    assert "PWGUI_PSEUDO_DIRS overrides pseudos.dirs" in err

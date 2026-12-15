@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config, default_config_path
 from pwgui.core.project.store import CalculationRecord, Project, results_to_dict
+from pwgui.core.qe.family_files import FetchReport
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_read import read_pw_input
@@ -1229,11 +1230,14 @@ class MainWindow(QMainWindow):
         if current is not None:
             self.refresh_project()
 
-    def pseudo_library(self) -> PseudoLibrary:
-        """The pseudopotential library for the current config, refreshed (incremental, cached)."""
+    def pseudo_library(self, refresh: bool = True) -> PseudoLibrary:
+        """The pseudopotential library for the current config, refreshed (incremental, cached).
+        ``refresh=False`` leaves the scan to the caller (e.g. in the background)."""
         dirs = self.config.effective_pseudo_dirs()
         if self._pseudo_library is None or self._pseudo_library.dirs != dirs:
             self._pseudo_library = PseudoLibrary(dirs, cache=default_cache_path())
+        if not refresh:
+            return self._pseudo_library
         report = self._pseudo_library.refresh()
         for path, message in report.errors:
             log.warning("Unreadable pseudopotential %s: %s", path, message)
@@ -1242,7 +1246,34 @@ class MainWindow(QMainWindow):
     def open_pseudo_library(self) -> None:
         dialog = PseudoLibraryDialog(self.pseudo_library(), self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.files_installed.connect(lambda report: self._on_family_files(dialog, report))
         dialog.show()
+
+    def _on_family_files(self, dialog: PseudoLibraryDialog, report: FetchReport) -> None:
+        """A family's files were downloaded: add their directory to pseudos.dirs (the config
+        file, as Preferences would) and show the library with it."""
+
+        try:
+            stored = Config.load_file()
+            updated = stored.with_pseudo_dir(report.directory)
+            if updated != stored:
+                updated.save()
+        except (PwguiError, OSError) as exc:
+            dialog.family_status.setText(
+                f"Error: cannot add {report.directory} to the configuration ({exc}). Add it in "
+                "Preferences → Pseudopotentials."
+            )
+            return
+        self.config = self._load_config()
+        if report.directory.resolve() not in {
+            d.expanduser().resolve() for d in self.config.effective_pseudo_dirs()
+        }:
+            dialog.family_status.setText(
+                f"{dialog.family_status.text()} Warning: $PWGUI_PSEUDO_DIRS overrides the "
+                f"configured directories; add {report.directory} there to use the files."
+            )
+            return
+        dialog.set_library(self.pseudo_library(refresh=False))
 
     def _qe_version_text(self) -> str | None:
         return self.qe_version.version if self.qe_version is not None else None

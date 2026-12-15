@@ -4,6 +4,7 @@ Families tab of the library dialog. Families are synthetic (tests.unit.qe.test_f
 
 import dataclasses
 import hashlib
+from pathlib import Path
 
 import pytest
 from ase.build import bulk
@@ -166,3 +167,99 @@ def test_library_dialog_download_failure(qtbot, monkeypatch) -> None:
     qtbot.waitUntil(lambda: dialog.download_button.isEnabled(), timeout=5000)
     assert dialog.family_status.text().startswith("Error: Could not download")
     assert not families.family_available(DOJO)
+
+
+# ---------------------------------------------------------------- family files
+@pytest.fixture
+def served(monkeypatch):
+    """The synthetic family (Si: the ONCV fixture) with a pinned synthetic archive."""
+    from pwgui.core.qe import family_files
+    from tests.unit.qe.test_family_files import pin, serving, tarball
+
+    write_cached_family(oncv_family())
+    data = (Path(__file__).parents[1] / "data" / "pseudos" / "Si_ONCV_PBE-1.2.upf").read_bytes()
+    archive = tarball({"Si_ONCV_PBE-1.2.upf": data})
+    pin(monkeypatch, archive=archive)
+    from pwgui.gui.dialogs import pseudo_library
+
+    monkeypatch.setattr(pseudo_library, "FAMILIES", families.FAMILIES)
+    monkeypatch.setattr(family_files, "_download_to", serving(archive))
+    return family_files
+
+
+def test_download_files(qtbot, served, monkeypatch) -> None:
+    from pwgui.core.qe.pseudos import PseudoLibrary
+
+    dialog = PseudoLibraryDialog(PseudoLibrary([]))
+    qtbot.addWidget(dialog)
+    asked = []
+    monkeypatch.setattr(
+        dialog, "ask_download_files", lambda spec, d: asked.append((spec.key, d)) or False
+    )
+    dialog.select_family(DOJO)
+    assert dialog.files_button.isEnabled()
+    assert "nc-sr-04_pbe_standard_upf.tgz (5 MB)" in dialog.family_details.text()
+    dialog.download_files()  # declined
+    target = served.default_family_dir(DOJO)
+    assert asked == [(DOJO, target)]
+    assert not target.exists()
+    monkeypatch.setattr(dialog, "ask_download_files", lambda spec, d: True)
+    with qtbot.waitSignal(dialog.files_installed, timeout=5000) as installed:
+        dialog.download_files()
+        assert not dialog.files_button.isEnabled()  # one download at a time
+        assert not dialog.progress.isHidden()
+    report = installed.args[0]
+    assert report.written == ("Si_ONCV_PBE-1.2.upf",)
+    assert (target / "Si_ONCV_PBE-1.2.upf").is_file()
+    assert dialog.family_status.text().startswith("PseudoDojo NC SR 0.4 standard (PBE): 1 files")
+    assert dialog.progress.isHidden()
+    assert dialog.files_button.isEnabled()
+
+
+def test_cancel_download(qtbot, served, monkeypatch) -> None:
+    import time
+
+    from pwgui.core.qe.pseudos import PseudoLibrary
+
+    def slow(url, path, progress):
+        for i in range(500):
+            progress(i, 500)  # raises once cancelled
+            time.sleep(0.01)
+        raise AssertionError("not cancelled")
+
+    monkeypatch.setattr(served, "_download_to", slow)
+    dialog = PseudoLibraryDialog(PseudoLibrary([]))
+    qtbot.addWidget(dialog)
+    monkeypatch.setattr(dialog, "ask_download_files", lambda spec, d: True)
+    dialog.select_family(DOJO)
+    dialog.download_files()
+    qtbot.waitUntil(lambda: dialog.progress.value() > 0, timeout=5000)
+    assert dialog.progress.format().endswith(" / 0 MB")  # 500 bytes of a fake download
+    dialog.cancel_button.click()
+    qtbot.waitUntil(lambda: dialog.family_status.text().startswith("Error:"), timeout=5000)
+    assert "cancelled" in dialog.family_status.text()
+    assert not served.default_family_dir(DOJO).joinpath("Si_ONCV_PBE-1.2.upf").exists()
+
+
+def test_main_window_adds_the_directory(qtbot, served, monkeypatch) -> None:
+    from pwgui.gui.main_window import MainWindow
+    from pwgui.gui.settings import GuiSettings
+
+    window = MainWindow(GuiSettings())
+    qtbot.addWidget(window)
+    window.act_pseudo_library.trigger()
+    (dialog,) = window.findChildren(PseudoLibraryDialog)
+    monkeypatch.setattr(dialog, "ask_download_files", lambda spec, d: True)
+    dialog.select_family(DOJO)
+    dialog.download_files()
+    target = served.default_family_dir(DOJO)
+    qtbot.waitUntil(
+        lambda: not dialog.files_button.isHidden() and dialog._cancel is None, timeout=5000
+    )
+    qtbot.waitUntil(lambda: target in dialog.library.dirs, timeout=5000)
+    assert Config.load_file().pseudo_dirs[-1] == target
+    assert Config.load_file().pseudo_dirs[0] == window.config.pseudo_dirs[0]  # QE default kept
+    assert window.pseudo_library(refresh=False) is dialog.library
+    qtbot.waitUntil(lambda: dialog.coverages.get(DOJO) is not None, timeout=5000)
+    assert "Si" in dialog.coverages[DOJO].present
+    dialog.close()

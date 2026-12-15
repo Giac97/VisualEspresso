@@ -5,13 +5,18 @@ PseudoDojo metadata on request (Families)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import threading
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -27,6 +32,7 @@ from pwgui.core.qe.families import (
     family_available,
     fetch_family_metadata,
 )
+from pwgui.core.qe.family_files import FetchReport, default_family_dir, fetch_family_files
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary, RefreshReport
 from pwgui.gui.workers import run_in_background
 
@@ -67,6 +73,10 @@ FAMILY_COLUMNS = ("Family", "Functional", "In the library", "Metadata")
 
 
 class PseudoLibraryDialog(QDialog):
+    #: a family's files were installed (FetchReport): the main window adds the directory to
+    #: the configuration and calls :meth:`set_library`
+    files_installed = Signal(object)
+
     def __init__(self, library: PseudoLibrary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.library = library
@@ -126,6 +136,7 @@ class PseudoLibraryDialog(QDialog):
     def _families_page(self) -> QWidget:
         #: coverage by family key, once computed (in the background: it hashes files)
         self.coverages: dict[str, FamilyCoverage] = {}
+        self._coverage_stale = False  # the library changed since coverage was computed
         self._coverage_pending = False
         self.family_table = QTableWidget(len(FAMILIES), len(FAMILY_COLUMNS), self)
         self.family_table.setHorizontalHeaderLabels(list(FAMILY_COLUMNS))
@@ -143,6 +154,25 @@ class PseudoLibraryDialog(QDialog):
             "pseudopotential files), checked against the checksum PWGui pins"
         )
         self.download_button.setEnabled(False)
+        self.files_button = QPushButton("Download Files…", self)
+        self.files_button.setToolTip(
+            "Download the family's pseudopotential files from its publisher, check the archive "
+            "against the checksum PWGui pins, and add their directory to the library"
+        )
+        self.files_button.setEnabled(False)
+        self.progress = QProgressBar(self)
+        self.progress.setAccessibleName("Download progress")
+        self.progress.setTextVisible(True)
+        self.progress.setMinimumWidth(180)
+        self.progress.hide()
+        self.cancel_button = QPushButton("Cancel", self)
+        self.cancel_button.hide()
+        #: (done, total) bytes, written by the download thread and shown by a timer
+        self._progress_state = [0, 0]
+        self._cancel: threading.Event | None = None
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(150)
+        self._progress_timer.timeout.connect(self._show_progress)
         self.family_status = QLabel(self)
         self.family_status.setWordWrap(True)
         self.family_details = QLabel(self)
@@ -151,15 +181,19 @@ class PseudoLibraryDialog(QDialog):
         note = QLabel(
             "A library file belongs to a family when its md5 matches the family's file. "
             "SSSP metadata ships with PWGui (CC BY 4.0); PseudoDojo metadata is downloaded on "
-            "request. The pseudopotential files themselves come from the families' sites: "
-            "put them in a directory listed in Preferences.",
+            "request. Download Files gets a family's pseudopotentials from its publisher "
+            "(Materials Cloud, pseudo-dojo.org) into a directory of its own and adds it to the "
+            "library; PWGui itself ships no pseudopotential files.",
             self,
         )
         note.setProperty("role", "muted")
         note.setWordWrap(True)
         buttons = QHBoxLayout()
         buttons.addWidget(self.family_status, 1)
+        buttons.addWidget(self.progress)
+        buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.download_button)
+        buttons.addWidget(self.files_button)
         page = QWidget(self)
         column = QVBoxLayout(page)
         column.addWidget(self.family_table, 1)
@@ -168,6 +202,8 @@ class PseudoLibraryDialog(QDialog):
         column.addWidget(note)
         self.family_table.itemSelectionChanged.connect(self._on_family_selected)
         self.download_button.clicked.connect(self.download_selected)
+        self.files_button.clicked.connect(self.download_files)
+        self.cancel_button.clicked.connect(self.cancel_download)
         self._fill_family_table()
         return page
 
@@ -203,6 +239,7 @@ class PseudoLibraryDialog(QDialog):
 
         def done(result: list[FamilyCoverage]) -> None:
             self._coverage_pending = False
+            self._coverage_stale = False
             self.coverages = {c.family.spec.key: c for c in result}
             self.family_status.setText(f"{len(self.library)} library files matched by md5.")
             self._fill_family_table()
@@ -223,14 +260,23 @@ class PseudoLibraryDialog(QDialog):
 
     def _on_family_selected(self) -> None:
         spec = self.selected_family()
-        self.download_button.setEnabled(spec is not None and spec.downloaded)
+        busy = self._cancel is not None
+        self.download_button.setEnabled(spec is not None and spec.downloaded and not busy)
+        self.files_button.setEnabled(spec is not None and bool(spec.archive_url) and not busy)
         if spec is None:
             self.family_details.setText("")
             return
         self.download_button.setText(
-            "Download Metadata Again" if family_available(spec.key) else "Download Metadata"
+            "Download Metadata Again"
+            if spec.downloaded and family_available(spec.key)
+            else "Download Metadata"
         )
-        lines = [f"Cite: {spec.citation}.", f"Source: {spec.source}"]
+        lines = [f"Cite: {spec.citation}.", f"Metadata: {spec.source}"]
+        if spec.archive_url:
+            lines.append(
+                f"Files: {spec.archive_url} ({spec.archive_size / 1e6:.0f} MB), installed in "
+                f"{default_family_dir(spec.key)}"
+            )
         cov = self.coverages.get(spec.key)
         if cov is not None and cov.modified:
             names = ", ".join(sorted(i.filename for i in cov.modified.values()))
@@ -257,6 +303,91 @@ class PseudoLibraryDialog(QDialog):
             self._on_family_selected()
 
         run_in_background(lambda: fetch_family_metadata(spec.key), done, failed, owner=self)
+
+    # ------------------------------------------------------------------ family files
+    def ask_download_files(self, spec: FamilySpec, directory: object) -> bool:
+        """Confirm a download (tests patch this)."""
+        answer = QMessageBox.question(
+            self,
+            "Download Pseudopotentials",
+            f"Download the {spec.label} pseudopotentials ({spec.archive_size / 1e6:.0f} MB) "
+            f"from\n{spec.archive_url}\ninto {directory}, and add that directory to the "
+            "pseudopotential library?\n\nPlease cite: " + spec.citation + ".",
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def download_files(self) -> None:
+        spec = self.selected_family()
+        if spec is None or not spec.archive_url or self._cancel is not None:
+            return
+        directory = default_family_dir(spec.key)
+        if not self.ask_download_files(spec, directory):
+            return
+        cancel = self._cancel = threading.Event()
+        state = self._progress_state = [0, spec.archive_size]
+
+        def progress(done: int, total: int) -> None:  # download thread
+            state[0], state[1] = done, total
+
+        self.family_status.setText(f"Downloading the {spec.label} pseudopotentials…")
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(0)
+        self.progress.show()
+        self.cancel_button.show()
+        self._on_family_selected()
+        self._progress_timer.start()
+
+        def finish() -> None:
+            self._progress_timer.stop()
+            self._cancel = None
+            self.progress.hide()
+            self.cancel_button.hide()
+            self._on_family_selected()
+
+        def done(report: FetchReport) -> None:
+            finish()
+            self.family_status.setText(report.summary() + ".")
+            self._fill_family_table()
+            self.files_installed.emit(report)
+
+        def failed(exc: BaseException) -> None:
+            finish()
+            self.family_status.setText(f"Error: {exc}")
+
+        run_in_background(
+            lambda: fetch_family_files(spec.key, directory, progress=progress, cancel=cancel),
+            done,
+            failed,
+            owner=self,
+        )
+
+    def cancel_download(self) -> None:
+        if self._cancel is not None:
+            self._cancel.set()
+            self.family_status.setText("Cancelling…")
+
+    def _show_progress(self) -> None:
+        done, total = self._progress_state
+        if total:
+            self.progress.setValue(min(1000, done * 1000 // total))
+            self.progress.setFormat(f"{done / 1e6:.1f} / {total / 1e6:.0f} MB")
+
+    def set_library(self, library: PseudoLibrary) -> None:
+        """Show another library (e.g. with a new directory) and rescan it in the background;
+        family coverage follows."""
+        self.library = library
+        self.coverages = {}
+        self._coverage_stale = True
+        self._fill_family_table()
+        self.rescan()
+
+    def done(self, result: int) -> None:  # closing stops a download
+        self.cancel_download()
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.cancel_download()
+        super().closeEvent(event)
 
     def populate(self, report: RefreshReport | None = None) -> None:
         self.table.setSortingEnabled(False)
@@ -300,6 +431,8 @@ class PseudoLibraryDialog(QDialog):
         def done(report: RefreshReport) -> None:
             self.rescan_button.setEnabled(True)
             self.populate(report)
+            if self.tabs.currentIndex() == 1 or self._coverage_stale:
+                self.update_coverage()  # the files changed: so may the families' coverage
 
         def failed(exc: BaseException) -> None:
             self.rescan_button.setEnabled(True)

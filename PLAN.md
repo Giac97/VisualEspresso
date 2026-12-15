@@ -451,7 +451,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       SSSP Efficiency first, or PseudoDojo first for hybrids. Partial coverage selects nothing.
       `--family none` and the dialog's "None" entry turn it off.
     - PseudoDojo cutoffs are the `normal` hint (Ha → Ry), with ecutrho = 4·ecutwfc.
-    - PWGui never downloads pseudopotential files; the optional `pseudo fetch` is deferred.
+    - **Pseudopotential files are downloaded only on request** (`pwgui pseudo fetch`, Families →
+      Download Files), from the publishers: SSSP from the Materials Cloud Archive, PseudoDojo from
+      pseudo-dojo.org. The archives' sha256 values are pinned. PWGui never ships or mirrors the
+      files, because they carry their own licences.
+    - Each family goes into its own directory (`<data dir>/pseudos/<key>`), because PseudoDojo's
+      tables share file names (`Fe.upf`). Only files whose md5 belongs to the family are written,
+      by base name, and existing files are never overwritten. The directory is added to
+      `pseudos.dirs`; an empty list keeps QE's default directory when it exists.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pwgui import __version__
-from pwgui.config import KEYS, Config, default_config_path, default_runs_dir
+from pwgui.config import ENV_PSEUDO_DIRS, KEYS, Config, default_config_path, default_runs_dir
 from pwgui.core.qe.kpoints import effective_spacing, mesh_from_spacing
 from pwgui.core.qe.schema.registry import PROGRAMS, lookup
 from pwgui.core.qe.version import detect_qe_version
@@ -238,6 +238,22 @@ def build_parser() -> argparse.ArgumentParser:
         "or 'all'",
     )
     pfam.add_argument("--elements", help="coverage of these elements only, e.g. Si,O")
+    pfetch = psub.add_parser(
+        "fetch",
+        help="download a family's pseudopotential files (checked against a pinned sha256) and "
+        "add their directory to pseudos.dirs",
+    )
+    pfetch.add_argument("family", help="family key (see `pwgui pseudo families`)")
+    pfetch.add_argument(
+        "--dir",
+        type=Path,
+        help="put the files here (default: <PWGui data dir>/pseudos/FAMILY)",
+    )
+    pfetch.add_argument(
+        "--no-config",
+        action="store_true",
+        help="do not add the directory to pseudos.dirs in the configuration file",
+    )
 
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
@@ -393,7 +409,12 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         occupations="fixed" if args.insulator else "smearing",
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
     )
-    from pwgui.core.qe.families import default_family, load_family
+    from pwgui.core.qe.families import (
+        default_family,
+        load_family,
+        recommended_cutoffs,
+        with_recommended_cutoffs,
+    )
 
     functional = pseudo_functional(options, default=args.functional)
     if args.family is None:  # default: a family that covers every element
@@ -418,7 +439,11 @@ def _build_calculation(args: argparse.Namespace) -> Any:
     )
     for c in choices:
         how = "given" if c.explicit else "chosen"
-        print(f"{c.element}: {c.info.filename} ({how}; {c.info.describe()})", file=sys.stderr)
+        tested = recommended_cutoffs(c.info, options.pseudo_family)
+        details = with_recommended_cutoffs(c.info, options.pseudo_family).describe()
+        if tested is not None:
+            details += f", tested by {tested[0].name}"
+        print(f"{c.element}: {c.info.filename} ({how}; {details})", file=sys.stderr)
         if not c.explicit and (c.info.functional or "").lower() != functional.lower():
             print(
                 f"note: no {functional} pseudopotential for {c.element}; using "
@@ -774,8 +799,52 @@ def _pseudo_families(args: argparse.Namespace, library: Any) -> int:
     return 0
 
 
+def _pseudo_fetch(args: argparse.Namespace) -> int:
+    from pwgui.core.qe.family_files import fetch_family_files
+
+    shown = [-1]
+
+    def progress(done: int, total: int) -> None:
+        percent = min(100, done * 100 // total) if total else 0
+        if percent // 10 != shown[0] // 10:
+            shown[0] = percent
+            print(f"  {percent:3d}% of {total / 1e6:.0f} MB", file=sys.stderr)
+
+    report = fetch_family_files(args.family, args.dir, progress=progress)
+    print(report.summary())
+    spec = report.family.spec
+    print(f"Cite: {spec.citation}.")
+    if args.no_config:
+        print(f"Add {report.directory} to pseudos.dirs to use the files.")
+        return 0
+    stored = Config.load_file()
+    updated = stored.with_pseudo_dir(report.directory)
+    if updated != stored:
+        path = updated.save()
+        print(f"Added {report.directory} to pseudos.dirs in {path}.")
+    if report.directory.resolve() not in {
+        d.expanduser().resolve() for d in Config.load().effective_pseudo_dirs()
+    }:
+        print(
+            f"warning: ${ENV_PSEUDO_DIRS} overrides pseudos.dirs: add {report.directory} there "
+            "to use the files.",
+            file=sys.stderr,
+        )
+        return 0
+    from pwgui.core.qe.families import coverage
+    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+
+    library = PseudoLibrary(Config.load().effective_pseudo_dirs(), cache=default_cache_path())
+    library.refresh()  # index the new files now
+    print(coverage(library, report.family).summary())
+    return 0
+
+
 def _cmd_pseudo(args: argparse.Namespace) -> int:
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+
+    if args.action == "fetch":
+        return _pseudo_fetch(args)
 
     dirs = tuple(getattr(args, "dirs", None) or Config.load().effective_pseudo_dirs())
     library = PseudoLibrary(dirs, cache=default_cache_path())

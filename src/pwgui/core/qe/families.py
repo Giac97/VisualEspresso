@@ -43,7 +43,12 @@ FAMILY_CACHE_FORMAT = 1
 HA_RY = 2.0  # cutoff hints: Hartree → Rydberg
 DOJO_DUAL = 4.0  # ecutrho/ecutwfc for norm-conserving files
 _SSSP_VERSION = "1.3.0"
-_DOJO_URL = "http://www.pseudo-dojo.org/pseudos/{name}_djrepo.tgz"
+_DOJO_URL = "https://www.pseudo-dojo.org/pseudos/{name}_djrepo.tgz"
+_DOJO_ARCHIVE = "https://www.pseudo-dojo.org/pseudos/{name}_upf.tgz"
+_SSSP_ARCHIVE = (
+    "https://archive.materialscloud.org/api/records/rcyfm-68h65/files/"
+    "SSSP_1.3.0_{functional}_{protocol}.tar.gz/content"
+)
 
 
 class FamilyError(PwguiError):
@@ -61,6 +66,10 @@ class FamilySpec:
     source: str  # vendored file name, or download URL
     sha256: str = ""  # pinned checksum of the download
     citation: str = ""
+    #: the family's pseudopotential files (one archive), downloaded only on request
+    archive_url: str = ""
+    archive_sha256: str = ""
+    archive_size: int = 0  # bytes, for progress when the server sends no length
 
     @property
     def label(self) -> str:
@@ -85,6 +94,43 @@ _DOJO_SHA256 = {
     "nc-sr-04_pbesol_stringent": "5cccb204215410eb407d44be468f4d48afc4d4e241c5be3606b34fdd46f0b42f",
 }
 
+#: sha256 and size of the families' pseudopotential archives (fetched 2026-12-15; every file's
+#: md5 matches the family's metadata)
+_ARCHIVES = {
+    "sssp-PBE-efficiency": (
+        "7a85b71fa3d68df1b5ed33c55c7057681fbf10377ae3b3eac9392924d9189f12",
+        59513522,
+    ),
+    "sssp-PBE-precision": (
+        "d91db6b4b3788501d535a5b84ebabf3859ea3e3ac6ea154c4be3718da50f0c85",
+        62963841,
+    ),
+    "sssp-PBEsol-efficiency": (
+        "ab590adcac7a56f3710d8040637af63b8b17b70dff2fae3c4725744fbb2034c2",
+        60464715,
+    ),
+    "sssp-PBEsol-precision": (
+        "01f0644d859b9f83a075a3a67a56fbd5db0a1768281b8e26a369458ac2a624c6",
+        63907272,
+    ),
+    "nc-sr-04_pbe_standard": (
+        "603d7f07d364b60b321aa5c8eb0ae809aab339c3e884e4b62f31c35370991067",
+        5230385,
+    ),
+    "nc-sr-04_pbe_stringent": (
+        "7291a544e4a10f77b8f5a8e3984876dfedc24c54ec2eac05d81120510848639e",
+        5448379,
+    ),
+    "nc-sr-04_pbesol_standard": (
+        "6e6af9f7ba82d95f8381760780c056b07bdedf7d4c33c1857c97613399ae3c55",
+        5201271,
+    ),
+    "nc-sr-04_pbesol_stringent": (
+        "7c89c52051dc3e977589c249f4f1c845fd8e2772f5891670eef127df20195c5d",
+        5420063,
+    ),
+}
+
 
 def _specs() -> tuple[FamilySpec, ...]:
     specs: list[FamilySpec] = []
@@ -98,6 +144,9 @@ def _specs() -> tuple[FamilySpec, ...]:
                     kind="sssp",
                     source=f"SSSP_{_SSSP_VERSION}_{functional}_{protocol}.json",
                     citation=_SSSP_CITATION,
+                    archive_url=_SSSP_ARCHIVE.format(functional=functional, protocol=protocol),
+                    archive_sha256=_ARCHIVES[f"sssp-{functional}-{protocol}"][0],
+                    archive_size=_ARCHIVES[f"sssp-{functional}-{protocol}"][1],
                 )
             )
     for functional in ("PBE", "PBEsol"):
@@ -112,6 +161,9 @@ def _specs() -> tuple[FamilySpec, ...]:
                     source=_DOJO_URL.format(name=name),
                     sha256=_DOJO_SHA256[name],
                     citation=_DOJO_CITATION,
+                    archive_url=_DOJO_ARCHIVE.format(name=name),
+                    archive_sha256=_ARCHIVES[name][0],
+                    archive_size=_ARCHIVES[name][1],
                 )
             )
     return tuple(specs)

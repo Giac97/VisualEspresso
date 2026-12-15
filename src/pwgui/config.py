@@ -70,6 +70,18 @@ def default_runs_dir(env: Mapping[str, str] | None = None) -> Path:
     return Path(platformdirs.user_data_dir("pwgui")) / "runs"
 
 
+ENV_PSEUDO_HOME = "PWGUI_PSEUDO_HOME"
+
+
+def default_pseudo_home(env: Mapping[str, str] | None = None) -> Path:
+    """Where downloaded pseudopotential families go, one directory each:
+    ``$PWGUI_PSEUDO_HOME`` or ``<user data dir>/pseudos``."""
+    env = os.environ if env is None else env
+    if env.get(ENV_PSEUDO_HOME):
+        return Path(env[ENV_PSEUDO_HOME]).expanduser()
+    return Path(platformdirs.user_data_dir("pwgui")) / "pseudos"
+
+
 def qe_default_pseudo_dir(env: Mapping[str, str] | None = None) -> Path:
     """QE's own default ``pseudo_dir``: ``$ESPRESSO_PSEUDO``, else ``~/espresso/pseudo``."""
     env = os.environ if env is None else env
@@ -265,6 +277,19 @@ class Config:
     # ------------------------------------------------------------------ resolution
     def effective_pseudo_dirs(self, env: Mapping[str, str] | None = None) -> tuple[Path, ...]:
         return self.pseudo_dirs or (qe_default_pseudo_dir(env),)
+
+    def with_pseudo_dir(self, directory: Path, env: Mapping[str, str] | None = None) -> Config:
+        """This configuration with ``directory`` added to ``pseudos.dirs`` (unchanged if it is
+        there). An empty list means QE's default directory: it is kept when it exists."""
+        directory = Path(directory).expanduser()
+        current = list(self.pseudo_dirs)
+        if not current:
+            default = qe_default_pseudo_dir(env)
+            if default.is_dir():
+                current.append(default)
+        if any(d.expanduser().resolve() == directory.resolve() for d in current):
+            return self if self.pseudo_dirs else replace(self, pseudo_dirs=tuple(current))
+        return replace(self, pseudo_dirs=(*current, directory))
 
     def find_executable(self, name: str = "pw.x") -> Path | None:
         """``bin_dir/name`` when ``bin_dir`` is set (authoritative, no PATH fallback), else PATH."""

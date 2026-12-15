@@ -155,7 +155,7 @@ def test_fetch_checks_the_pinned_sha256(monkeypatch) -> None:
     )
     urls = []
     family = fetch_family_metadata(DOJO, download=lambda url: urls.append(url) or data)
-    assert urls == ["http://www.pseudo-dojo.org/pseudos/nc-sr-04_pbe_standard_djrepo.tgz"]
+    assert urls == ["https://www.pseudo-dojo.org/pseudos/nc-sr-04_pbe_standard_djrepo.tgz"]
     assert family.entries["Si"].ecutwfc_ry == 36.0
     assert family_available(DOJO)
     assert load_family(DOJO).entries == family.entries

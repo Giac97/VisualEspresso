@@ -50,6 +50,7 @@ pwgui input si.cif --set ecutwfc=50 --set system.occupations=\'smearing\' -o pw.
 pwgui input si.cif --calc vc-relax --precision high --fmax 0.01 --press 0 -o pw.in   # eV/Å, GPa
 pwgui input si.cif --xc pbe0 --insulator -o pw.in    # hybrid: PBE pseudopotentials, NC preferred
 pwgui pseudo families                # SSSP / PseudoDojo: which of their files the library holds
+pwgui pseudo fetch sssp-1.3-pbe-efficiency   # download a family's files (checksummed) into the library
 pwgui input si.cif --family sssp-1.3-pbe-precision -o pw.in   # the family's files and cutoffs
 pwgui run si.cif work/ --np 2        # run pw.x locally and summarize the results
 pwgui run si.cif --project Study     # …or keep it in a project (Study.pwgui/)
@@ -78,8 +79,9 @@ pwgui-gui            # or: python -m pwgui.gui
 - The setup dialog's **Pseudopotentials** page follows a family (SSSP 1.3, PseudoDojo 0.4) when the
   library holds its files for every element: the family's files, chosen by md5, with their tested
   cutoffs. The CLI does the same (`--family none` turns it off). **Tools → Pseudopotential Library →
-  Families** shows what the library covers and downloads the PseudoDojo metadata. PWGui ships family
-  metadata only: get the pseudopotential files from the families' sites.
+  Families** shows what the library covers. **Download Files…** gets a family's pseudopotentials
+  from its publisher (Materials Cloud, pseudo-dojo.org) and adds them to the library. PWGui itself
+  ships family metadata only.
 - The Jobs panel streams pw.x output and shows the energy when the run is done. **Monitor** (or a
   double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
   their thresholds, the current geometry, and the same data as tables.

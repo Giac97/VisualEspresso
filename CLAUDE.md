@@ -171,7 +171,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   renames files (`Fe-sp.psp8` → `Fe.upf` in its UPF archive), and users rename them too. SSSP's PBEsol
   files keep the PBE file names. SSSP metadata is vendored (CC BY 4.0, `tools/fetch_families.py`);
   PseudoDojo metadata is fetched into the cache with a pinned sha256. Tests use synthetic families and
-  never download: the autouse fixture makes `families._download` fail.
+  never download: the autouse fixture makes `families._download` and `family_files._download_to`
+  fail. Family files are downloaded only on request, from the publishers, against pinned sha256
+  values, into one directory per family (`$PWGUI_PSEUDO_HOME`); existing files are never overwritten.
 - **ONCVPSP files (SG15, PseudoDojo) put a radius in bohr into `rho_cutoff`** and have no `wfc_cutoff`. Trust
   suggested cutoffs only when `wfc_cutoff > 0`. Rounding cutoffs up separately can break `ecutrho ≥ 4·ecutwfc`;
   re-apply the floor after rounding.
@@ -179,8 +181,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 ## Testing
 - GUI tests (`tests/gui/`, marker `gui`) use pytest-qt, run offscreen, and isolate QSettings into `tmp_path`
   (see `tests/gui/conftest.py`). They must never touch the user's real settings.
-- Tests never touch the user's config, cache or run directories: `tests/conftest.py` points `PWGUI_CONFIG`,
-  `PWGUI_CACHE_DIR` and `PWGUI_RUNS_DIR` at temporary paths.
+- Tests never touch the user's config, cache, run or pseudopotential directories: `tests/conftest.py`
+  points `PWGUI_CONFIG`, `PWGUI_CACHE_DIR`, `PWGUI_RUNS_DIR` and `PWGUI_PSEUDO_HOME` at temporary paths.
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
   `PWGUI_FAKE_PAUSE_AT` tune them) instead of QE. Real pw.x tests are

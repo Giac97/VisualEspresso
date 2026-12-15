@@ -15,6 +15,7 @@ def isolated_config(tmp_path_factory, monkeypatch, request):
     monkeypatch.setenv("PWGUI_CONFIG", str(path))
     monkeypatch.setenv("PWGUI_CACHE_DIR", str(tmp_path_factory.mktemp("cache")))
     monkeypatch.setenv("PWGUI_RUNS_DIR", str(runs))
+    monkeypatch.setenv("PWGUI_PSEUDO_HOME", str(tmp_path_factory.mktemp("pseudo-home")))
     for var in ("PWGUI_QE_BIN_DIR", "PWGUI_MPIRUN", "PWGUI_PSEUDO_DIRS"):
         monkeypatch.delenv(var, raising=False)
     # Tests never download: a test that needs family metadata passes or patches a fake.
@@ -24,6 +25,13 @@ def isolated_config(tmp_path_factory, monkeypatch, request):
         raise AssertionError(f"a test tried to download {url}")
 
     monkeypatch.setattr(families, "_download", no_network)
+
+    from pwgui.core.qe import family_files
+
+    def no_network_to(url: str, path: Path, progress=None) -> None:
+        raise AssertionError(f"a test tried to download {url}")
+
+    monkeypatch.setattr(family_files, "_download_to", no_network_to)
     # Runs are detached (they outlive the test): stop any a test left running.
     roots = [runs]
     if "tmp_path" in request.fixturenames:
