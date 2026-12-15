@@ -15,8 +15,8 @@ import numpy as np
 from ase import Atoms
 from ase.data import covalent_radii
 from ase.data.colors import jmol_colors
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
+from PySide6.QtGui import QAction, QMouseEvent
 from PySide6.QtWidgets import QFileDialog, QLabel, QToolBar, QVBoxLayout, QWidget
 
 from pwgui.gui.theme import tokens
@@ -26,21 +26,42 @@ log = logging.getLogger(__name__)
 ATOM_SCALE = 0.45  # fraction of the covalent radius drawn as a sphere
 BOND_TOLERANCE = 1.15  # bond if d < tol * (r_cov_i + r_cov_j)
 BOND_RADIUS = 0.09  # Å
+SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
+CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
 
 
 def three_d_disabled() -> bool:
     return os.environ.get("PWGUI_NO_3D", "") not in ("", "0")
 
 
+def nearest_atom(point: np.ndarray, atoms: Atoms, slack: float = 0.25) -> int | None:
+    """Index of the atom whose drawn sphere contains (or nearly touches) a picked surface
+    point, or None (a bond or the cell was hit, or empty space)."""
+    if len(atoms) == 0:
+        return None
+    radii = ATOM_SCALE * covalent_radii[atoms.numbers]
+    gaps = np.linalg.norm(atoms.positions - np.asarray(point), axis=1) - radii
+    best = int(np.argmin(gaps))
+    return best if gaps[best] <= slack else None
+
+
 class StructureView(QWidget):
-    """Shows one structure. ``dispose()`` must be called before the widget is discarded."""
+    """Shows one structure. ``dispose()`` must be called before the widget is discarded.
+
+    Clicking an atom emits :attr:`atom_clicked` (index, additive: Ctrl/Shift held); clicking
+    empty space emits index -1. :meth:`set_selection` highlights atoms."""
+
+    atom_clicked = Signal(int, bool)
 
     def __init__(self, atoms: Atoms, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.atoms = atoms
         self.show_cell = True
         self.show_bonds = True
+        self.selection: list[int] = []
         self._plotter: Any = None
+        self._selection_actor: Any = None
+        self._press: QPoint | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -55,6 +76,7 @@ class StructureView(QWidget):
 
                 self._plotter = QtInteractor(self, auto_update=False)
                 layout.addWidget(self._plotter.interactor, 1)
+                self._plotter.interactor.installEventFilter(self)
             except Exception as exc:  # no OpenGL, missing VTK, ...
                 log.warning("3D view unavailable (%s); showing a placeholder.", exc)
                 self._plotter = None
@@ -99,16 +121,95 @@ class StructureView(QWidget):
         self.redraw()
 
     # ------------------------------------------------------------------ rendering
-    def set_atoms(self, atoms: Atoms) -> None:
+    def set_atoms(self, atoms: Atoms, reset_camera: bool = True) -> None:
+        if len(atoms) != len(self.atoms):
+            self.selection = []
         self.atoms = atoms
-        self.redraw(reset_camera=True)
+        self.redraw(reset_camera=reset_camera)
+
+    # ------------------------------------------------------------------ selection
+    def set_selection(self, indices: list[int]) -> None:
+        self.selection = [i for i in indices if 0 <= i < len(self.atoms)]
+        if self._plotter is None:
+            self._update_placeholder()
+            return
+        self._draw_selection()
+        self._plotter.render()
+
+    def _draw_selection(self) -> None:
+        import pyvista as pv
+
+        p = self._plotter
+        if self._selection_actor is not None:
+            p.remove_actor(self._selection_actor, render=False)
+            self._selection_actor = None
+        if not self.selection:
+            return
+        meshes = [
+            pv.Sphere(
+                radius=SELECTION_SCALE * ATOM_SCALE * covalent_radii[self.atoms.numbers[i]],
+                center=self.atoms.positions[i],
+                theta_resolution=24,
+                phi_resolution=24,
+            )
+            for i in self.selection
+        ]
+        merged = meshes[0].merge(meshes[1:]) if len(meshes) > 1 else meshes[0]
+        self._selection_actor = p.add_mesh(
+            merged, color=tokens().accent, opacity=0.35, pickable=False, render=False
+        )
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if self._plotter is not None and watched is self._plotter.interactor:
+            if (
+                event.type() == QEvent.Type.MouseButtonPress
+                and isinstance(event, QMouseEvent)
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._press = event.position().toPoint()
+            elif (
+                event.type() == QEvent.Type.MouseButtonRelease
+                and isinstance(event, QMouseEvent)
+                and event.button() == Qt.MouseButton.LeftButton
+                and self._press is not None
+            ):
+                pos = event.position().toPoint()
+                moved = (pos - self._press).manhattanLength()
+                self._press = None
+                if moved <= CLICK_SLOP:
+                    additive = bool(
+                        event.modifiers()
+                        & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+                    )
+                    self.atom_clicked.emit(self.pick(pos.x(), pos.y()), additive)
+        return super().eventFilter(watched, event)
+
+    def pick(self, x: int, y: int) -> int:
+        """Atom under widget position (x, y), or -1."""
+        if self._plotter is None:
+            return -1
+        import vtk  # type: ignore[import-untyped]
+
+        widget = self._plotter.interactor
+        ratio = widget.devicePixelRatioF()
+        picker = vtk.vtkCellPicker()
+        picker.SetTolerance(0.0005)
+        height = widget.height() * ratio
+        if not picker.Pick(x * ratio, height - y * ratio, 0, self._plotter.renderer):
+            return -1
+        index = nearest_atom(np.array(picker.GetPickPosition()), self.atoms)
+        return -1 if index is None else index
+
+    def _update_placeholder(self) -> None:
+        selected = f"\n{len(self.selection)} selected" if self.selection else ""
+        self.placeholder.setText(
+            f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}\n\n"
+            "3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
+        )
 
     def redraw(self, reset_camera: bool = True) -> None:
         if self._plotter is None:
-            self.placeholder.setText(
-                f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms\n\n"
-                "3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
-            )
+            self._update_placeholder()
             return
         import pyvista as pv
 
@@ -138,6 +239,8 @@ class StructureView(QWidget):
             self._add_bonds(pv)
         if self.show_cell and self.atoms.cell.rank == 3:
             self._add_cell(pv)
+        self._selection_actor = None  # cleared with the other actors
+        self._draw_selection()
         if reset_camera:
             self.reset_camera()
         p.render()

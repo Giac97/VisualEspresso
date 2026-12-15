@@ -33,6 +33,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QIcon,
     QKeySequence,
+    QUndoGroup,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -76,11 +77,11 @@ from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
+from pwgui.gui.documents.structure import StructureDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
-from pwgui.gui.viewer3d.structure_view import StructureView
 from pwgui.gui.widgets.jobs_panel import STATUS_TEXT as JOB_STATUS_TEXT
 from pwgui.gui.widgets.jobs_panel import JobsPanel
 from pwgui.gui.widgets.log_panel import LogPanel
@@ -104,27 +105,6 @@ STRUCTURE_FILTERS = ";;".join(
         "All files (*)",
     ]
 )
-
-
-class StructureDocument(QWidget):
-    """A document tab holding one structure and its 3D view."""
-
-    def __init__(
-        self, doc_id: str, structure: Structure, source: str, parent: QWidget | None = None
-    ):
-        super().__init__(parent)
-        from PySide6.QtWidgets import QVBoxLayout
-
-        self.doc_id = doc_id
-        self.structure = structure
-        self.source = source
-        self.view = StructureView(structure.to_ase(), self)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.view)
-
-    def dispose(self) -> None:
-        self.view.dispose()
 
 
 class MainWindow(QMainWindow):
@@ -282,6 +262,18 @@ class MainWindow(QMainWindow):
             tip="Set up a pw.x calculation and write it as a portable deck (pw.in, pseudos, …)",
         )
         self.act_export.setShortcut("Ctrl+E")
+        self.act_save_structure = self._action(
+            "&Save Structure to Project",
+            self.save_current_structure,
+            QKeySequence.StandardKey.Save,
+            "Keep the edited structure in the project, as a child of the one it came from",
+        )
+        self.act_save_structure.setEnabled(False)
+        self.undo_group = QUndoGroup(self)
+        self.act_undo = self.undo_group.createUndoAction(self, "&Undo")
+        self.act_undo.setShortcut(QKeySequence(QKeySequence.StandardKey.Undo))
+        self.act_redo = self.undo_group.createRedoAction(self, "&Redo")
+        self.act_redo.setShortcut(QKeySequence(QKeySequence.StandardKey.Redo))
         self.act_close_tab = self._action(
             "&Close Tab", self.close_current_tab, QKeySequence.StandardKey.Close
         )
@@ -358,13 +350,13 @@ class MainWindow(QMainWindow):
         examples = file.addMenu("Open &Example")
         examples.addActions(self.example_actions)
         file.addSeparator()
+        file.addAction(self.act_save_structure)
         file.addAction(self.act_export)
         file.addSeparator()
         file.addActions([self.act_close_tab, self.act_quit])
 
         edit = menu("&Edit")
-        edit.addAction(self._planned("&Undo", "M1", "undo stack"))
-        edit.addAction(self._planned("&Redo", "M1", "undo stack"))
+        edit.addActions([self.act_undo, self.act_redo])
         edit.addSeparator()
         edit.addAction(self.act_preferences)
 
@@ -527,6 +519,9 @@ class MainWindow(QMainWindow):
     def open_structure(self, structure: Structure, source: str) -> StructureDocument:
         """Open a document tab; with a project, the structure is added to it (once)."""
         doc = StructureDocument(f"s{next(self._ids)}", structure, source, self)
+        self.undo_group.addStack(doc.undo_stack)
+        doc.structure_changed.connect(lambda s, d=doc: self._on_structure_edited(d))
+        doc.modified_changed.connect(lambda _m, d=doc: self._on_structure_edited(d))
         label = structure.label or structure.formula
         index = self.documents.addTab(doc, label)
         self.documents.setTabToolTip(index, source)
@@ -709,15 +704,101 @@ class MainWindow(QMainWindow):
         spec = doc.source.spec or RunSpec(nprocs=self.config.default_nprocs)
         export_in_background(self, calc, chosen[0], spec, self.config, overwrite=chosen[1])
 
-    def close_tab(self, index: int) -> None:
+    def close_tab(self, index: int, ask: bool = True) -> bool:
+        """Close a tab; an edited structure of a project asks first (False: kept open)."""
         widget = self.documents.widget(index)
+        if ask and isinstance(widget, StructureDocument) and not self._keep_edits([widget]):
+            return False
         self.documents.removeTab(index)
         if isinstance(widget, StructureDocument) and self.project is None:
             self.explorer.remove_structure(widget.doc_id)
         if isinstance(widget, (StructureDocument, MonitorDocument, ResultsDocument)):
             widget.dispose()
+        if isinstance(widget, StructureDocument):
+            self.undo_group.removeStack(widget.undo_stack)
         if widget is not None:
             widget.deleteLater()
+        return True
+
+    # ------------------------------------------------------------------ structure edits
+    def _project_documents(self) -> list[StructureDocument]:
+        """Structure documents with edits not yet saved to the open project."""
+        if self.project is None:
+            return []
+        return [doc for doc in self.structure_documents() if doc.modified]
+
+    def _on_structure_edited(self, doc: StructureDocument) -> None:
+        s = doc.structure
+        label = s.label or s.formula
+        index = self.documents.indexOf(doc)
+        if index >= 0:
+            mark = " *" if doc.modified and self.project is not None else ""
+            self.documents.setTabText(index, label + mark)
+        if doc is self.current_structure():
+            self.properties.show_structure(s)
+            self._update_save_action()
+
+    def _update_save_action(self) -> None:
+        doc = self.current_structure()
+        self.act_save_structure.setEnabled(
+            self.project is not None and doc is not None and doc.modified
+        )
+        self.act_save_structure.setToolTip(
+            "Open a project to keep edited structures"
+            if self.project is None
+            else "Keep the edited structure in the project, as a child of the one it came from"
+        )
+
+    def save_current_structure(self) -> None:
+        doc = self.current_structure()
+        if doc is not None:
+            self.save_structure(doc)
+
+    def save_structure(self, doc: StructureDocument) -> bool:
+        """Store the document's edited structure in the project as one child of the version it
+        was opened from (or last saved), with the edits listed in its provenance."""
+        if self.project is None or not doc.modified:
+            return self.project is not None
+        version = doc.version_to_save()
+        if self._project_call(lambda p: p.add_structure(version)) is None:
+            return False
+        doc.mark_saved(version)
+        self.refresh_project()
+        log.info("Saved %s to the project (%s)", version.label or version.formula, version.id[:12])
+        return True
+
+    def _keep_edits(self, docs: Sequence[StructureDocument]) -> bool:
+        """Before edited project structures go away: save them, discard them, or cancel
+        (False)."""
+        docs = [d for d in docs if d.modified and self.project is not None]
+        if not docs:
+            return True
+        choice = self.ask_save_structures(docs)
+        if choice == "cancel":
+            return False
+        if choice == "save":
+            return all(self.save_structure(doc) for doc in docs)
+        return True
+
+    def ask_save_structures(
+        self, docs: Sequence[StructureDocument]
+    ) -> Literal["save", "discard", "cancel"]:
+        names = ", ".join(d.structure.label or d.structure.formula for d in docs)
+        n = len(docs)
+        box = QMessageBox(
+            QMessageBox.Icon.Question,
+            "Unsaved structure edits",
+            f"{'These structures have' if n > 1 else 'This structure has'} edits that are not in "
+            f"the project yet: {names}.\n\nSave them as new structures in the project?",
+        )
+        box.setParent(self, box.windowFlags())
+        save = box.addButton(QMessageBox.StandardButton.Save)
+        discard = box.addButton(QMessageBox.StandardButton.Discard)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(save)
+        box.exec()
+        clicked = box.clickedButton()
+        return "save" if clicked is save else "discard" if clicked is discard else "cancel"
 
     def close_current_tab(self) -> None:
         if self.documents.count():
@@ -726,6 +807,8 @@ class MainWindow(QMainWindow):
     def _on_current_document_changed(self, _index: int) -> None:
         doc = self.current_structure()
         self.properties.show_structure(doc.structure if doc else None)
+        self.undo_group.setActiveStack(doc.undo_stack if doc else None)  # type: ignore[arg-type]
+        self._update_save_action()
         self.act_new_calc.setEnabled(doc is not None)
         self.act_run.setEnabled(doc is not None)
         self.act_export.setEnabled(doc is not None)
@@ -864,6 +947,8 @@ class MainWindow(QMainWindow):
             dialog.show_run_page()
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.run_request is not None:
             calc, spec = dialog.run_request
+            if self.project is not None and doc.structure.id == calc.structure.id:
+                self.save_structure(doc)  # the run's structure joins the project as an edit
             self.submit_job(calc, spec, doc.structure.label or doc.structure.formula)
 
     def submit_job(self, calc: PwCalculation, spec: RunSpec, name: str) -> Job:
@@ -900,6 +985,8 @@ class MainWindow(QMainWindow):
     def new_project(self, path: str | Path | None = None) -> Project | None:
         """Create a project. Structures open in the session join it; another project's
         documents are closed first."""
+        if not self._keep_edits(self._project_documents()):
+            return None
         if path is None:
             chosen, _ = QFileDialog.getSaveFileName(
                 self, "New Project", str(Path.home() / "Untitled.pwgui"), PROJECT_FILTER
@@ -916,6 +1003,8 @@ class MainWindow(QMainWindow):
         return project
 
     def open_project(self, path: str | Path | None = None) -> Project | None:
+        if not self._keep_edits(self._project_documents()):
+            return None
         if path is None:
             chosen = QFileDialog.getExistingDirectory(
                 self, "Open Project (.pwgui directory)", str(Path.home())
@@ -940,10 +1029,12 @@ class MainWindow(QMainWindow):
         if had_project:  # documents of another project don't leak into this one
             for index in reversed(range(self.documents.count())):
                 if isinstance(self.documents.widget(index), StructureDocument):
-                    self.close_tab(index)
+                    self.close_tab(index, ask=False)  # asked before the project was left
         else:
-            adopted = [doc.structure for doc in self.structure_documents()]
-            self._project_call(lambda p: [p.add_structure(s) for s in adopted])
+            adopted = [(doc, doc.version_to_save()) for doc in self.structure_documents()]
+            if self._project_call(lambda p: [p.add_structure(v) for _d, v in adopted]):
+                for doc, version in adopted:
+                    doc.mark_saved(version)
         self.refresh_project()
         self.act_close_project.setEnabled(True)
         log.info("Project %s opened (%s)", project.name, project.root)
@@ -1062,6 +1153,9 @@ class MainWindow(QMainWindow):
             self.project_label.setText(f"Project: {self.project.name}")
             self.project_label.setToolTip(str(self.project.root))
             self.setWindowTitle(f"{self.project.name} — PWGui")
+        for doc in self.structure_documents():  # "*" marks edits only a project can keep
+            self._on_structure_edited(doc)
+        self._update_save_action()
 
     def _project_call(self, fn: Callable[[Project], _T]) -> _T | None:
         """Run a (fast, local) project-store call; report failures instead of raising."""
@@ -1076,7 +1170,7 @@ class MainWindow(QMainWindow):
 
     def open_project_structure(self, structure_id: str) -> StructureDocument | None:
         for doc in self.structure_documents():
-            if doc.structure.id == structure_id:
+            if structure_id in (doc.structure.id, doc.saved.id):
                 self.documents.setCurrentWidget(doc)
                 return doc
         structure = self._project_call(lambda p: p.get_structure(structure_id))
@@ -1227,6 +1321,9 @@ class MainWindow(QMainWindow):
         return "leave" if clicked is leave else "stop" if clicked is stop else "cancel"
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._keep_edits(self._project_documents()):
+            event.ignore()
+            return
         active = self.job_manager.active()
         if active:
             choice = self.ask_quit_with_jobs(active)

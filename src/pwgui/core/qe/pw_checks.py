@@ -26,6 +26,8 @@ from pwgui.core.qe.pseudos import (
 from pwgui.core.qe.pw_rules import CELL_CALCULATIONS, hybrid_parent, is_managed, namelists_read
 from pwgui.core.qe.schema.model import OPEN_OPTION_VARIABLES, ProgramSchema, Variable
 from pwgui.core.qe.validate import Issue
+from pwgui.core.structure.edit import MAGNETIC_ELEMENTS
+from pwgui.core.structure.model import MAX_NUMBERED_KINDS, moment_groups
 
 if TYPE_CHECKING:
     from pwgui.core.qe.pw_input import PwCalculation
@@ -50,6 +52,8 @@ def validate_pw(calc: PwCalculation) -> list[Issue]:
     issues += _pseudo_checks(calc)
     issues += _cutoff_checks(calc)
     issues += _geometry_checks(calc)
+    issues += _kind_checks(calc)
+    issues += _constraint_checks(calc)
     issues += _magnetism_checks(calc)
     issues += _occupation_checks(calc)
     issues += _kpoint_checks(calc)
@@ -469,8 +473,34 @@ def _geometry_checks(calc: PwCalculation) -> Iterator[Issue]:
             return
 
 
-#: elements that are usually magnetic in their compounds and pure phases
-MAGNETIC_ELEMENTS = ("Cr", "Mn", "Fe", "Co", "Ni")
+#: pw.x's limit on species (``nsx = ntypx = 10`` in Modules/parameters.f90)
+MAX_SPECIES = 10
+
+
+def _kind_checks(calc: PwCalculation) -> Iterator[Issue]:
+    s = calc.structure
+    if len(s.species) > MAX_SPECIES:
+        yield Issue(
+            "error",
+            "kind.too_many",
+            f"The structure has {len(s.species)} species labels ({', '.join(s.species)}), but "
+            f'pw.x accepts at most {MAX_SPECIES} ("ntyp too large, increase NSX"). Merge '
+            "kinds that need not differ (same element, moment and U).",
+            "system.ntyp",
+        )
+
+
+def _constraint_checks(calc: PwCalculation) -> Iterator[Issue]:
+    calculation = str(calc.get("control", "calculation") or "scf").lower()
+    fixed = calc.structure.fixed
+    if calculation in ("relax", "md") and fixed is not None and bool(fixed.all()):
+        yield Issue(
+            "error",
+            "relax.all_fixed",
+            f"Every atom is fixed in all directions, so calculation='{calculation}' has nothing "
+            "to move. Free some atoms, or run an SCF (vc-relax would still relax the cell).",
+            "control.calculation",
+        )
 
 
 def _magnetism_checks(calc: PwCalculation) -> Iterator[Issue]:
@@ -509,6 +539,22 @@ def _magnetism_checks(calc: PwCalculation) -> Iterator[Issue]:
         seen: dict[str, float] = {}
         for kind, m in zip(s.kinds, s.magmoms, strict=True):
             if kind in seen and abs(seen[kind] - float(m)) > 1e-3:
+                element = s.kind_table()[kind]
+                groups = moment_groups(
+                    [float(x) for e, x in zip(s.symbols, s.magmoms, strict=True) if e == element]
+                )
+                if max(groups) + 1 > MAX_NUMBERED_KINDS:
+                    yield Issue(
+                        "warning",
+                        "kind.label_overflow",
+                        f"{element} sites have {max(groups) + 1} distinct initial moments, but "
+                        f"species labels have at most 3 characters ({element}1…{element}"
+                        f"{MAX_NUMBERED_KINDS}), so they cannot all get their own kind and pw.x "
+                        f"uses one moment per kind. Use at most {MAX_NUMBERED_KINDS} distinct "
+                        "moments per element (round them).",
+                        f"kind:{kind}",
+                    )
+                    break
                 yield Issue(
                     "warning",
                     "magnetism.kind_moments_differ",

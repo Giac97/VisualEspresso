@@ -425,3 +425,48 @@ def test_choose_prefers_nc_for_hybrids(lib) -> None:
     assert lib.choose("Si").pseudo_type == "PAW"
     assert lib.choose("Si", prefer_nc=True).filename == "Si_ONCV_PBE-1.2.upf"
     assert lib.choose("Fe", prefer_nc=True).pseudo_type == "US"  # no NC file: falls back
+
+
+def test_relax_all_fixed(base) -> None:
+    s = base.structure
+    frozen = s.with_fixed(np.ones((s.nat, 3), bool))
+    one_free = s.with_fixed([[True] * 3, [True, True, False]])
+    for calculation in ("relax", "md"):
+        calc = with_params(base, "control", calculation=calculation)
+        assert "relax.all_fixed" in codes(dataclasses.replace(calc, structure=frozen))
+        assert "relax.all_fixed" not in codes(dataclasses.replace(calc, structure=one_free))
+    for calculation in ("scf", "vc-relax"):  # nothing to move, or the cell still moves
+        calc = with_params(base, "control", calculation=calculation)
+        assert "relax.all_fixed" not in codes(dataclasses.replace(calc, structure=frozen))
+
+
+def _many_si(n: int) -> Structure:
+    """n Si atoms along a line, 3 Å apart."""
+    return Structure.from_ase(Atoms(f"Si{n}", positions=[(3.0 * i, 0, 0) for i in range(n)],
+                                    cell=(3.0 * n, 10, 10), pbc=True))  # fmt: skip
+
+
+def _labelled(base, s: Structure) -> PwCalculation:
+    si = base.pseudos["Si"]
+    return dataclasses.replace(base, structure=s, pseudos={k: si for k in s.species})
+
+
+def test_kind_too_many(base) -> None:
+    eleven = _many_si(11)
+    labels = [f"Si{i}" for i in range(1, 10)] + ["Sia", "Sib"]
+    assert "kind.too_many" in codes(_labelled(base, eleven.with_kinds(labels)))
+    assert "kind.too_many" not in codes(_labelled(base, eleven.with_kinds([*labels[:10], "Si1"])))
+
+
+def test_kind_label_overflow(base) -> None:
+    s = _many_si(10)
+    calc = with_params(_labelled(base, s.with_magmoms([0.5 * i for i in range(10)])), "system",
+                       nspin=2)  # fmt: skip
+    found = codes(calc)
+    assert "kind.label_overflow" in found
+    assert "magnetism.kind_moments_differ" not in found  # splitting cannot help here
+    nine = with_params(_labelled(base, s.with_magmoms([0.5 * (i % 9) for i in range(10)])),
+                       "system", nspin=2)  # fmt: skip
+    found = codes(nine)
+    assert "kind.label_overflow" not in found
+    assert "magnetism.kind_moments_differ" in found

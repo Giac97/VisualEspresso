@@ -79,6 +79,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Design: Fusion style, tokens in `theme.py` (light/dark, one accent, semantic colors ≥ 4.5:1). Use the label
   `role` property (`issue-error`, `muted`, `heading`, …) instead of hard-coded colors. Issue text always carries
   a prefix ("Error:"), so meaning never depends on color alone. Form pages are at most 720 px wide.
+- Structure documents (`gui/documents/structure.py`) show the 3D view over the atom table
+  (`widgets/atoms_table.py`). Every edit is a core call (`Structure.with_*`, `core/structure/edit.py`)
+  emitted as `edited(structure, text)` and pushed on the document's `QUndoStack`. In a project, edits
+  are stored only by Save Structure to Project (one child per save); `ask_save_structures` is the
+  prompt that tests patch.
 - `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
 - On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. `PWGUI_NO_3D=1`

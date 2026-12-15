@@ -423,6 +423,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - Imported inputs are rewritten to `ibrav = 0`, the only form PWGui writes.
     - `tpiba` k-point lists are converted to `crystal`, since alat changes in the rewrite.
 
+19. **M1 WP7 as built (2026-12-15),** structure set-up:
+    - Edits in a project are kept by an explicit **Save Structure to Project**, as one child per
+      save, never one child per edit. Running an edited structure saves it first; leaving it unsaved
+      asks.
+    - The atom table lives in the structure document, not in the Properties dock.
+    - Magnetic helpers refuse what cannot be periodic (odd layer stacks, frustrated sublattices)
+      instead of silently breaking the order at the cell boundary.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

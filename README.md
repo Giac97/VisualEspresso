@@ -79,6 +79,11 @@ pwgui-gui            # or: python -m pwgui.gui
 - Double-click a finished calculation in the project tree (or **Results** in the monitor) for its
   results: summary, geometry change, parameters, the relaxation trajectory with a step slider, and
   actions (open the final structure, a new calculation from it, continue the relaxation, export a deck).
+- Each structure tab has an **atom table** under the 3D view, where you can edit elements, kinds,
+  initial moments and fixed coordinates. Its helpers set up ferro- and antiferromagnetic orderings
+  (by layer or by sublattice) and fix a slab's bottom layers. Click atoms in the view to select them.
+  Edit → Undo/Redo works per tab, and **File → Save Structure to Project** (Ctrl+S) keeps the edited
+  structure as a child of the original.
 - **File → Import pw.x Input…** and **Import Input Deck…** open an existing input with its settings
   in the setup dialog (any `ibrav`). **Clone Settings…** in a calculation's context menu
   does the same for a project calculation. Settings without a field of their own are kept as Expert

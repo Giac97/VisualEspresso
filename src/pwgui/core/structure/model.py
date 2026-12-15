@@ -26,6 +26,7 @@ from pwgui.errors import StructureError
 ID_DECIMALS_ANG = 8
 ID_DECIMALS_MAGMOM = 6
 MAX_KIND_LENGTH = 3  # QE: "max total length cannot exceed 3 characters"
+MAX_NUMBERED_KINDS = 9  # Fe1…Fe9: one digit after the symbol fits every element in 3 characters
 _AMU_G = 1.66053906660e-24  # g
 _KIND_SUFFIX = re.compile(r"^([0-9A-Za-z]|[_-][0-9A-Za-z_-]*)?$")
 
@@ -43,6 +44,22 @@ def element_of_kind(label: str) -> str | None:
         return two
     one = label[0].upper()
     return one if atomic_numbers.get(one, 0) > 0 else None  # "X" (Z=0) is not an element
+
+
+def moment_groups(moments: Sequence[float], tol: float = 0.1) -> list[int]:
+    """Group index per moment: moments within ``tol`` μB of a group's first moment share it;
+    groups are numbered in order of first appearance."""
+    refs: list[float] = []
+    out: list[int] = []
+    for m in moments:
+        for g, ref in enumerate(refs):
+            if abs(m - ref) <= tol:
+                out.append(g)
+                break
+        else:
+            refs.append(m)
+            out.append(len(refs) - 1)
+    return out
 
 
 def check_kind(label: str, element: str) -> None:
@@ -319,41 +336,80 @@ class Structure:
     def with_magmoms(self, magmoms: Sequence[float] | None) -> Structure:
         return self.replace(op="set_magmoms", magmoms=None if magmoms is None else tuple(magmoms))
 
-    def with_kinds_from_magmoms(self, tol: float = 0.1) -> Structure:
+    def with_fixed(self, fixed: ArrayLike | None) -> Structure:
+        """New structure with these frozen Cartesian components ((nat, 3) booleans; None frees
+        every atom)."""
+        return self.replace(op="set_fixed", fixed=None if fixed is None else np.asarray(fixed))
+
+    def with_element(self, indices: Sequence[int], element: str) -> Structure:
+        """Substitute the sites ``indices`` by ``element`` (their kind becomes the symbol; the
+        other sites keep their kinds, moments and constraints)."""
+        z = atomic_numbers.get(element.strip().capitalize() if element else "", 0)
+        if z <= 0:
+            raise StructureError(f"{element!r} is not a chemical element (e.g. Fe, Co, O).")
+        symbol = chemical_symbols[z]
+        sites = self.site_indices(indices)
+        numbers = self.numbers.copy()
+        kinds = list(self.kinds)
+        for i in sites:
+            numbers[i] = z
+            kinds[i] = symbol
+        return self.replace(op=f"substitute:{symbol}", numbers=numbers, kinds=tuple(kinds))
+
+    def without_atoms(self, indices: Sequence[int]) -> Structure:
+        """New structure without the sites ``indices`` (at least one atom must remain)."""
+        sites = set(self.site_indices(indices))
+        keep = [i for i in range(self.nat) if i not in sites]
+        if not keep:
+            raise StructureError("Cannot delete every atom: a structure needs at least one.")
+        assert self.fixed is not None
+        return self.replace(
+            op="delete_atoms",
+            positions=self.positions[keep],
+            numbers=self.numbers[keep],
+            kinds=tuple(self.kinds[i] for i in keep),
+            fixed=self.fixed[keep],
+            magmoms=None if self.magmoms is None else self.magmoms[keep],
+        )
+
+    def site_indices(self, indices: Sequence[int]) -> list[int]:
+        """Sorted distinct 0-based site indices; StructureError for one out of range."""
+        sites = sorted({int(i) for i in indices})
+        bad = [i for i in sites if not 0 <= i < self.nat]
+        if bad:
+            raise StructureError(
+                f"Atom {bad[0] + 1} does not exist: the structure has {self.nat} atoms."
+            )
+        return sites
+
+    def with_kinds_from_magmoms(
+        self, tol: float = 0.1, elements: Sequence[str] | None = None
+    ) -> Structure:
         """Split each element into kinds by distinct initial moment (needed for AFM in QE).
 
-        Moments within ``tol`` μB share a kind. Elements with a single moment keep the plain
+        Moments within ``tol`` μB share a kind. Elements with a single moment get the plain
         symbol; otherwise kinds are numbered ``Fe1``, ``Fe2``, … in order of first appearance.
+        Only ``elements`` (default: all) are relabelled; other sites keep their kinds.
         """
         if self.magmoms is None:
             return self
-        kinds = list(self.symbols)
-        for element in self.elements:
-            sites = [i for i, s in enumerate(self.symbols) if s == element]
-            groups: list[float] = []
-            index_of: dict[int, int] = {}
-            for i in sites:
-                m = float(self.magmoms[i])
-                for g, ref in enumerate(groups):
-                    if abs(m - ref) <= tol:
-                        index_of[i] = g
-                        break
-                else:
-                    groups.append(m)
-                    index_of[i] = len(groups) - 1
-            if len(groups) == 1:
-                continue
-            if len(groups) > 9:  # one digit after the symbol (QE label rule)
+        kinds = list(self.kinds)
+        symbols = self.symbols
+        for element in self.elements if elements is None else elements:
+            sites = [i for i, s in enumerate(symbols) if s == element]
+            groups = moment_groups([float(self.magmoms[i]) for i in sites], tol)
+            n = max(groups, default=-1) + 1
+            if n > MAX_NUMBERED_KINDS:
                 raise StructureError(
-                    f"{element} has {len(groups)} distinct moments; QE species labels allow at "
-                    f"most 9 numbered kinds per element ({element}1…{element}9). Increase the "
-                    "tolerance or round the moments."
+                    f"{element} has {n} distinct moments; QE species labels allow at most "
+                    f"{MAX_NUMBERED_KINDS} numbered kinds per element ({element}1…{element}9). "
+                    "Round the moments or use fewer distinct values."
                 )
-            for i in sites:
-                kinds[i] = f"{element}{index_of[i] + 1}"
+            for i, g in zip(sites, groups, strict=True):
+                kinds[i] = element if n == 1 else f"{element}{g + 1}"
         if tuple(kinds) == self.kinds:
             return self
         return self.replace(op="kinds_from_magmoms", kinds=tuple(kinds))
 
 
-__all__ = ["Structure", "check_kind", "element_of_kind"]
+__all__ = ["Structure", "check_kind", "element_of_kind", "moment_groups"]
