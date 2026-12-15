@@ -517,6 +517,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       the same whether this window ran it or not.
     - **Steps are not edited one by one:** in the tree, a step is opened or shown in its
       folder. Renaming and deleting apply to its workflow.
+27. **M2 WP8 as built (2026-12-15),** band structure and DOS/PDOS viewers:
+    - **One document per workflow** with bands and DOS, read from the workflow folder, so it
+      works with or without a project.
+    - **One energy zero** (E_F, or the VBM when there is a gap) for both plots, without
+      shifting either: both runs see the same SCF potential.
+    - **Viewers analyze older runs again** rather than requiring a rerun: results files are
+      extended, never replaced (same format number).
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

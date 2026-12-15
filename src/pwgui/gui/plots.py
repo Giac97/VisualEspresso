@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """pyqtgraph plots in the application's theme.
 
-One series per plot, in the accent color, and optional threshold lines in a semantic color.
-Every threshold carries a text label, so meaning never depends on color alone. Axis labels name
-their units. :meth:`SeriesPlot.series` returns the plotted values, so tests (and data tables)
-never have to read pixels.
+:class:`SeriesPlot`: one series per plot, in the accent color, and optional threshold lines in a
+semantic color. :class:`CurvesPlot`: several named curves (bands, DOS) with a legend, labelled
+reference lines and point markers. Every line carries a text label, so meaning never depends on
+color alone. Axis labels name their units. ``series()``/``curves()`` return the plotted values,
+so tests (and data tables) never have to read pixels.
 """
 
 from __future__ import annotations
@@ -12,15 +13,18 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
 
+import numpy as np
 import pyqtgraph as pg
+from numpy.typing import NDArray
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QWidget
 
-from pwgui.gui.theme import tokens
+from pwgui.gui.theme import series_color, text_color, tokens
 
 pg.setConfigOptions(antialias=True)
 
@@ -191,4 +195,234 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
         line.label.setColor(color)
 
 
-__all__ = ["SeriesPlot"]
+@dataclass(frozen=True)
+class Curve:
+    """A named line. ``color`` indexes the theme's series colors (None: the text color, for a
+    total). NaN values leave gaps. ``legend`` False keeps it out of the legend (e.g. every band
+    but the first)."""
+
+    name: str
+    xs: Sequence[float] | NDArray[np.float64]
+    ys: Sequence[float] | NDArray[np.float64]
+    color: int | None = 0
+    dashed: bool = False
+    width: float = 1.5
+    legend: bool = True
+
+
+class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
+    """Several named curves with a legend, labelled horizontal/vertical lines, x-axis tick
+    labels (band-path vertices) and point markers (band edges)."""
+
+    def __init__(
+        self,
+        title: str,
+        x_label: str,
+        y_label: str,
+        parent: QWidget | None = None,
+        legend: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self.title = title
+        self._curves: list[tuple[Curve, pg.PlotDataItem]] = []
+        self._lines: dict[str, tuple[float, int, str, pg.InfiniteLine]] = {}
+        self._points: dict[
+            str, tuple[list[tuple[float, float]], pg.ScatterPlotItem, list[pg.TextItem]]
+        ] = {}
+        self._ticks: list[tuple[float, str]] = []
+        self._tick_lines: list[pg.InfiniteLine] = []
+        item = self.getPlotItem()
+        item.setLabel("bottom", x_label)
+        item.setLabel("left", y_label)
+        item.showGrid(x=False, y=True, alpha=0.2)
+        item.setMenuEnabled(False)
+        item.hideButtons()
+        for name in ("left", "bottom"):
+            item.getAxis(name).enableAutoSIPrefix(False)
+        item.getAxis("left").setWidth(56)
+        self.setMouseEnabled(x=False, y=False)
+        self.legend = item.addLegend(offset=(-10, 10))
+        self._legend_wanted = legend
+        self.legend.setVisible(False)  # until it lists something
+        self.setAccessibleName(title)
+        self.setMinimumSize(160, 160)
+        self.restyle()
+
+    # ------------------------------------------------------------------ data
+    def set_curves(self, curves: Sequence[Curve]) -> None:
+        item = self.getPlotItem()
+        for _, data_item in self._curves:
+            item.removeItem(data_item)
+        self.legend.clear()
+        self._curves = []
+        for curve in curves:
+            data_item = pg.PlotDataItem(list(curve.xs), list(curve.ys), connect="finite", name=None)
+            item.addItem(data_item)
+            if curve.legend:
+                self.legend.addItem(data_item, curve.name)
+            self._curves.append((curve, data_item))
+            self._style_curve(curve, data_item)
+        self._update_legend()
+
+    def _update_legend(self) -> None:
+        self.legend.setVisible(self._legend_wanted and bool(self.legend.items))
+
+    def curves(self) -> dict[str, tuple[list[float], list[float]]]:
+        """Plotted values by curve name (the first curve of a name; NaN marks a gap)."""
+        out: dict[str, tuple[list[float], list[float]]] = {}
+        for curve, _ in self._curves:
+            out.setdefault(curve.name, ([float(x) for x in curve.xs], [float(y) for y in curve.ys]))
+        return out
+
+    def curve_names(self) -> list[str]:
+        return [curve.name for curve, _ in self._curves]
+
+    def legend_names(self) -> list[str]:
+        """What the legend lists (empty when the plot shows no legend)."""
+        if not self.legend.isVisible():
+            return []
+        return [label.text for _, label in self.legend.items]
+
+    def set_title(self, title: str) -> None:
+        self.title = title
+        self.setAccessibleName(title)
+        self.getPlotItem().setTitle(title, color=QColor(text_color()).name(), size="10pt")
+
+    def set_line(self, name: str, value: float | None, angle: int = 0, label: str = "") -> None:
+        """A labelled reference line (horizontal at y = value, or vertical with angle 90)."""
+        old = self._lines.pop(name, None)
+        if old is not None:
+            self.getPlotItem().removeItem(old[3])
+        if value is None:
+            return
+        line = pg.InfiniteLine(
+            pos=value,
+            angle=angle,
+            movable=False,
+            label=label or name,
+            labelOpts={"position": 0.96 if angle == 0 else 0.04, "anchors": [(1, 1), (1, 1)]},
+        )
+        self.getPlotItem().addItem(line, ignoreBounds=True)
+        self._lines[name] = (value, angle, label or name, line)
+        self._style_line(line)
+
+    def lines(self) -> dict[str, tuple[float, str]]:
+        return {name: (value, label) for name, (value, _, label, _) in self._lines.items()}
+
+    def set_points(
+        self, name: str, points: Sequence[tuple[float, float]], labels: Sequence[str] = ()
+    ) -> None:
+        """Markers at ``points``, each with its text label (without labels, the set is named
+        in the legend). An empty list removes them."""
+        item = self.getPlotItem()
+        old = self._points.pop(name, None)
+        if old is not None:
+            item.removeItem(old[1])
+            self.legend.removeItem(old[1])
+            for text in old[2]:
+                item.removeItem(text)
+        if not points:
+            return
+        # unnamed: a named item would also be added to the legend by addItem
+        scatter = pg.ScatterPlotItem([p[0] for p in points], [p[1] for p in points], size=9)
+        item.addItem(scatter)
+        texts = []
+        for (x, y), label in zip(points, labels, strict=False):
+            text = pg.TextItem(label, anchor=(0.5, 1.3))
+            text.setPos(x, y)
+            item.addItem(text, ignoreBounds=True)
+            texts.append(text)
+        if not labels:
+            self.legend.addItem(scatter, name)
+        self._points[name] = (list(points), scatter, texts)
+        self._style_points(scatter, texts)
+        self._update_legend()
+
+    def points(self) -> dict[str, list[tuple[float, float]]]:
+        return {name: list(pts) for name, (pts, _, _) in self._points.items()}
+
+    def point_labels(self) -> dict[str, list[str]]:
+        return {
+            name: [str(t.textItem.toPlainText()) for t in texts]
+            for name, (_, _, texts) in self._points.items()
+        }
+
+    def set_x_ticks(self, ticks: Sequence[tuple[float, str]]) -> None:
+        """Labelled x positions (band-path vertices), each with a thin vertical line."""
+        item = self.getPlotItem()
+        for line in self._tick_lines:
+            item.removeItem(line)
+        self._ticks = [(float(x), label) for x, label in ticks]
+        axis = item.getAxis("bottom")
+        axis.setTicks([self._ticks, []] if self._ticks else None)
+        # the path's end labels sit on the plot's edges: keep them
+        axis.setStyle(hideOverlappingLabels=not self._ticks)
+        self._tick_lines = []
+        for x, _ in self._ticks:
+            line = pg.InfiniteLine(pos=x, angle=90, movable=False)
+            item.addItem(line, ignoreBounds=True)
+            self._tick_lines.append(line)
+        self._style_ticks()
+
+    def x_ticks(self) -> list[tuple[float, str]]:
+        return list(self._ticks)
+
+    def set_ranges(
+        self, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None
+    ) -> None:
+        item = self.getPlotItem()
+        if x is not None:
+            item.setXRange(*x, padding=0)
+        if y is not None:
+            item.setYRange(*y, padding=0)
+
+    def ranges(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        (x0, x1), (y0, y1) = self.getPlotItem().viewRange()
+        return (float(x0), float(x1)), (float(y0), float(y1))
+
+    # ------------------------------------------------------------------ theme
+    def _style_curve(self, curve: Curve, data_item: pg.PlotDataItem) -> None:
+        color = QColor(text_color() if curve.color is None else series_color(curve.color))
+        style = Qt.PenStyle.DashLine if curve.dashed else Qt.PenStyle.SolidLine
+        data_item.setPen(pg.mkPen(color, width=curve.width, style=style))
+
+    def _style_line(self, line: pg.InfiniteLine) -> None:
+        color = QColor(tokens().text_muted)
+        line.setPen(pg.mkPen(color, width=1, style=Qt.PenStyle.DashLine))
+        line.label.setColor(color)
+
+    def _style_points(self, scatter: pg.ScatterPlotItem, texts: Sequence[pg.TextItem]) -> None:
+        color = QColor(tokens().error)
+        scatter.setPen(pg.mkPen(color, width=1.5))
+        scatter.setBrush(pg.mkBrush(QColor(tokens().base)))
+        for text in texts:
+            text.setColor(color)
+
+    def _style_ticks(self) -> None:
+        for line in self._tick_lines:
+            line.setPen(pg.mkPen(QColor(tokens().border), width=1))
+
+    def restyle(self) -> None:
+        t = tokens()
+        text = QColor(text_color())
+        self.setBackground(QColor(t.base))
+        item = self.getPlotItem()
+        item.setTitle(self.title, color=text.name(), size="10pt")
+        for name in ("left", "bottom"):
+            axis = item.getAxis(name)
+            axis.setPen(QPen(QColor(t.border)))
+            axis.setTextPen(QPen(QColor(t.text_muted)))
+            axis.label.setDefaultTextColor(text)
+        self.legend.setLabelTextColor(text)
+        self.legend.setBrush(pg.mkBrush(QColor(t.base)))
+        self.legend.setPen(pg.mkPen(QColor(t.border)))
+        for curve, data_item in self._curves:
+            self._style_curve(curve, data_item)
+        for _, _, _, line in self._lines.values():
+            self._style_line(line)
+        for _, scatter, texts in self._points.values():
+            self._style_points(scatter, texts)
+        self._style_ticks()
+
+
+__all__ = ["Curve", "CurvesPlot", "SeriesPlot"]

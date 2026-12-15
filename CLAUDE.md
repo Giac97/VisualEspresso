@@ -127,6 +127,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
   the frozen `Job.progress`. Every plotted series also appears in a table. Tests assert on `series()`
   and `thresholds()`, not pixels. Disable pyqtgraph's SI prefixes: the axis label carries the unit.
+- Bands & DOS (`gui/documents/electronic.py`) show core `load_electronic` (read in the
+  background) through the pure helpers of `core/workflow/electronic_data.py`. One energy zero
+  per document, legends outside the plots (curve list, labelled points), tests on
+  `CurvesPlot.curves()`/`points()`/`lines()`.
 - Results (`gui/documents/results.py`) come from a `ResultsSource`: the stored results JSON (core
   `results_table`, `input_rows`), never a re-parse in the GUI thread. pw.out and pw.in are read in the
   background. Document actions are signals that `MainWindow` carries out. Deck export goes through

@@ -75,7 +75,41 @@ DARK = Tokens(
     viewer_background="#17181A",
 )
 
+#: line colors for plots with several series (≥ 3:1 against the plot background); the first is
+#: the accent. Series also differ by name (legend, tables), so meaning never rests on color.
+SERIES_LIGHT = (
+    "#2563EB",  # blue
+    "#C2410C",  # orange
+    "#15803D",  # green
+    "#7C3AED",  # violet
+    "#BE185D",  # pink
+    "#0E7490",  # teal
+    "#A16207",  # amber
+    "#4B5563",  # gray
+)
+SERIES_DARK = (
+    "#60A5FA",
+    "#FB923C",
+    "#4ADE80",
+    "#C4B5FD",
+    "#F472B6",
+    "#22D3EE",
+    "#FACC15",
+    "#A1A1AA",
+)
+
 _current: Tokens = LIGHT
+
+
+def series_color(index: int) -> str:
+    """The ``index``-th plot line color of the current theme (cycling)."""
+    colors = SERIES_DARK if _current.dark else SERIES_LIGHT
+    return colors[index % len(colors)]
+
+
+def text_color() -> str:
+    """The plain text color of the current theme (neutral lines, such as a total DOS)."""
+    return "#E6E6E6" if _current.dark else "#111827"
 
 
 def tokens() -> Tokens:

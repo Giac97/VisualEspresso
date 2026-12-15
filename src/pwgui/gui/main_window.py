@@ -80,6 +80,7 @@ from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.analysis import analysis_summary
+from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
@@ -87,6 +88,7 @@ from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
+from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
@@ -115,6 +117,8 @@ def _step_record_message(record: CalculationRecord) -> str:
     return analysis_summary(results.get("electronic")) or str(results.get("summary", ""))
 
 
+#: workflow step kinds whose results the band and DOS document shows
+ELECTRONIC_KINDS = frozenset({"bands", "dos", "projwfc"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
 PROJECT_FILTER = "PWGui projects (*.pwgui)"
@@ -345,6 +349,16 @@ class MainWindow(QMainWindow):
             self.open_variable_reference,
             tip="Browse the documentation of every pw.x, ph.x and pp.x input variable",
         )
+        self.act_band_structure = self._action(
+            "&Band Structure",
+            self.show_electronic,
+            tip="Bands and DOS of the workflow selected in the project tree or monitored",
+        )
+        self.act_dos = self._action(
+            "&Density of States",
+            self.show_electronic,
+            tip="DOS and PDOS of the workflow selected in the project tree or monitored",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -443,9 +457,8 @@ class MainWindow(QMainWindow):
             workflows.addAction(self._planned(text, ms))
 
         analysis = menu("&Analysis")
+        analysis.addActions([self.act_band_structure, self.act_dos])
         for text, ms in [
-            ("&Band Structure", "M2"),
-            ("&Density of States", "M2"),
             ("&Volumetric Data", "M2"),
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -605,6 +618,69 @@ class MainWindow(QMainWindow):
         self.documents.setTabToolTip(index, str(job.workdir))
         self.documents.setCurrentIndex(index)
         return doc
+
+    def electronic_documents(self) -> list[ElectronicDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), ElectronicDocument)
+        ]
+
+    def show_electronic(self) -> None:
+        """Analysis → Band Structure / Density of States: for the workflow selected in the
+        project tree (or a step of it), or the workflow whose monitor is shown."""
+        target = self._electronic_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a band structure or DOS in the project tree, or show "
+                "its monitor.",
+                10000,
+            )
+            return
+        self.open_electronic(*target)
+
+    def _electronic_target(self) -> tuple[Path, str] | None:
+        current = self.documents.currentWidget()
+        if isinstance(current, MonitorDocument) and current.job.is_workflow:
+            return current.job.workdir, current.job.name
+        if isinstance(current, ElectronicDocument):
+            return current.workdir, current.data.name
+        if self.project is None:
+            return None
+        kind, ident = self.explorer.current()
+        if kind == "calculation":
+            record = self._project_call(lambda p: p.get_calculation(ident))
+            if record is None or record.workflow_id is None:
+                return None
+            kind, ident = "workflow", record.workflow_id
+        if kind != "workflow":
+            return None
+        wf = self._project_call(lambda p: p.get_workflow(ident))
+        return (wf.workdir, wf.label) if wf is not None else None
+
+    def open_electronic(self, workdir: Path, name: str) -> None:
+        """The band and DOS document of the workflow in ``workdir`` (read in the background;
+        an open one is shown again)."""
+        for doc in self.electronic_documents():
+            if doc.workdir == workdir:
+                self.documents.setCurrentWidget(doc)
+                return
+
+        def shown(data: ElectronicData) -> None:
+            if data.empty:
+                why = data.notes[0] if data.notes else "no bands, DOS or PDOS step"
+                self.statusBar().showMessage(f"{name}: nothing to plot yet ({why})", 15000)
+                return
+            doc = ElectronicDocument(data, workdir, self)
+            doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
+            index = self.documents.addTab(doc, f"Bands & DOS: {name}")
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_electronic(workdir, name), shown, failed, self)
 
     def results_documents(self) -> list[ResultsDocument]:
         return [
@@ -1527,6 +1603,15 @@ class MainWindow(QMainWindow):
             if step is not None and step.workflow_id is not None and step.status in ACTIVE:
                 self.open_project_workflow(step.workflow_id)  # its workflow's monitor
                 return
+            if step is not None and step.workflow_id is not None and step.status == "finished":
+                wf_id = step.workflow_id
+                wf = self._project_call(lambda p: p.get_workflow(wf_id))
+                kinds = {
+                    s.get("name"): s.get("kind") for s in (wf.recipe if wf else {}).get("steps", [])
+                }
+                if wf is not None and kinds.get(step.step) in ELECTRONIC_KINDS:
+                    self.open_electronic(wf.workdir, wf.label)  # its bands and DOS
+                    return
         source = self.project_results_source(calc_id)
         if source is not None:
             self.open_results(source)
@@ -1594,7 +1679,12 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(wf.workdir)))
 
     def open_workflow_step(self, job: Job, step: str) -> None:
-        """A step of a monitored workflow: its results, from the project."""
+        """A step of a monitored workflow: the band and DOS document for a finished bands, dos
+        or projwfc step (also outside a project); otherwise its results, from the project."""
+        info = next((s for s in job.step_info if s.name == step), None)
+        if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
+            self.open_electronic(job.workdir, job.name)
+            return
         project = self.project
         if (
             job.project_workflow is None
@@ -1755,6 +1845,8 @@ class MainWindow(QMainWindow):
             monitor.restyle()
         for results in self.results_documents():
             results.restyle()
+        for electronic in self.electronic_documents():
+            electronic.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 

@@ -132,6 +132,9 @@ def _bands(stepdir: Path, entry: Mapping[str, Any] | None) -> dict[str, Any]:
             "kpoints": bands.kpoints,
             "ticks": [list(t) for t in bands.ticks],
             "fermi_ev": bands.fermi_ev,
+            # what the band edges need (core.workflow.electronic_data recomputes them)
+            "nelec": bands.nelec,
+            "noncollinear": bands.noncollinear,
         },
     )
     summary: dict[str, Any] = {
