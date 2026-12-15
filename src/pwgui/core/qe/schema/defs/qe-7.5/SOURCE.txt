@@ -1,0 +1,8 @@
+Quantum ESPRESSO input definitions for QE 7.5
+Tag: qe-7.5
+Fetched: 2026-12-14
+License: GNU GPL (same as Quantum ESPRESSO); files are unmodified upstream copies.
+
+pw  INPUT_PW.def  sha256=3652c7782541781b436d77a14ff6626dca97d64c0381d75e792cd677abf8a1b7  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PW/Doc/INPUT_PW.def
+ph  INPUT_PH.def  sha256=347037924168d8015366b2daef7ee68f0223d6929252b2cd51cfa62deb5be7ed  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_PH.def
+pp  INPUT_PP.def  sha256=e2f88193976d483d4cae9f381dc61d0af71b8ca384c05731fce26ed0108299d3  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_PP.def

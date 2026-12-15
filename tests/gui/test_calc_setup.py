@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import itertools
+
 import pytest
 from ase.build import bulk
 
@@ -135,3 +137,77 @@ def test_warns_without_launcher(qtbot) -> None:
     d.refresh()
     if d.nprocs.value() > 1:  # single-core CI machines clamp nprocs to 1
         assert not d._issue_labels["resources.nprocs"].isHidden()
+
+
+# ------------------------------------------------------------------ Expert section
+def issue_codes(d: CalculationSetupDialog) -> set[str]:
+    d.refresh()
+    params = d.parameters()
+    codes = {i.code for i in _interim.quick_checks(params, d.pseudos())}
+    texts = [d.issues.item(i).text() for i in range(d.issues.count())]
+    if any("not read for this calculation type" in t for t in texts):
+        codes.add("expert.namelist_not_read")
+    return codes
+
+
+def test_expert_override_wins_and_shows_in_preview(dialog) -> None:
+    assert dialog.parameters()["electrons"]["mixing_beta"] != 0.3
+    assert dialog.set_override("MIXING_BETA", "0.3d0")
+    assert dialog.parameters()["electrons"]["mixing_beta"] == 0.3
+    assert dialog.set_override("nosym", ".true.")
+    assert dialog.set_override("smearing", "cold")
+    dialog.refresh()
+    preview = dialog.preview.toPlainText()
+    assert "nosym = .true." in preview
+    assert dialog.parameters()["system"]["smearing"] == "marzari-vanderbilt"
+    assert dialog.overrides_table.rowCount() == 3
+
+
+def test_expert_override_rejects_invalid_values(dialog) -> None:
+    assert not dialog.set_override("nspin", "two")
+    assert dialog.expert_feedback.text().startswith("Error:")
+    assert "integer" in dialog.expert_feedback.text()
+    assert not dialog.set_override("smearing", "hot")
+    assert not dialog.set_override("not_a_variable", "1")
+    assert dialog.overrides == {}
+
+
+@pytest.mark.parametrize("name", ["ibrav", "nat", "celldm", "pseudo_dir", "starting_magnetization"])
+def test_expert_refuses_managed_and_arrays(dialog, name) -> None:
+    assert not dialog.set_override(name, "1")
+    dialog.expert_browser.select(name)
+    assert not dialog.expert_set.isEnabled()
+    assert dialog.expert_feedback.text().startswith("Note:")
+
+
+def test_expert_warns_when_namelist_not_read(dialog) -> None:
+    assert dialog.set_override("bfgs_ndim", "3")  # &IONS, not read for scf
+    assert "expert.namelist_not_read" in issue_codes(dialog)
+    dialog.calc_type.setCurrentIndex(dialog.calc_type.findData("relax"))
+    assert "expert.namelist_not_read" not in issue_codes(dialog)
+
+
+def test_expert_remove_override(dialog) -> None:
+    dialog.set_override("nosym", ".true.")
+    dialog.overrides_table.setCurrentCell(0, 0)
+    dialog._remove_override()
+    assert dialog.overrides == {}
+    assert "nosym" not in dialog.parameters()["system"]
+
+
+def test_expert_search_does_not_trigger_refresh(dialog, qtbot) -> None:
+    dialog._timer.stop()
+    dialog.expert_browser.search.setText("ecut")
+    assert not dialog._timer.isActive()
+    assert set(dialog.expert_browser.visible_names()) >= {"ecutwfc", "ecutrho"}
+
+
+def test_section_rows_do_not_overlap(qtbot, qapp) -> None:
+    # Regression: rows were laid out before the nav stylesheet padding applied, and overlapped.
+    from pwgui.gui.theme import ThemeMode, apply_theme
+
+    apply_theme(qapp, ThemeMode.LIGHT)
+    d = CalculationSetupDialog(bulk("Si", "diamond", a=5.431), "Si", Config.load())
+    qtbot.addWidget(d)
+    rects = [d.nav.visualItemRect(d.nav.item(i)) for i in range(d.nav.count())]
+    assert all(b.top() > a.top() + a.height() - 2 for a, b in itertools.pairwise(rects))

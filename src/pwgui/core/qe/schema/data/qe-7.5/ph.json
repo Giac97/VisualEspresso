@@ -1,0 +1,958 @@
+{
+ "cards": [
+  {
+   "items": [
+    {
+     "card": "<line>",
+     "info": "Title of the job, i.e., a line that is reprinted on output.",
+     "kind": "card-item",
+     "name": "title_line",
+     "type": "CHARACTER"
+    }
+   ],
+   "name": "",
+   "nameless": true
+  },
+  {
+   "items": [
+    {
+     "card": "<line>",
+     "condition": "ldisp != .true.   and   qplot != .true.",
+     "info": "Format: xq(1) xq(2) xq(3)\n\nThe phonon wavevector, in units of 2pi/a0\n(a0 = lattice parameter).\nNot used if ldisp=.true. or qplot=.true.",
+     "kind": "card-item",
+     "name": "xq_list",
+     "refs": [
+      "ldisp",
+      "qplot"
+     ],
+     "type": "REAL"
+    }
+   ],
+   "name": "",
+   "nameless": true
+  },
+  {
+   "items": [
+    {
+     "card": "qPointsSpecs",
+     "condition": "qplot == .true.",
+     "info": "Number of q points in the list. Used only if qplot=.true.",
+     "kind": "card-item",
+     "name": "nqs",
+     "refs": [
+      "qplot"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "qplot == .true.",
+     "info": "q-point coordinates; used only with ldisp=.true. and qplot=.true.\nThe phonon wavevector, in units of 2pi/a0 (a0 = lattice parameter).\nThe meaning of these q points and their weights nq depend on the\nflags q2d and q_in_band_form. (NB: nq is integer)",
+     "kind": "card-item",
+     "name": "xq1",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "qplot == .true.",
+     "info": "q-point coordinates; used only with ldisp=.true. and qplot=.true.\nThe phonon wavevector, in units of 2pi/a0 (a0 = lattice parameter).\nThe meaning of these q points and their weights nq depend on the\nflags q2d and q_in_band_form. (NB: nq is integer)",
+     "kind": "card-item",
+     "name": "xq2",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "qplot == .true.",
+     "info": "q-point coordinates; used only with ldisp=.true. and qplot=.true.\nThe phonon wavevector, in units of 2pi/a0 (a0 = lattice parameter).\nThe meaning of these q points and their weights nq depend on the\nflags q2d and q_in_band_form. (NB: nq is integer)",
+     "kind": "card-item",
+     "name": "xq3",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "qplot == .true.",
+     "info": "The weight of the q-point; the meaning of nq depends\non the flags q2d and q_in_band_form.",
+     "kind": "card-item",
+     "name": "nq",
+     "type": "INTEGER"
+    }
+   ],
+   "name": "qPointsSpecs",
+   "nameless": true
+  },
+  {
+   "items": [
+    {
+     "card": "<line>",
+     "condition": "nat_todo was specified",
+     "info": "Format: atom(1) atom(2) ... atom(nat_todo)\n\nContains the list of indices of atoms used in the\ncalculation if nat_todo is specified.",
+     "kind": "card-item",
+     "name": "nat_todo_list",
+     "refs": [
+      "nat_todo"
+     ],
+     "type": "INTEGER"
+    }
+   ],
+   "name": "",
+   "nameless": true
+  }
+ ],
+ "intro": "Input data format: { } = optional, [ ] = it depends, # = comment\n\nStructure of the input data:\n===============================================================================\n\ntitle_line\n\n&INPUTPH\n   ...\n/\n\n[ xq(1) xq(2) xq(3) ]                        # if ldisp != .true.  and  qplot != .true.\n\n[ nqs                                        # if qplot == .true.\n  xq(1,i)    xq(2,i)    xq(3,1)    nq(1)\n  ...\n  xq(1,nqs)  xq(2,nqs)  xq(3,nqs)  nq(nqs) ]\n\n[ atom(1)  atom(2)  ... atom(nat_todo) ]     # if nat_todo was specified",
+ "namelists": [
+  {
+   "name": "INPUTPH",
+   "variables": [
+    {
+     "default": 0.0,
+     "default_text": "0.0",
+     "end": [
+      "ntyp"
+     ],
+     "info": "Atomic mass [amu] of each atomic type.\nIf not specified, masses are read from data file.",
+     "kind": "array",
+     "name": "amass",
+     "namelist": "INPUTPH",
+     "start": [
+      "1"
+     ],
+     "type": "REAL"
+    },
+    {
+     "default_text": "value of the ESPRESSO_TMPDIR environment variable if set;\n@br current directory ('./') otherwise",
+     "info": "Directory containing input, output, and scratch files;\nmust be the same as specified in the calculation of\nthe unperturbed system.",
+     "kind": "scalar",
+     "name": "outdir",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "pwscf",
+     "default_text": "'pwscf'",
+     "info": "Prepended to input/output filenames; must be the same\nused in the calculation of unperturbed system.",
+     "kind": "scalar",
+     "name": "prefix",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "maxter=100",
+     "info": "Maximum number of iterations in a scf step. If you want\nmore than 100, edit variable \"maxter\" in PH/phcom.f90",
+     "kind": "scalar",
+     "name": "niter_ph",
+     "namelist": "INPUTPH",
+     "type": "INTEGER"
+    },
+    {
+     "default": 1e-12,
+     "default_text": "1e-12",
+     "info": "Threshold for self-consistency.",
+     "kind": "scalar",
+     "name": "tr2_ph",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default_text": "alpha_mix(1)=0.7",
+     "info": "Mixing factor (for each iteration) for updating\nthe scf potential:\n\nvnew(in) = alpha_mix*vold(out) + (1-alpha_mix)*vold(in)",
+     "kind": "scalar",
+     "name": "alpha_mix(niter)",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default": 4,
+     "default_text": "4",
+     "info": "Number of iterations used in potential mixing. Using a larger value (8~20)\ncan significantly speed up convergence, at the cost of using more memory.",
+     "kind": "scalar",
+     "name": "nmix_ph",
+     "namelist": "INPUTPH",
+     "type": "INTEGER"
+    },
+    {
+     "default": "default",
+     "default_text": "'default'",
+     "kind": "scalar",
+     "name": "verbosity",
+     "namelist": "INPUTPH",
+     "options": [
+      {
+       "info": "verbose output",
+       "values": [
+        "debug",
+        "high",
+        "medium"
+       ]
+      },
+      {
+       "info": "short output",
+       "values": [
+        "low",
+        "default",
+        "minimal"
+       ]
+      }
+     ],
+     "options_info": "Options are:",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "Reduce I/O to the strict minimum.\n\nBEWARE: If the input flag reduce_io=.true. was\nused, it is not allowed to restart from an interrupted\nrun.",
+     "kind": "scalar",
+     "name": "reduce_io",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": 10000000.0,
+     "default_text": "1.d7",
+     "info": "Maximum allowed run time before the job stops smoothly.",
+     "kind": "scalar",
+     "name": "max_seconds",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default": "prefix.hess",
+     "default_text": "'prefix.hess'",
+     "info": "File where the D3 dispersion hessian matrix is read. Set to\n'automatic.hess' to enable automatic mode (experimental). In\nthis mode, D3 Hessian is computed if 'automatic.hess' file is\nmissing.",
+     "kind": "scalar",
+     "name": "dftd3_hess",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "matdyn",
+     "default_text": "'matdyn'",
+     "info": "File where the dynamical matrix is written.",
+     "kind": "scalar",
+     "name": "fildyn",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": " ",
+     "default_text": "' '",
+     "info": "File where the charge density responses are written. Note that the file\nwill actually be saved as {${outdir}/_ph0/${prefix}.${fildrho}1}\nwhere  ${outdir}, ${prefix} and ${fildrho} are the values of the\ncorresponding input variables",
+     "kind": "scalar",
+     "name": "fildrho",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": " ",
+     "default_text": "' '",
+     "info": "File where the the potential variation is written\n(for later use in electron-phonon calculation, see also fildrho).",
+     "kind": "scalar",
+     "name": "fildvscf",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. in a q=0 calculation for a non metal the\nmacroscopic dielectric constant of the system is\ncomputed. Do not set epsil to .true. if you have a\nmetallic system or q/=0: the code will complain and stop.\n\nNote: the input value of epsil will be ignored if ldisp=.true.\n(the code will automatically set epsil to .false. for metals,\nto .true. for insulators: see routine PHonon/PH/prepare_q.f90).",
+     "kind": "scalar",
+     "name": "epsil",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. the dielectric constant is calculated at the\nRPA level with DV_xc=0.",
+     "kind": "scalar",
+     "name": "lrpa",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. the dielectric constant is calculated without\nlocal fields, i.e. by setting DV_H=0 and DV_xc=0.",
+     "kind": "scalar",
+     "name": "lnoloc",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "If .false. the phonons are not computed.\nIf trans .and. epsil are both .true.,\nthe effective charges are calculated.\nIf ldisp is .true., trans=.false. is overridden\n(except for the case of electron-phonon calculations)",
+     "kind": "scalar",
+     "name": "trans",
+     "namelist": "INPUTPH",
+     "refs": [
+      "epsil",
+      "ldisp"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. calculate non-resonant Raman coefficients\nusing second-order response as in:\nM. Lazzeri and F. Mauri, PRL 90, 036401 (2003).",
+     "kind": "scalar",
+     "name": "lraman",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1e-09,
+     "default_text": "1.0d-9",
+     "group": "Optional variables for Raman:",
+     "info": "Threshold for calculation of  Pc R |psi>.",
+     "kind": "scalar",
+     "name": "eth_rps",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default": 1e-12,
+     "default_text": "1.0e-12",
+     "group": "Optional variables for Raman:",
+     "info": "Threshold for non-scf wavefunction calculation.",
+     "kind": "scalar",
+     "name": "eth_ns",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default": 0.001,
+     "default_text": "1.0e-3",
+     "group": "Optional variables for Raman:",
+     "info": "Delta_xk used for wavefunction derivation wrt k.",
+     "kind": "scalar",
+     "name": "dek",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. restart from an interrupted run.",
+     "kind": "scalar",
+     "name": "recover",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. search in the phsave directory only the\nquantities requested in input.",
+     "kind": "scalar",
+     "name": "low_directory_check",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. only the bands and other initialization quantities are calculated.\n(used for GRID parallelization)",
+     "kind": "scalar",
+     "name": "only_init",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. a list of q points is read from input.",
+     "kind": "scalar",
+     "name": "qplot",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. three q points and relative weights are\nread from input. The three q points define the rectangle\nq(:,1) + l (q(:,2)-q(:,1)) + m (q(:,3)-q(:,1)) where\n0< l,m < 1. The weights are integer and those of points two\nand three are the number of points in the two directions.",
+     "kind": "scalar",
+     "name": "q2d",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "This flag is used only when qplot is .true. and q2d is\n.false.. When .true. each couple of q points q(:,i+1) and\nq(:,i) define the line from q(:,i) to q(:,i+1) and nq\npoints are generated along that line. nq is the weigth of\nq(:,i). When .false. only the list of q points given as\ninput is calculated. The weights are not used.",
+     "kind": "scalar",
+     "name": "q_in_band_form",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": " ",
+     "default_text": "' '",
+     "kind": "scalar",
+     "name": "electron_phonon",
+     "namelist": "INPUTPH",
+     "options": [
+      {
+       "info": "Electron-phonon lambda coefficients are computed\nfor a given q and a grid of k-points specified by\nthe variables nk1, nk2, nk3, k1, k2, k3.",
+       "values": [
+        "simple"
+       ]
+      },
+      {
+       "info": "Electron-phonon is calculated by interpolation\nover the Brillouin Zone as in M. Wierzbowska, et\nal. arXiv:cond-mat/0504077",
+       "values": [
+        "interpolated"
+       ]
+      },
+      {
+       "info": "The electron-phonon coefficient \\lambda_{q \\nu}\nis calculated with the optimized tetrahedron method.",
+       "values": [
+        "lambda_tetra"
+       ]
+      },
+      {
+       "info": "The phonon linewidth \\gamma_{q \\nu} is calculated\nfrom the electron-phonon interactions\nusing the optimized tetrahedron method.",
+       "values": [
+        "gamma_tetra"
+       ]
+      },
+      {
+       "info": "Electron-phonon coupling matrix elements are written\nto file prefix.epa.k for further processing by program\nepa.x which implements electron-phonon averaged (EPA)\napproximation as described in G. Samsonidze & B. Kozinsky,\nAdv. Energy Mater. 2018, 1800246 doi:10.1002/aenm.201800246\narXiv:1511.08115",
+       "values": [
+        "epa"
+       ]
+      },
+      {
+       "info": "Quantities required for the calculation of phonon-induced\nelectron self-energy are computed and written to the directory\nahc_dir. The output files can be read by postahc.x for\nthe calculation of electron self-energy.\nAvailable for both metals and insulators.\ntrans=.false. is required.",
+       "values": [
+        "ahc"
+       ]
+      }
+     ],
+     "options_info": "Options are:\n\nFor metals only, requires gaussian smearing (except for 'ahc').\n\nIf trans=.true., the lambdas are calculated in the same\nrun, using the same k-point grid for phonons and lambdas.\nIf trans=.false., the lambdas are calculated using\npreviously saved DeltaVscf in fildvscf, previously saved\ndynamical matrix, and the present punch file. This allows\nthe use of a different (larger) k-point grid.",
+     "refs": [
+      "nk1",
+      "nk2",
+      "nk3",
+      "k1",
+      "k2",
+      "k3",
+      "ahc_dir",
+      "trans",
+      "fildvscf"
+     ],
+     "type": "CHARACTER"
+    },
+    {
+     "default": 10,
+     "default_text": "10",
+     "info": "The number of double-delta smearing values used in an\nelectron-phonon coupling calculation.",
+     "kind": "scalar",
+     "name": "el_ph_nsigma",
+     "namelist": "INPUTPH",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0.02,
+     "default_text": "0.02",
+     "info": "The spacing between double-delta smearing values used in\nan electron-phonon coupling calculation.",
+     "kind": "scalar",
+     "name": "el_ph_sigma",
+     "namelist": "INPUTPH",
+     "type": "REAL"
+    },
+    {
+     "default_text": "outdir // 'ahc_dir/'",
+     "group": "Variables for electron_phonon = 'ahc':",
+     "info": "Directory where the output binary files are written.",
+     "kind": "scalar",
+     "name": "ahc_dir",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "group": "Variables for electron_phonon = 'ahc':",
+     "info": "Number of bands for which the electron self-energy is to be computed.",
+     "kind": "scalar",
+     "name": "ahc_nbnd",
+     "namelist": "INPUTPH",
+     "status": "REQUIRED",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0,
+     "default_text": "0",
+     "group": "Variables for electron_phonon = 'ahc':",
+     "info": "Number of bands to exclude when computing the self-energy. Self-energy\nis computed for bands with indices from ahc_nbndskip+1 to\nahc_nbndskip+ahc_nbnd. ahc_nbndskip+ahc_nbnd cannot\nexceed nbnd of the preceding SCF or NSCF calculation.",
+     "kind": "scalar",
+     "name": "ahc_nbndskip",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ahc_nbnd"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "group": "Variables for electron_phonon = 'ahc':",
+     "info": "If .true., skip calculation of the upper Fan self-energy, which\ninvolves solving the Sternheimer equation.",
+     "kind": "scalar",
+     "name": "skip_upper",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "Use a wave-vector grid displaced by half a grid step\nin each direction - meaningful only when ldisp is .true.\nWhen this option is set, the q2r.x code cannot be used.",
+     "kind": "scalar",
+     "name": "lshift_q",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default_text": "zeu=epsil",
+     "info": "If .true. in a q=0 calculation for a non metal the\neffective charges are computed from the dielectric\nresponse. This is the default algorithm. If epsil=.true.\nand zeu=.false. only the dielectric tensor is calculated.",
+     "kind": "scalar",
+     "name": "zeu",
+     "namelist": "INPUTPH",
+     "refs": [
+      "epsil"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. in a q=0 calculation for a non metal the\neffective charges are computed from the phonon\ndensity responses. This is an alternative algorithm,\ndifferent from the default one (if trans .and. epsil )\nThe results should be the same within numerical noise.",
+     "kind": "scalar",
+     "name": "zue",
+     "namelist": "INPUTPH",
+     "refs": [
+      "trans",
+      "epsil"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. calculate electro-optic tensor.",
+     "kind": "scalar",
+     "name": "elop",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. calculate dynamic polarizabilities\nRequires epsil=.true. ( experimental stage:\nsee example09 for calculation of methane ).",
+     "kind": "scalar",
+     "name": "fpol",
+     "namelist": "INPUTPH",
+     "refs": [
+      "epsil"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. the run calculates phonons for a grid of\nq-points specified by nq1, nq2, nq3 - for direct\ncalculation of the entire phonon dispersion.",
+     "kind": "scalar",
+     "name": "ldisp",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nq1",
+      "nq2",
+      "nq3"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. disable the \"gamma_gamma\" trick used to speed\nup calculations at q=0 (phonon wavevector) if the sum over\nthe Brillouin Zone includes k=0 only. The gamma_gamma\ntrick exploits symmetry and acoustic sum rule to reduce\nthe number of linear response calculations to the strict\nminimum, as it is done in code phcg.x.",
+     "kind": "scalar",
+     "name": "nogg",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "Apply Acoustic Sum Rule to dynamical matrix, effective charges\nWorks only in conjunction with \"gamma_gamma\" tricks (see above)",
+     "kind": "scalar",
+     "name": "asr",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. forces the diagonalization of the dynamical\nmatrix also when only a part of the dynamical matrix\nhas been calculated. It is used together with start_irr\nand last_irr. If all modes corresponding to a\ngiven irreducible representation have been calculated,\nthe phonon frequencies of that representation are\ncorrect. The others are zero or wrong. Use with care.",
+     "kind": "scalar",
+     "name": "ldiag",
+     "namelist": "INPUTPH",
+     "refs": [
+      "start_irr",
+      "last_irr"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. ph.x creates inside outdir a separate subdirectory\nfor each q vector. The flag is set to .true. when ldisp=.true.\nand fildvscf /= ' ' or when an electron-phonon\ncalculation is performed. The induced potential is saved\nseparately for each q inside the subdirectories.",
+     "kind": "scalar",
+     "name": "lqdir",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp",
+      "fildvscf"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "Set it to .false. if you want to disable the mode\nsymmetry analysis.",
+     "kind": "scalar",
+     "name": "search_sym",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default_text": "0,0,0",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset) used\nwhen ldisp=.true. Same meaning as for nk1, nk2, nk3\nin the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq1",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset) used\nwhen ldisp=.true. Same meaning as for nk1, nk2, nk3\nin the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq2",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset) used\nwhen ldisp=.true. Same meaning as for nk1, nk2, nk3\nin the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq3",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "nk1",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk2",
+      "nk3",
+      "k1",
+      "k2",
+      "k3"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "nk2",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk1",
+      "nk3",
+      "k1",
+      "k2",
+      "k3"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "nk3",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk1",
+      "nk2",
+      "k1",
+      "k2",
+      "k3"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "k1",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk1",
+      "nk2",
+      "nk3",
+      "k2",
+      "k3"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "k2",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk1",
+      "nk2",
+      "nk3",
+      "k1",
+      "k3"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0,0,0,0,0,0",
+     "info": "When these parameters are specified the phonon program\nruns a pw non-self consistent calculation with a different\nk-point grid thant that used for the charge density.\nThis occurs even in the Gamma case.\nnk1, nk2, nk3 are the parameters of the Monkhorst-Pack grid\nwith offset determined by k1, k2, k3.",
+     "kind": "scalar",
+     "name": "k3",
+     "namelist": "INPUTPH",
+     "refs": [
+      "nk1",
+      "nk2",
+      "nk3",
+      "k1",
+      "k2"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default": "david",
+     "default_text": "'david'",
+     "kind": "scalar",
+     "name": "diagonalization",
+     "namelist": "INPUTPH",
+     "options": [
+      {
+       "info": "Davidson iterative diagonalization with overlap matrix\n(default). Fast, may in some rare cases fail.",
+       "values": [
+        "david"
+       ]
+      },
+      {
+       "info": "Conjugate-gradient-like band-by-band diagonalization.\nSlower than 'david' but uses less memory and is\n(a little bit) more robust.",
+       "values": [
+        "cg"
+       ]
+      }
+     ],
+     "options_info": "Diagonalization method for the non-SCF calculations.",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. the PH code tries to read three files in the DFPT+U\ncalculation: dns_orth, dns_bare, d2ns_bare.\ndns_orth and dns_bare are the first-order variations of\nthe occupation matrix, while d2ns_bare is the second-order\nvariation of the occupation matrix. These matrices are\ncomputed only once during the DFPT+U calculation. However,\ntheir calculation (especially of d2ns_bare) is computationally\nexpensive, this is why they are written to file and then can be\nread (e.g. for restart) in order to save time.",
+     "kind": "scalar",
+     "name": "read_dns_bare",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true., use Fourier interpolation of phonon potential\nto compute the induced part of phonon potential at each\nq point. Results of a dvscf_q2r.x run is needed.\nRequires trans = .false..",
+     "kind": "scalar",
+     "name": "ldvscf_interpolate",
+     "namelist": "INPUTPH",
+     "refs": [
+      "trans"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default_text": "outdir // 'w_pot/'",
+     "group": "Optional variables for dvscf interpolation:",
+     "info": "Directory where the w_pot binary files are written.\nMust be the same with wpot_dir used in dvscf_q2r.x.\nThe real space potential files are stored in wpot_dir\nwith names ${prefix}.wpot.irc${irc}//\"1\".",
+     "kind": "scalar",
+     "name": "wpot_dir",
+     "namelist": "INPUTPH",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "group": "Optional variables for dvscf interpolation:",
+     "info": "If .true., add the long-range part of the potential\nto the Fourier interpolated potential as in:\nS. Ponce et al, J. Chem. Phys. 143, 102813 (2015).\nReads dielectric matrix and Born effective charges from\nthe ${wpot_dir}/tensors.dat file, written in dvscf_q2r.x.\nCurrently, only the dipole (Frohlich) part is implemented.\nThe quadrupole part is not implemented.",
+     "kind": "scalar",
+     "name": "do_long_range",
+     "namelist": "INPUTPH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "group": "Optional variables for dvscf interpolation:",
+     "info": "If .true., impose charge neutrality on the Born effective\ncharges. Used only if do_long_range = .true..",
+     "kind": "scalar",
+     "name": "do_charge_neutral",
+     "namelist": "INPUTPH",
+     "refs": [
+      "do_long_range"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "group": "Specification of irreducible representation",
+     "info": "Perform calculations only from start_irr to last_irr\nirreducible representations.\n\nIMPORTANT:\n   * start_irr must be <= 3*nat\n   * do not specify nat_todo together with\n     start_irr, last_irr",
+     "kind": "scalar",
+     "name": "start_irr",
+     "namelist": "INPUTPH",
+     "refs": [
+      "last_irr",
+      "nat_todo"
+     ],
+     "see": [
+      "last_irr"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "3*nat",
+     "group": "Specification of irreducible representation",
+     "info": "Perform calculations only from start_irr to last_irr\nirreducible representations.\n\nIMPORTANT:\n   * start_irr must be <= 3*nat\n   * do not specify nat_todo together with\n     start_irr, last_irr",
+     "kind": "scalar",
+     "name": "last_irr",
+     "namelist": "INPUTPH",
+     "refs": [
+      "start_irr",
+      "nat_todo"
+     ],
+     "see": [
+      "start_irr"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0, i.e. displace all atoms",
+     "group": "Specification of irreducible representation",
+     "info": "Choose the subset of atoms to be used in the linear response\ncalculation: nat_todo atoms, specified in input (see below)\nare displaced. Can be used to estimate modes for a molecule\nadsorbed over a surface without performing a full fledged\ncalculation. Use with care, at your own risk, and be aware\nthat this is an approximation and may not work.\nIMPORTANT:\n   * nat_todo <= nat\n   * if linear-response is calculated for a given atom, it\n     should also be done for all symmetry-equivalent atoms,\n     or else you will get incorrect results",
+     "kind": "scalar",
+     "name": "nat_todo",
+     "namelist": "INPUTPH",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0,
+     "default_text": "0",
+     "group": "Specification of irreducible representation",
+     "info": "For single-mode phonon calculation : modenum is the index of the\nirreducible representation (irrep) into which the reducible\nrepresentation formed by the 3*nat atomic displacements are\ndecomposed in order to perform the phonon calculation.\nNote that a single-mode calculation will not give you the\nfrequency of a single phonon mode: in general, the selected\n\"modenum\" is not an eigenvector. What you get on output is\na column of the dynamical matrix.",
+     "kind": "scalar",
+     "name": "modenum",
+     "namelist": "INPUTPH",
+     "type": "INTEGER"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "group": "q-point specification",
+     "info": "Used only when ldisp=.true..\nComputes only the q points from start_q to last_q.\n\nIMPORTANT:\n   * start_q must be <= nqs (number of q points found)\n   * do not specify nat_todo together with\n     start_q, last_q",
+     "kind": "scalar",
+     "name": "start_q",
+     "namelist": "INPUTPH",
+     "refs": [
+      "last_q",
+      "nqs",
+      "nat_todo"
+     ],
+     "see": [
+      "last_q"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "number of q points",
+     "group": "q-point specification",
+     "info": "Used only when ldisp=.true..\nComputes only the q points from start_q to last_q.\n\nIMPORTANT\n   * last_q must be <= nqs (number of q points)\n   * do not specify nat_todo together with\n     start_q, last_q",
+     "kind": "scalar",
+     "name": "last_q",
+     "namelist": "INPUTPH",
+     "refs": [
+      "ldisp",
+      "start_q",
+      "nqs",
+      "nat_todo"
+     ],
+     "see": [
+      "start_q"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "disabled",
+     "group": "q-point specification",
+     "info": "It contains the following components:\n\ndvscf_star%open  (logical, default: .false.)\ndvscf_star%dir   (character, default: outdir//\"Rotated_DVSCF\" or the\n                  ESPRESSO_FILDVSCF_DIR environment variable)\ndvscf_star%ext   (character, default: \"dvscf\") the extension to use\n                  for the name of the output files, see below\ndvscf_star%basis (character, default: \"cartesian\") the basis on which\n                  the rotated dvscf will be saved\ndvscf_star%pat   (logical, default: false) save an optional file with the\n                  displacement patterns and q vector for each dvscf file\n\nIF dvscf_star%open is .true. use symmetry to compute and store the variation\nof the self-consistent potential on every q* in the star of the present q.\n\nThe rotated dvscf will then be stored in directory dvscf_star%dir with name\nprefix.dvscf_star%ext.q_name//\"1\". Where q_name is derived from the coordinates\nof the q-point, expressed as fractions in crystalline coordinates\n(notice that ph.x reads q-points in cartesian coordinates).\nE.g. q_cryst= (0, 0.5, -0.25) -> q_name = \"0_1o2_-1o4\"\n\nThe dvscf can be represented on a basis of cartesian 1-atom displacements\n(dvscf_star%basis='cartesian') or on the basis of the modes at the rotated q-point\n(dvscf_star%basis='modes'). Notice that the el-ph wannier code requires 'cartesian'.\nEach dvscf file comes with a corresponding pattern file with an additional \".pat\"\nsuffix; this file contains information about the basis and the q-point of the dvscf.\n\nNote: rotating dvscf can require a large amount of RAM memory and can be i/o\n      intensive; in its current implementation all the operations are done\n      on a single processor.\nNote2: this feature is currently untested with image parallelisation.",
+     "kind": "scalar",
+     "name": "dvscf_star",
+     "namelist": "INPUTPH",
+     "type": "STRUCTURE"
+    },
+    {
+     "default_text": "disabled",
+     "group": "q-point specification",
+     "info": "It contains the following components:\n\ndrho_star%open  (logical, default: .false.)\ndrho_star%dir   (character, default: outdir//\"Rotated_DRHO\" or the\n                 ESPRESSO_FILDRHO_DIR environment variable)\ndrho_star%ext   (character, default: \"drho\") the extension to use\n                 for the name of the output files, see below\ndrho_star%basis (character, default: \"modes\") the basis on which\n                 the rotated drho will be saved\ndrho_star%pat   (logical, default: true) save an optional file with the\n                 displacement patterns and q vector for each drho file\n\nLike dvscf_star, but for the perturbation of the charge density.\nNotice that the defaults are different.",
+     "kind": "scalar",
+     "name": "drho_star",
+     "namelist": "INPUTPH",
+     "refs": [
+      "dvscf_star"
+     ],
+     "see": [
+      "dvscf_star"
+     ],
+     "type": "STRUCTURE"
+    }
+   ]
+  }
+ ],
+ "package": "PHonon",
+ "program": "ph.x",
+ "qe_version": "7.5",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_PH.def",
+  "sha256": "347037924168d8015366b2daef7ee68f0223d6929252b2cd51cfa62deb5be7ed"
+ }
+}

@@ -125,3 +125,14 @@ def test_invalid_config_falls_back_to_defaults(qtbot, isolated_config, monkeypat
     qtbot.addWidget(w)
     assert w.config.default_nprocs == 1
     assert shown
+
+
+def test_variable_reference_action_opens_dialog(window, qtbot) -> None:
+    from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
+
+    assert window.act_variable_reference.isEnabled()
+    window.act_variable_reference.trigger()
+    dialogs = window.findChildren(VariableReferenceDialog)
+    assert len(dialogs) == 1
+    assert dialogs[0].isVisible()
+    dialogs[0].close()

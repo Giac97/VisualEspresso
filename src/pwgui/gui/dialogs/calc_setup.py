@@ -11,8 +11,9 @@ Layout:
 
 UX rules: every field has a visible label with units. Issues are shown next to the field they
 concern (text prefix, not color alone) and summarized in the issues list. Advanced settings
-live in later sections (progressive disclosure), and every pw.x variable will be reachable in
-"Expert" (WP3).
+live in later sections (progressive disclosure). Every pw.x namelist variable is reachable in
+"Expert", generated from QE's own input definitions; overrides set there win over the other
+sections.
 
 The widgets produce ``parameters()``, a ``{namelist: {variable: value}}`` mapping. That mapping has
 the shape of ``PwCalculation.parameters`` (M0 WP6). Preview and validation go through
@@ -50,13 +51,19 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from pwgui.config import Config
+from pwgui.core.qe.pw_rules import is_managed, namelists_read
+from pwgui.core.qe.schema.model import ProgramSchema, Variable
+from pwgui.core.qe.schema.registry import load_schema
+from pwgui.errors import SchemaError
 from pwgui.gui import _interim
 from pwgui.gui.theme import monospace_font
+from pwgui.gui.widgets.variable_browser import VariableBrowser
 
 # (value, label, milestone). A milestone marks an entry that is shown but not available yet.
 CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
@@ -127,6 +134,15 @@ def _dspin(
     return box
 
 
+def fortran_literal(value: Any) -> str:
+    """Display form of a namelist value: .true./.false., quoted strings, plain numbers."""
+    if isinstance(value, bool):
+        return ".true." if value else ".false."
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return str(value)
+
+
 def _ispin(lo: int, hi: int, val: int, parent: QWidget) -> QSpinBox:
     box = QSpinBox(parent)
     box.setRange(lo, hi)
@@ -141,10 +157,18 @@ class CalculationSetupDialog(QDialog):
         label: str,
         config: Config,
         parent: QWidget | None = None,
+        qe_version: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.atoms = atoms
         self.config = config
+        self.schema: ProgramSchema | None
+        try:
+            self.schema = load_schema("pw", qe_version)
+        except SchemaError:
+            self.schema = None
+        #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections
+        self.overrides: dict[tuple[str, str], Any] = {}
         self.pseudo_dirs: tuple[Path, ...] = config.effective_pseudo_dirs()
         self.elements = list(dict.fromkeys(atoms.get_chemical_symbols()))
         self.setWindowTitle(f"New pw.x calculation: {label}")
@@ -156,6 +180,9 @@ class CalculationSetupDialog(QDialog):
         self.nav.setAccessibleName("Sections")
         self.nav.setFixedWidth(170)
         self.nav.setProperty("role", "nav")
+        # Apply the role's stylesheet (item padding) before items are laid out; otherwise rows
+        # keep their unpadded height and overlap once the style is applied at show time.
+        self.nav.ensurePolished()
         self.pages = QStackedWidget(self)
         for title, page in [
             ("Calculation", self._tab_calculation(label)),
@@ -507,19 +534,76 @@ class CalculationSetupDialog(QDialog):
         return self._page(form)
 
     def _tab_expert(self) -> QWidget:
-        search = QLineEdit()
-        search.setPlaceholderText("Search all pw.x input variables…")
-        search.setEnabled(False)
-        return self._page(
-            search,
+        page = QWidget()
+        self._expert_page = page
+        column = QVBoxLayout(page)
+        column.setContentsMargins(12, 12, 12, 12)
+        column.setSpacing(8)
+        if self.schema is None:
+            column.addWidget(self._note("No pw.x input schema is available."))
+            column.addStretch(1)
+            return page
+        self.expert_browser = VariableBrowser(self.schema, page, include_cards=False)
+        self.expert_browser.currentVariableChanged.connect(self._on_expert_variable)
+        column.addWidget(self.expert_browser, 3)
+
+        row = QHBoxLayout()
+        self.expert_target = QLabel("Select a variable", page)
+        self.expert_value = QLineEdit(page)
+        self.expert_value.setAccessibleName("Override value")
+        self.expert_value.setEnabled(False)
+        self.expert_value.returnPressed.connect(self._set_override)
+        self.expert_set = QPushButton("Set", page)
+        self.expert_set.setEnabled(False)
+        self.expert_set.clicked.connect(self._set_override)
+        self.expert_browser.variableActivated.connect(lambda _var: self.expert_value.setFocus())
+        row.addWidget(self.expert_target)
+        row.addWidget(self.expert_value, 1)
+        row.addWidget(self.expert_set)
+        column.addLayout(row)
+        self.expert_feedback = QLabel(page)
+        self.expert_feedback.setWordWrap(True)
+        self.expert_feedback.hide()
+        column.addWidget(self.expert_feedback)
+
+        heading = QLabel("Overrides", page)
+        heading.setProperty("role", "heading")
+        column.addWidget(heading)
+        holder = QWidget(page)
+        holder_column = QVBoxLayout(holder)
+        holder_column.setContentsMargins(0, 0, 0, 0)
+        holder_column.setSpacing(2)
+        self.overrides_table = QTableWidget(0, 2, holder)
+        self.overrides_table.setHorizontalHeaderLabels(["Variable", "Value"])
+        self.overrides_table.horizontalHeader().setStretchLastSection(True)
+        self.overrides_table.verticalHeader().hide()
+        self.overrides_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.overrides_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.overrides_table.setAccessibleName("Overrides")
+        self.overrides_table.setMaximumHeight(150)
+        self.overrides_table.cellDoubleClicked.connect(self._edit_override)
+        holder_column.addWidget(self.overrides_table)
+        overrides_issue = QLabel(holder)
+        overrides_issue.setWordWrap(True)
+        overrides_issue.hide()
+        holder_column.addWidget(overrides_issue)
+        self._issue_labels["expert.overrides"] = overrides_issue
+        column.addWidget(holder, 1)
+        buttons = QHBoxLayout()
+        self.remove_override_button = QPushButton("Remove", page)
+        self.remove_override_button.clicked.connect(self._remove_override)
+        buttons.addWidget(self.remove_override_button)
+        buttons.addStretch(1)
+        column.addLayout(buttons)
+        column.addWidget(
             self._note(
-                "The Expert tab will list every pw.x variable, generated from Quantum ESPRESSO's "
-                "own "
-                "input definitions, with types, defaults, allowed values and the official help "
-                "text "
-                "(M0 WP3). Values set here override the simplified sections."
-            ),
+                f"All pw.x namelist variables of QE {self.schema.qe_version}, documented from "
+                "Quantum ESPRESSO's own input definitions. Overrides replace the values from the "
+                "other sections. ibrav, nat, ntyp, pseudo_dir and the cell (celldm, A…cosBC) are "
+                "managed by PWGui. Arrays are set in their sections."
+            )
         )
+        return page
 
     def _preview_pane(self) -> QWidget:
         pane = QWidget(self)
@@ -557,7 +641,10 @@ class CalculationSetupDialog(QDialog):
             dspin.valueChanged.connect(schedule)
         for ispin in self.findChildren(QSpinBox):
             ispin.valueChanged.connect(schedule)
+        expert = getattr(self, "_expert_page", None)
         for edit in self.findChildren(QLineEdit):
+            if expert is not None and expert.isAncestorOf(edit):
+                continue  # search and value entry do not change the input until "Set"
             edit.textChanged.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
@@ -648,7 +735,106 @@ class CalculationSetupDialog(QDialog):
             }
             if calc == "vc-relax":
                 params["cell"]["cell_dynamics"] = "bfgs"
+        for (namelist, name), value in self.overrides.items():
+            section = params.setdefault(namelist, {})
+            for key in [k for k in section if k.lower() == name.lower()]:
+                del section[key]
+            section[name] = value
         return params
+
+    # ================================================================== expert overrides
+    def _on_expert_variable(self, var: Variable | None) -> None:
+        self.expert_feedback.hide()
+        if var is None:
+            self.expert_target.setText("Select a variable")
+            self.expert_value.setEnabled(False)
+            self.expert_set.setEnabled(False)
+            return
+        self.expert_target.setText(f"&{var.namelist} {var.name} =")
+        reason = None
+        if is_managed(var.name):
+            reason = f"{var.name} is computed by PWGui from the structure and pseudopotentials."
+        elif var.kind != "scalar":
+            reason = f"{var.name} is an array; it is set in its section (per kind), not here."
+        settable = reason is None
+        self.expert_value.setEnabled(settable)
+        self.expert_set.setEnabled(settable)
+        current = self.overrides.get(((var.namelist or "").lower(), var.name))
+        self.expert_value.setText("" if current is None else fortran_literal(current))
+        self.expert_value.setPlaceholderText(
+            f"default: {var.default_text}" if var.default_text else ""
+        )
+        if reason is not None:
+            self._expert_message("info", reason)
+
+    def _expert_message(self, level: str, text: str) -> None:
+        prefix = {"error": "Error", "warning": "Warning", "info": "Note"}[level]
+        self.expert_feedback.setText(f"{prefix}: {text}")
+        self.expert_feedback.setProperty("role", "muted" if level == "info" else f"issue-{level}")
+        self.expert_feedback.style().unpolish(self.expert_feedback)
+        self.expert_feedback.style().polish(self.expert_feedback)
+        self.expert_feedback.show()
+
+    def set_override(self, name: str, text: str) -> bool:
+        """Parse ``text`` for pw.x variable ``name`` and store it as an override.
+
+        Returns False (and shows the reason under the value field) if it is not acceptable.
+        """
+        if self.schema is None:
+            return False
+        var = self.schema.find(name)
+        if var is None or var.namelist is None:
+            self._expert_message("error", f"{name} is not a pw.x namelist variable.")
+            return False
+        if is_managed(var.name) or var.kind != "scalar":
+            self._expert_message("error", f"{var.name} cannot be overridden here.")
+            return False
+        try:
+            value = var.parse_value(text)
+        except SchemaError as exc:
+            self._expert_message("error", str(exc))
+            return False
+        self.overrides[(var.namelist.lower(), var.name)] = value
+        self.expert_feedback.hide()
+        self._fill_overrides_table()
+        self._timer.start()
+        return True
+
+    def _set_override(self) -> None:
+        var = self.expert_browser.current()
+        if var is not None:
+            self.set_override(var.name, self.expert_value.text())
+
+    def _fill_overrides_table(self) -> None:
+        table = self.overrides_table
+        table.setRowCount(0)
+        for (namelist, name), value in sorted(self.overrides.items()):
+            row = table.rowCount()
+            table.insertRow(row)
+            key = QTableWidgetItem(f"&{namelist.upper()} {name}")
+            key.setData(Qt.ItemDataRole.UserRole, (namelist, name))
+            table.setItem(row, 0, key)
+            table.setItem(row, 1, QTableWidgetItem(fortran_literal(value)))
+        table.resizeColumnToContents(0)
+
+    def _selected_override(self) -> tuple[str, str] | None:
+        row = self.overrides_table.currentRow()
+        item = self.overrides_table.item(row, 0) if row >= 0 else None
+        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return (str(key[0]), str(key[1])) if key else None
+
+    def _remove_override(self) -> None:
+        key = self._selected_override()
+        if key is not None:
+            self.overrides.pop(key, None)
+            self._fill_overrides_table()
+            self._timer.start()
+
+    def _edit_override(self, _row: int, _column: int) -> None:
+        key = self._selected_override()
+        if key is not None:
+            self.expert_browser.select(key[1], key[0])
+            self.expert_value.setFocus()
 
     @staticmethod
     def _float_or_text(text: str) -> float | str:
@@ -697,6 +883,18 @@ class CalculationSetupDialog(QDialog):
                     "resources.npool",
                 )
             )
+        read = {n.lower() for n in namelists_read(params)}
+        for namelist, name in sorted(self.overrides):
+            if namelist not in read:
+                issues.append(
+                    _interim.Issue(
+                        "warning",
+                        "expert.namelist_not_read",
+                        f"&{namelist.upper()} is not read for this calculation type, so the "
+                        f"override of {name} has no effect. Remove it or change the calculation.",
+                        "expert.overrides",
+                    )
+                )
         if self.nprocs.value() > 1 and not self.config.mpirun:
             issues.append(
                 _interim.Issue(

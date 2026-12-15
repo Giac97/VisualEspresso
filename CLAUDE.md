@@ -42,6 +42,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - The **QE input schema comes from QE's own `.def` files**. They are parsed by `core/qe/schema/defparser.py` into
   per-version JSON under `core/qe/schema/data/qe-<ver>/`. Never hand-edit the JSON; fix the parser or the build
   script. New QE versions are added with the fetch and build tools, never by copying.
+  The vendored `.def` files (`schema/defs/qe-<ver>/`) are unmodified upstream copies. The parser recovers from
+  known upstream defects. Unknown constructs become `ParseWarning`s, and the tests fail on any warning not
+  pinned in `KNOWN_UPSTREAM_WARNINGS`. Handle new constructs in the parser; never pin a warning just to
+  silence it.
+- pw.x facts shared by the GUI and the writer (managed variables, which namelists are read for a calculation)
+  live in `core/qe/pw_rules.py`. Don't duplicate them in the GUI.
 - No global mutable state: pass `Config` explicitly. `Config` is frozen: `with_value()` and then `save()`.
   `Config.load()` is the effective config (environment overrides applied); `load_file()` is what gets edited
   and saved.

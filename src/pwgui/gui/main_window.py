@@ -54,6 +54,7 @@ from pwgui.gui import _interim
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
+from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.viewer3d.structure_view import StructureView
@@ -251,6 +252,11 @@ class MainWindow(QMainWindow):
         self.act_welcome = self._action("&Welcome Page", self.show_welcome)
         self.act_about = self._action("&About PWGui", lambda: show_about(self))
         self.act_about_qt = self._action("About &Qt", QApplication.aboutQt)
+        self.act_variable_reference = self._action(
+            "Input &Variable Reference…",
+            self.open_variable_reference,
+            tip="Browse the documentation of every pw.x, ph.x and pp.x input variable",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -349,9 +355,7 @@ class MainWindow(QMainWindow):
         tools.addAction(
             self._planned("&Pseudopotential Library…", "M0 WP5", "index, families, cutoffs")
         )
-        tools.addAction(
-            self._planned("pw.x &Variable Reference…", "M0 WP3", "searchable QE input docs")
-        )
+        tools.addAction(self.act_variable_reference)
 
         help_ = menu("&Help")
         help_.addActions([self.act_welcome, self.act_qe_docs])
@@ -526,8 +530,18 @@ class MainWindow(QMainWindow):
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
             return
-        dialog = CalculationSetupDialog(doc.atoms, doc.label, self.config, self)
+        dialog = CalculationSetupDialog(
+            doc.atoms, doc.label, self.config, self, qe_version=self._qe_version_text()
+        )
         dialog.exec()
+
+    def _qe_version_text(self) -> str | None:
+        return self.qe_version.version if self.qe_version is not None else None
+
+    def open_variable_reference(self) -> None:
+        dialog = VariableReferenceDialog(self._qe_version_text(), self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
 
     def open_preferences(self) -> None:
         try:

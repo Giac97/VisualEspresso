@@ -301,6 +301,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
    to run elsewhere by hand. Remote backends (M4) are deferred, but the job-backend interface (§3.7) stays, so
    adding them later doesn't need a redesign.
 4. **Starting point:** M0. The detailed plan is in [`docs/implementation/M0.md`](docs/implementation/M0.md).
+5. **Input schema source (WP3):** the upstream `.def` files are vendored unmodified under
+   `src/pwgui/core/qe/schema/defs/qe-<ver>/`, with tag and sha256 in `SOURCE.txt`. The parser **recovers** from
+   defects found in upstream files (QE 7.5 `INPUT_PW.def`: a missing `}` after `bfgs_ndim`, a missing `-type`, a
+   `defauls` typo, and an `&input_description` root). Each recovery that could hide a real problem stays a
+   `ParseWarning`, pinned per version in the tests, so a new defect or an unknown construct fails CI instead of
+   silently losing variables.
+6. **Expert overrides (WP3):** the calculation dialog's Expert section edits **scalar** namelist variables
+   only. The values are typed and validated against the schema and win over the simplified sections.
+   Managed variables (`ibrav`, `nat`, `ntyp`, `pseudo_dir`, `celldm`/`A`…`cosBC`) are refused. Arrays are set
+   in their sections, by kind label.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
