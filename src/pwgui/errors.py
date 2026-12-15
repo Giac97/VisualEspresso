@@ -22,6 +22,10 @@ class SchemaError(PwguiError):
     """Problem with a QE input schema (missing version, malformed definition file)."""
 
 
+class StructureError(PwguiError):
+    """Invalid structure (inconsistent arrays, bad species label, singular cell) or bad file."""
+
+
 class PseudoError(PwguiError):
     """Missing or unreadable pseudopotential."""
 

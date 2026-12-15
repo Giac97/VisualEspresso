@@ -14,6 +14,8 @@ from pathlib import Path
 
 from pwgui import __version__
 from pwgui.config import KEYS, Config, default_config_path
+from pwgui.core.qe.kpoints import effective_spacing, mesh_from_spacing
+from pwgui.core.qe.schema.registry import PROGRAMS, lookup
 from pwgui.core.qe.version import detect_qe_version
 from pwgui.errors import PwguiError
 
@@ -37,6 +39,22 @@ def build_parser() -> argparse.ArgumentParser:
     set_ = csub.add_parser("set", help="set one value in the configuration file")
     set_.add_argument("key", choices=list(KEYS), metavar="KEY")
     set_.add_argument("value", help="new value; an empty string resets it")
+
+    doc = sub.add_parser("doc", help="show the documentation of a QE input variable")
+    doc.add_argument("variable", help="variable name, e.g. ecutrho or celldm(1)")
+    doc.add_argument("--program", choices=PROGRAMS, default="pw", help="QE program (default pw)")
+    doc.add_argument("--qe-version", help="QE version of the schema (default: newest bundled)")
+
+    info = sub.add_parser("info", help="summarize a structure file (cell, kinds, symmetry, k-mesh)")
+    info.add_argument("structure", type=Path, help="CIF, POSCAR, extXYZ, pw.x input, …")
+    info.add_argument("--format", help="file format (ASE name), if not guessed from the name")
+    info.add_argument(
+        "--kspacing",
+        type=float,
+        default=0.2,
+        help="k-spacing in 1/Å including 2π, like VASP KSPACING (default 0.2)",
+    )
+    info.add_argument("--vacuum", type=float, help="box cell-less molecules with this vacuum (Å)")
 
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
@@ -95,6 +113,72 @@ def _cmd_qe_version(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_doc(args: argparse.Namespace) -> int:
+    var = lookup(args.program, args.variable, qe_version=args.qe_version)
+    where = f"&{var.namelist}" if var.namelist else f"card {var.card}"
+    dims = ""
+    if var.end:
+        starts = var.start or ("1",) * len(var.end)
+        dims = "(" + ", ".join(f"{s}:{e}" for s, e in zip(starts, var.end, strict=False)) + ")"
+    print(f"{var.name}{dims}  ({where}, {var.type or '?'})")
+    if var.status:
+        print(f"Status:  {var.status}")
+    if var.default_text:
+        print(f"Default: {var.default_text}")
+    if var.condition:
+        print(f"Used when: {var.condition}")
+    if var.info:
+        print()
+        print(var.info)
+    if var.options:
+        print()
+        if var.options_info:
+            print(var.options_info)
+        for opt in var.options:
+            names = ", ".join(opt.values)
+            text = " ".join(opt.info.split())
+            print(f"  {names}" + (f": {text}" if text else ""))
+    see = list(dict.fromkeys([*var.see, *var.refs]))
+    if see:
+        print()
+        print("See also: " + ", ".join(see))
+    return 0
+
+
+def _cmd_info(args: argparse.Namespace) -> int:
+    from pwgui.core.structure.io import read_structure
+    from pwgui.core.structure.symmetry import symmetry_info
+
+    s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
+    a, b, c, alpha, beta, gamma = s.cellpar()
+    table = s.kind_table()
+    print(f"{s.label}: {s.formula}, {s.nat} atoms")
+    print(f"  id        {s.id[:16]}")
+    print(
+        "  species   " + ", ".join(k if k == table[k] else f"{k} ({table[k]})" for k in s.species)
+    )
+    try:
+        sym = symmetry_info(s)
+        print(f"  symmetry  {sym}, {sym.crystal_system}, {sym.n_operations} operations")
+    except PwguiError as exc:
+        print(f"  symmetry  unknown ({exc})")
+    print(f"  cell      a={a:.4f} b={b:.4f} c={c:.4f} Å  α={alpha:.2f} β={beta:.2f} γ={gamma:.2f}°")
+    print(f"  volume    {s.volume:.3f} Å³, density {s.density:.3f} g/cm³")
+    print("  periodic  " + " ".join("yes" if p else "no" for p in s.pbc))
+    assert s.fixed is not None
+    if s.fixed.any():
+        print(f"  fixed     {int(s.fixed.any(axis=1).sum())} atoms with frozen components")
+    if s.magmoms is not None:
+        print("  moments   " + " ".join(f"{m:g}" for m in s.magmoms) + " μB")
+    mesh = mesh_from_spacing(s.cell, args.kspacing, s.pbc)
+    actual = effective_spacing(s.cell, mesh, s.pbc)
+    print(
+        f"  k-mesh    {mesh[0]}×{mesh[1]}×{mesh[2]} for spacing {args.kspacing:g} 1/Å "
+        f"(actual {actual:.3f})"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -103,6 +187,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_config(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
+        if args.command == "doc":
+            return _cmd_doc(args)
+        if args.command == "info":
+            return _cmd_info(args)
     except PwguiError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

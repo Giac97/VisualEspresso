@@ -37,7 +37,7 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Every user-visible action is a core API call, so it is scriptable and testable headless. The CLI
   (`pwgui.cli`) is also a thin wrapper.
 - **Structures are immutable.** Edits return a new `Structure`, with provenance pointing to the parent. `Structure.id`
-  is a content hash.
+  is a content hash. `Structure` holds read-only arrays, not an `ase.Atoms`: use `from_ase()` / `to_ase()` (copies).
 - **Input generation is deterministic:** the same inputs give byte-identical `pw.in`. Golden-file tests depend on it.
 - The **QE input schema comes from QE's own `.def` files**. They are parsed by `core/qe/schema/defparser.py` into
   per-version JSON under `core/qe/schema/data/qe-<ver>/`. Never hand-edit the JSON; fix the parser or the build
@@ -98,6 +98,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **Species labels (kinds)** are at most 3 characters (`Fe1`, `C_h`). AFM and different U values need distinct
   kinds. Per-kind arrays (`starting_magnetization`, `Hubbard_*`) are set by kind label in our API and mapped to
   1-based indices by the writer.
+- **ASE's `espresso-in` reader drops species labels** (`Fe1`/`Fe2` → `Fe`) and maps `starting_magnetization`
+  by element. `read_structure` re-reads the labels from `ATOMIC_POSITIONS` and doesn't import the magnetization.
 - Use `ibrav`, `nat`, `ntyp` and `pseudo_dir` as **managed keys** computed by the writer. Users must not set them.
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin

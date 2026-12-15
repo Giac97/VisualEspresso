@@ -48,7 +48,45 @@ def test_import_structure_file(window, tmp_path) -> None:
     write(path, bulk("NaCl", "rocksalt", a=5.64))
     doc = window.import_structure(path)
     assert doc is not None
-    assert doc.label == "nacl.cif"
+    assert doc.structure.label == "nacl"
+    assert window.documents.tabText(window.documents.currentIndex()) == "nacl"
+
+
+def test_import_pw_input_shows_kinds(window, data_dir) -> None:
+    doc = window.import_structure(data_dir / "structures" / "fe-afm.pw.in")
+    assert doc is not None
+    assert doc.structure.kinds == ("Fe1", "Fe2")
+    assert window.properties.values["species"].text() == "Fe1 (Fe), Fe2 (Fe)"
+    assert window.properties.values["spacegroup"].text().startswith("Pm-3m (#221)")
+
+
+@pytest.mark.parametrize(("answer", "opened"), [("Yes", True), ("No", False)])
+def test_import_molecule_offers_vacuum_box(window, data_dir, monkeypatch, answer, opened) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    asked = []
+
+    def fake_question(*args, **kwargs):
+        asked.append(args[2])
+        return getattr(QMessageBox.StandardButton, answer)
+
+    monkeypatch.setattr(QMessageBox, "question", fake_question)
+    doc = window.import_structure(data_dir / "structures" / "h2o.xyz")
+    assert "no unit cell" in asked[0]
+    assert (doc is not None) is opened
+    if doc is not None:
+        assert doc.structure.pbc == (False, False, False)
+
+
+def test_import_garbage_warns(window, tmp_path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    bad = tmp_path / "bad.cif"
+    bad.write_text("not a cif\n")
+    assert window.import_structure(bad) is None
+    assert "bad.cif" in shown[0]
 
 
 def test_shortcuts_are_unique(window) -> None:

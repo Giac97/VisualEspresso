@@ -57,3 +57,42 @@ def test_qe_version_fake(capsys, tmp_path) -> None:
     code, out, _ = run(capsys, "qe-version", "--exe", str(exe))
     assert code == 0
     assert out.strip() == f"{Path(exe)}: PWSCF 7.5, serial"
+
+
+def test_doc(capsys) -> None:
+    code, out, _ = run(capsys, "doc", "SMEARING")
+    assert code == 0
+    assert out.startswith("smearing  (&SYSTEM, CHARACTER)")
+    assert "marzari-vanderbilt, cold, m-v, mv" in out
+    code, out, _ = run(capsys, "doc", "starting_magnetization(1)")
+    assert out.startswith("starting_magnetization(1:ntyp)")
+    code, out, _ = run(capsys, "doc", "tr2_ph", "--program", "ph")
+    assert code == 0
+
+
+def test_doc_unknown_variable(capsys) -> None:
+    code, _, err = run(capsys, "doc", "ecutwcf")
+    assert code == 1
+    assert "Did you mean ecutwfc" in err
+
+
+def test_info(capsys, data_dir) -> None:
+    code, out, _ = run(
+        capsys, "info", str(data_dir / "structures" / "fe-afm.pw.in"), "--kspacing", "0.25"
+    )
+    assert code == 0
+    assert "Fe2, 2 atoms" in out
+    assert "species   Fe1 (Fe), Fe2 (Fe)" in out
+    assert "Pm-3m (#221)" in out
+    assert "fixed     2 atoms" in out
+    assert "k-mesh    9×9×9 for spacing 0.25" in out  # 2π/2.87/0.25 = 8.76 → 9
+
+
+def test_info_molecule(capsys, data_dir) -> None:
+    path = str(data_dir / "structures" / "h2o.xyz")
+    code, _, err = run(capsys, "info", path)
+    assert code == 1
+    assert "vacuum" in err
+    code, out, _ = run(capsys, "info", path, "--vacuum", "6")
+    assert code == 0
+    assert "k-mesh    1×1×1" in out

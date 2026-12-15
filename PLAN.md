@@ -311,6 +311,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
    only. The values are typed and validated against the schema and win over the simplified sections.
    Managed variables (`ibrav`, `nat`, `ntyp`, `pseudo_dir`, `celldm`/`A`…`cosBC`) are refused. Arrays are set
    in their sections, by kind label.
+7. **Structures (WP4):** `Structure` holds read-only arrays, not an `ase.Atoms`, and converts with
+   `from_ase`/`to_ase`. Initial moments are a structure property in μB. QE's `starting_magnetization` is not
+   (it's per kind, and fractional for values ≤ 1), so the pw.x writer will derive it from the moments and the
+   kinds. Cell-less molecules are boxed only when the user asks.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

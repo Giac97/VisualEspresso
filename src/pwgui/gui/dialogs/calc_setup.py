@@ -28,7 +28,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ase import Atoms
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDoubleValidator, QGuiApplication, QStandardItemModel
 from PySide6.QtWidgets import (
@@ -57,9 +56,11 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config
+from pwgui.core.qe.kpoints import mesh_from_spacing
 from pwgui.core.qe.pw_rules import is_managed, namelists_read
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
+from pwgui.core.structure.model import Structure
 from pwgui.errors import SchemaError
 from pwgui.gui import _interim
 from pwgui.gui.theme import monospace_font
@@ -153,14 +154,14 @@ def _ispin(lo: int, hi: int, val: int, parent: QWidget) -> QSpinBox:
 class CalculationSetupDialog(QDialog):
     def __init__(
         self,
-        atoms: Atoms,
-        label: str,
+        structure: Structure,
         config: Config,
         parent: QWidget | None = None,
         qe_version: str | None = None,
     ) -> None:
         super().__init__(parent)
-        self.atoms = atoms
+        self.structure = structure
+        label = structure.label or structure.formula
         self.config = config
         self.schema: ProgramSchema | None
         try:
@@ -170,7 +171,7 @@ class CalculationSetupDialog(QDialog):
         #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections
         self.overrides: dict[tuple[str, str], Any] = {}
         self.pseudo_dirs: tuple[Path, ...] = config.effective_pseudo_dirs()
-        self.elements = list(dict.fromkeys(atoms.get_chemical_symbols()))
+        self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
         self.resize(1260, 780)
         self._issue_labels: dict[str, QLabel] = {}
@@ -655,7 +656,7 @@ class CalculationSetupDialog(QDialog):
         self.ecutwfc.setValue(round(BASE_ECUTWFC * factor))
         self.ecutrho.setValue(round(BASE_ECUTRHO * factor))
         self.kspacing.setValue(spacing)
-        self.conv_thr.setText(f"{conv * len(self.atoms):.0e}")
+        self.conv_thr.setText(f"{conv * self.structure.nat:.0e}")
 
     def _on_calc_type_changed(self) -> None:
         calc = self.calc_type.currentData()
@@ -670,7 +671,7 @@ class CalculationSetupDialog(QDialog):
         self.degauss.setEnabled(smearing)
 
     def kmesh(self) -> tuple[int, int, int]:
-        return _interim.kmesh_from_spacing(self.atoms, self.kspacing.value())
+        return mesh_from_spacing(self.structure.cell, self.kspacing.value(), self.structure.pbc)
 
     def pseudos(self) -> dict[str, str]:
         return {el: str(c.currentData() or "") for el, c in self.pseudo_combos.items()}
@@ -862,7 +863,9 @@ class CalculationSetupDialog(QDialog):
         pseudos = self.pseudos()
         self.kmesh_label.setText(f"{mesh[0]} × {mesh[1]} × {mesh[2]}  (Γ-centered)")
         self.command_label.setText(self.command())
-        self.preview.setPlainText(_interim.format_preview(self.atoms, params, mesh, pseudos))
+        self.preview.setPlainText(
+            _interim.format_preview(self.structure.to_ase(), params, mesh, pseudos)
+        )
 
         issues = list(_interim.quick_checks(params, pseudos))
         if isinstance(params["electrons"]["conv_thr"], str):

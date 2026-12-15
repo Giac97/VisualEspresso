@@ -5,6 +5,7 @@ import pytest
 from ase.build import bulk
 
 from pwgui.config import Config
+from pwgui.core.structure.model import Structure
 from pwgui.gui import _interim
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 
@@ -13,7 +14,9 @@ pytestmark = pytest.mark.gui
 
 @pytest.fixture
 def dialog(qtbot):
-    d = CalculationSetupDialog(bulk("Si", "diamond", a=5.431), "Si", Config.load())
+    d = CalculationSetupDialog(
+        Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si"), Config.load()
+    )
     qtbot.addWidget(d)
     return d
 
@@ -89,26 +92,6 @@ def test_npool_cannot_exceed_nprocs(dialog) -> None:
     assert not dialog._issue_labels["resources.npool"].isHidden()
 
 
-@pytest.mark.parametrize(
-    ("spacing", "expected"),
-    [(0.2, (8, 8, 8)), (0.3, (6, 6, 6)), (0.5, (4, 4, 4)), (2.0, (1, 1, 1))],
-)
-def test_kmesh_vasp_convention_simple_cubic(spacing, expected) -> None:
-    # simple cubic a = 4 Å: 2π|b| = 2π/4 = 1.5708 1/Å, so n = ceil(1.5708 / spacing)
-    from ase import Atoms
-
-    atoms = Atoms("Po", cell=[4, 4, 4], pbc=True)
-    assert _interim.kmesh_from_spacing(atoms, spacing) == expected
-
-
-def test_kmesh_non_periodic_direction_is_one() -> None:
-    from ase.build import fcc111
-
-    slab = fcc111("Al", size=(1, 1, 4), vacuum=8.0)
-    slab.pbc = (True, True, False)
-    assert _interim.kmesh_from_spacing(slab, 0.2)[2] == 1
-
-
 def test_activating_issue_jumps_to_its_section(dialog) -> None:
     dialog.ecutrho.setValue(100)
     dialog.refresh()
@@ -124,7 +107,7 @@ def test_activating_issue_jumps_to_its_section(dialog) -> None:
 
 def test_command_uses_configured_launcher(qtbot, tmp_path) -> None:
     cfg = Config(mpirun="/opt/mpi/bin/mpirun", mpirun_args=("--bind-to", "core"), default_nprocs=4)
-    d = CalculationSetupDialog(bulk("Al", "fcc", a=4.05), "Al", cfg)
+    d = CalculationSetupDialog(Structure.from_ase(bulk("Al", "fcc", a=4.05), label="Al"), cfg)
     qtbot.addWidget(d)
     d.npool.setValue(2)
     assert d.command().startswith("/opt/mpi/bin/mpirun --bind-to core -np 4 ")
@@ -132,7 +115,9 @@ def test_command_uses_configured_launcher(qtbot, tmp_path) -> None:
 
 
 def test_warns_without_launcher(qtbot) -> None:
-    d = CalculationSetupDialog(bulk("Al", "fcc", a=4.05), "Al", Config(default_nprocs=2))
+    d = CalculationSetupDialog(
+        Structure.from_ase(bulk("Al", "fcc", a=4.05), label="Al"), Config(default_nprocs=2)
+    )
     qtbot.addWidget(d)
     d.refresh()
     if d.nprocs.value() > 1:  # single-core CI machines clamp nprocs to 1
@@ -207,7 +192,9 @@ def test_section_rows_do_not_overlap(qtbot, qapp) -> None:
     from pwgui.gui.theme import ThemeMode, apply_theme
 
     apply_theme(qapp, ThemeMode.LIGHT)
-    d = CalculationSetupDialog(bulk("Si", "diamond", a=5.431), "Si", Config.load())
+    d = CalculationSetupDialog(
+        Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si"), Config.load()
+    )
     qtbot.addWidget(d)
     rects = [d.nav.visualItemRect(d.nav.item(i)) for i in range(d.nav.count())]
     assert all(b.top() > a.top() + a.height() - 2 for a, b in itertools.pairwise(rects))

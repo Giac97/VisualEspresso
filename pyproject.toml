@@ -95,14 +95,12 @@ warn_unused_configs = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 show_error_codes = true
+# ASE ships py.typed but many methods are unannotated: calling them is fine, strictness stays for ours
+untyped_calls_exclude = ["ase"]
 
 [[tool.mypy.overrides]]
 module = ["pwgui.core.*", "pwgui.units", "pwgui.config", "pwgui.errors", "pwgui.cli.*"]
 strict = true
-
-[[tool.mypy.overrides]]
-module = ["pwgui.gui.*"]
-disallow_untyped_calls = false  # ASE ships py.typed but many methods are unannotated
 
 [[tool.mypy.overrides]]
 module = ["ase.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*"]

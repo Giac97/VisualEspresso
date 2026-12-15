@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
-from ase import Atoms
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFormLayout, QLabel, QVBoxLayout, QWidget
 
-from pwgui.gui import _interim
+from pwgui.core.structure.model import Structure
+from pwgui.core.structure.symmetry import symmetry_info
+from pwgui.errors import StructureError
 
 FIELDS = (
     ("formula", "Formula"),
     ("nat", "Atoms"),
+    ("species", "Species (QE kinds)"),
     ("spacegroup", "Space group"),
     ("lengths", "a, b, c (Å)"),
     ("angles", "α, β, γ (°)"),
@@ -33,6 +35,7 @@ class PropertiesPanel(QWidget):
         for key, label in FIELDS:
             value = QLabel("—", self)
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            value.setWordWrap(True)
             self.values[key] = value
             self.form.addRow(label, value)
         layout = QVBoxLayout(self)
@@ -40,20 +43,31 @@ class PropertiesPanel(QWidget):
         layout.addWidget(self.placeholder)
         layout.addLayout(self.form)
         layout.addStretch(1)
-        self.show_atoms(None)
+        self.show_structure(None)
 
-    def show_atoms(self, atoms: Atoms | None) -> None:
-        self.placeholder.setVisible(atoms is None)
+    def show_structure(self, structure: Structure | None) -> None:
+        self.placeholder.setVisible(structure is None)
         for i in range(self.form.rowCount()):
-            self.form.setRowVisible(i, atoms is not None)
-        if atoms is None:
+            self.form.setRowVisible(i, structure is not None)
+        if structure is None:
             return
-        s = _interim.structure_summary(atoms)
+        s = structure
+        a, b, c, alpha, beta, gamma = s.cellpar()
+        table = s.kind_table()
+        species = ", ".join(k if k == table[k] else f"{k} ({table[k]})" for k in s.species)
+        try:
+            info = symmetry_info(s)
+            spacegroup = f"{info}, {info.crystal_system}"
+            tip = f"Hall {info.hall} · point group {info.pointgroup} · {info.n_operations} ops"
+        except StructureError as exc:
+            spacegroup, tip = "unknown", str(exc)
         self.values["formula"].setText(s.formula)
         self.values["nat"].setText(str(s.nat))
-        self.values["spacegroup"].setText(s.spacegroup)
-        self.values["lengths"].setText(", ".join(f"{x:.4f}" for x in s.lengths))
-        self.values["angles"].setText(", ".join(f"{x:.2f}" for x in s.angles))
+        self.values["species"].setText(species)
+        self.values["spacegroup"].setText(spacegroup)
+        self.values["spacegroup"].setToolTip(tip)
+        self.values["lengths"].setText(f"{a:.4f}, {b:.4f}, {c:.4f}")
+        self.values["angles"].setText(f"{alpha:.2f}, {beta:.2f}, {gamma:.2f}")
         self.values["volume"].setText(f"{s.volume:.3f}")
         self.values["density"].setText(f"{s.density:.3f}")
         self.values["pbc"].setText(" ".join("yes" if p else "no" for p in s.pbc))

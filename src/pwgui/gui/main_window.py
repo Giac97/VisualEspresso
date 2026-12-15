@@ -21,7 +21,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from ase import Atoms
 from PySide6.QtCore import QByteArray, QSize, Qt, QUrl
 from PySide6.QtGui import (
     QAction,
@@ -49,8 +48,10 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config, default_config_path
 from pwgui.core.qe.version import QEVersion, detect_qe_version
-from pwgui.errors import ConfigError
-from pwgui.gui import _interim
+from pwgui.core.structure.examples import EXAMPLES, example
+from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
+from pwgui.core.structure.model import Structure
+from pwgui.errors import ConfigError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
@@ -84,16 +85,15 @@ class StructureDocument(QWidget):
     """A document tab holding one structure and its 3D view."""
 
     def __init__(
-        self, doc_id: str, atoms: Atoms, label: str, source: str, parent: QWidget | None = None
+        self, doc_id: str, structure: Structure, source: str, parent: QWidget | None = None
     ):
         super().__init__(parent)
         from PySide6.QtWidgets import QVBoxLayout
 
         self.doc_id = doc_id
-        self.atoms = atoms
-        self.label = label
+        self.structure = structure
         self.source = source
-        self.view = StructureView(atoms, self)
+        self.view = StructureView(structure.to_ase(), self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.view)
@@ -219,7 +219,7 @@ class MainWindow(QMainWindow):
         )
         self.example_actions = [
             self._action(name, partial(self.open_example, name), tip=f"Open the {name} example")
-            for name in _interim.example_structures()
+            for name in EXAMPLES
         ]
         self.act_export = self._planned(
             "&Export Input Deck…", "M0 WP8", "portable inputs + run scripts"
@@ -460,20 +460,15 @@ class MainWindow(QMainWindow):
         widget = self.documents.currentWidget()
         return widget if isinstance(widget, StructureDocument) else None
 
-    def open_structure(self, atoms: Atoms, label: str, source: str) -> StructureDocument:
-        doc = StructureDocument(f"s{next(self._ids)}", atoms, label, source, self)
+    def open_structure(self, structure: Structure, source: str) -> StructureDocument:
+        doc = StructureDocument(f"s{next(self._ids)}", structure, source, self)
+        label = structure.label or structure.formula
         index = self.documents.addTab(doc, label)
         self.documents.setTabToolTip(index, source)
         self.documents.setCurrentIndex(index)
-        self.explorer.add_structure(
-            doc.doc_id, f"{label}  ·  {atoms.get_chemical_formula()}", source
-        )
+        self.explorer.add_structure(doc.doc_id, f"{label}  ·  {structure.formula}", source)
         log.info(
-            "Opened %s (%s, %d atoms) from %s",
-            label,
-            atoms.get_chemical_formula(),
-            len(atoms),
-            source,
+            "Opened %s (%s, %d atoms) from %s", label, structure.formula, structure.nat, source
         )
         return doc
 
@@ -498,7 +493,7 @@ class MainWindow(QMainWindow):
 
     def _on_current_document_changed(self, _index: int) -> None:
         doc = self.current_structure()
-        self.properties.show_atoms(doc.atoms if doc else None)
+        self.properties.show_structure(doc.structure if doc else None)
         self.act_new_calc.setEnabled(doc is not None)
 
     # ================================================================== commands
@@ -510,20 +505,30 @@ class MainWindow(QMainWindow):
             path = chosen
         path = Path(path)
         try:
-            atoms = _interim.read_atoms(path)
-        except Exception as exc:
+            try:
+                structure = read_structure(path)
+            except MissingCellError:
+                answer = QMessageBox.question(
+                    self,
+                    "No unit cell",
+                    f"{path.name} has no unit cell (a molecule?). Quantum ESPRESSO always needs "
+                    f"one.\n\nPut it in a box with {DEFAULT_VACUUM:g} Å of vacuum on each side?",
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return None
+                structure = read_structure(path, vacuum=DEFAULT_VACUUM)
+        except StructureError as exc:
             log.error("Could not read %s: %s", path, exc)
             QMessageBox.warning(
                 self,
                 "Import failed",
-                f"Could not read a structure from\n{path}\n\n{exc}\n\n"
-                "Check the file format, or pick the format explicitly in the file dialog filter.",
+                f"{exc}\n\nCheck the file format, or pick it explicitly in the file dialog filter.",
             )
             return None
-        return self.open_structure(atoms, path.name, str(path))
+        return self.open_structure(structure, str(path))
 
     def open_example(self, name: str) -> StructureDocument:
-        return self.open_structure(_interim.example_structures()[name], name, "built-in example")
+        return self.open_structure(example(name), "built-in example")
 
     def new_calculation(self) -> None:
         doc = self.current_structure()
@@ -531,7 +536,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
             return
         dialog = CalculationSetupDialog(
-            doc.atoms, doc.label, self.config, self, qe_version=self._qe_version_text()
+            doc.structure, self.config, self, qe_version=self._qe_version_text()
         )
         dialog.exec()
 
