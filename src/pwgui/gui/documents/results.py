@@ -175,28 +175,30 @@ class ResultsDocument(QWidget):
         self.problems.setVisible(bool(lines))
 
         final = source.final_structure if source.moved else None
-        self.open_final_button = QPushButton("Open Final Structure", self)
-        self.new_calc_button = QPushButton("New Calculation from Final Structure", self)
-        self.continue_button = QPushButton("Continue Relaxation", self)
-        self.folder_button = QPushButton("Open Work Directory", self)
+        # short labels (the document must fit beside the docks); tooltips say the rest
+        self.open_final_button = QPushButton("Open Final", self)
+        self.new_calc_button = QPushButton("New Calculation…", self)
+        self.continue_button = QPushButton("Continue", self)
+        self.folder_button = QPushButton("Open Folder", self)
         self.export_button = QPushButton("Export Deck…", self)
         target = final or source.input_structure
         self.open_final_button.setEnabled(final is not None)
         self.open_final_button.setToolTip(
-            "Open the relaxed structure in a new tab"
+            "Open the final (relaxed) structure in a new tab"
             if final is not None
             else "The run did not change the structure"
         )
-        self.new_calc_button.setText(
-            "New Calculation from Final Structure" if final else "New Calculation from Structure"
+        self.new_calc_button.setToolTip(
+            "Set up a new calculation of the final structure with these settings"
+            if final
+            else "Set up a new calculation of this structure with these settings"
         )
-        self.new_calc_button.setToolTip("Set up a new calculation for this structure")
         self.continue_button.setVisible(source.relaxes)
         self.continue_button.setEnabled(False)  # until pw.out is read (or no geometry at all)
         self.continue_button.setToolTip(
-            "Run the same relaxation again from its last geometry (a new calculation)"
+            "Continue the relaxation from its last geometry (a new calculation)"
         )
-        self.folder_button.setToolTip(str(source.workdir))
+        self.folder_button.setToolTip(f"Open the work directory, {source.workdir}")
         self.folder_button.setEnabled(source.workdir.exists())
         self.export_button.setToolTip("Write this calculation as a portable input deck")
         self.open_final_button.clicked.connect(lambda: self.open_structure_requested.emit(final))
@@ -246,6 +248,7 @@ class ResultsDocument(QWidget):
         self.tabs.addTab(self.summary_table, "Summary")
         if self.change is not None:
             self.tabs.addTab(self.geometry_table, "Geometry Change")
+        self._trajectory_index = self.tabs.count()
         self.tabs.addTab(self.parameters_table, "Parameters")
         self.tabs.addTab(self.input_text, "pw.in")
 
@@ -255,12 +258,15 @@ class ResultsDocument(QWidget):
         right = QWidget(self)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
+        #: the trajectory plots, stacked in their own tab at full width
+        self.trajectory_page = QWidget(self)
+        plots_layout = QVBoxLayout(self.trajectory_page)
+        plots_layout.setContentsMargins(4, 4, 4, 4)
         if len(steps) > 1:
             xs = list(range(1, len(steps) + 1))
             e0 = steps[0]["energy_ev"]
-            self.plots["energy"] = SeriesPlot(
-                f"Total energy (E₀ = {e0:.4f} eV)", "Ionic step", "E − E₀ (meV)"
-            )
+            self.plots["energy"] = SeriesPlot("Total energy", "Ionic step", "E − E₀ (meV)")
+            self.plots["energy"].setToolTip(f"E₀ = {e0:.6f} eV, the first ionic step")
             self.plots["energy"].set_series(xs, [(s["energy_ev"] - e0) * 1000 for s in steps])
             forces = [s.get("max_force_ev_ang") for s in steps]
             if any(f is not None for f in forces):
@@ -272,13 +278,11 @@ class ResultsDocument(QWidget):
             if any(p is not None for p in pressures):
                 self.plots["pressure"] = SeriesPlot("Pressure", "Ionic step", "Pressure (GPa)")
                 self.plots["pressure"].set_series(xs, pressures)
-            row = QHBoxLayout()
             for plot in self.plots.values():
-                row.addWidget(plot)
-            right_layout.addLayout(row, 2)
+                plots_layout.addWidget(plot)
         self.view = StructureView((final or source.input_structure).to_ase(), self)
         self.view.setAccessibleName("Structure")
-        right_layout.addWidget(self.view, 3)
+        right_layout.addWidget(self.view, 1)
         self.slider = QSlider(Qt.Orientation.Horizontal, self)
         self.slider.setAccessibleName("Ionic step")
         self.slider.setEnabled(False)
@@ -295,14 +299,19 @@ class ResultsDocument(QWidget):
         self.slider.setVisible(has_trajectory)
         self.step_label.setVisible(has_trajectory or source.workdir.exists())
 
+        if self.plots:
+            self.tabs.insertTab(self._trajectory_index, self.trajectory_page, "Trajectory")
+        else:
+            self.trajectory_page.hide()
         body = QSplitter(Qt.Orientation.Horizontal, self)
         body.addWidget(self.tabs)
         body.addWidget(right)
         body.setStretchFactor(0, 2)
         body.setStretchFactor(1, 3)
         body.setChildrenCollapsible(False)
-        self.tabs.setMinimumWidth(380)
-        body.setSizes([560, 940])
+        self.tabs.setMinimumWidth(300)
+        right.setMinimumWidth(200)
+        body.setSizes([500, 500])
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addLayout(header)

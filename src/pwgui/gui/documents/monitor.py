@@ -318,9 +318,7 @@ class MonitorDocument(QWidget):
         xs = [s.index + 1 for s in steps]
         e0 = steps[0].energy_ev if steps else 0.0
         self.plots["energy"].set_series(xs, [(s.energy_ev - e0) * 1000.0 for s in steps])
-        self.plots["energy"].getPlotItem().setTitle(
-            f"Total energy (E₀ = {e0:.4f} eV)" if steps else "Total energy"
-        )
+        self.plots["energy"].setToolTip(f"E₀ = {e0:.6f} eV, the first ionic step" if steps else "")
         self.plots["force"].set_series(xs, [s.max_force_ev_ang for s in steps])
         self.plots["pressure"].set_series(xs, [s.pressure_gpa for s in steps])
         if targets is not None:

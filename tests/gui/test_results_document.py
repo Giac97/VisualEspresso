@@ -84,6 +84,12 @@ def test_project_relaxation_results(qtbot, window, tmp_path, monkeypatch) -> Non
     e0 = expected.steps[0].energy_ev
     assert energies == pytest.approx([(s.energy_ev - e0) * 1000 for s in expected.steps])
     assert set(doc.plots) == {"energy", "force", "pressure"}
+    # the plots have their own tab, at full width; the 3D view and slider keep the right side
+    trajectory = doc.tabs.widget(doc.tabs.indexOf(doc.trajectory_page))
+    assert all(trajectory.isAncestorOf(plot) for plot in doc.plots.values())
+    assert doc.plots["energy"].title == "Total energy"
+    assert f"E₀ = {e0:.6f} eV" in doc.plots["energy"].toolTip()
+    assert doc.minimumSizeHint().width() < 560  # the docks keep their room
     assert (doc.slider.maximum(), doc.slider.value()) == (n - 1, n - 1)
     assert doc.plots["energy"].marker() == n
     from tests.gui.test_structure_view import RecordingPlotter

@@ -21,6 +21,13 @@ class RecordingPlotter:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        plotter = self
+
+        class Camera:
+            def zoom(self, _factor: float) -> None:  # VTK's reset_camera already fits the
+                plotter.calls.append("zoom")  # aspect ratio: a zoom would compound
+
+        self.camera = Camera()
 
     def __getattr__(self, name: str) -> Any:
         def record(*_args: Any, **_kwargs: Any) -> None:
@@ -29,7 +36,7 @@ class RecordingPlotter:
         return record
 
     def camera_calls(self) -> list[str]:
-        moves = {"view_isometric", "view_vector", "reset_camera", "camera_position"}
+        moves = {"view_isometric", "view_vector", "reset_camera", "camera_position", "zoom"}
         return [c for c in self.calls if c in moves]
 
 
@@ -84,3 +91,39 @@ def test_new_geometry_keeps_the_camera(qtbot) -> None:
     view.reset_camera()  # the Reset button
     assert plotter.camera_calls() == ["view_vector", "reset_camera"]
     view._plotter = None  # nothing real to dispose
+
+
+def test_view_frames_itself_until_the_user_moves_the_camera(qtbot) -> None:
+    """A view created small (a monitor's first step, before layout) is framed again when it
+    grows, until the user rotates or zooms; then resizes leave the camera alone."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    view = StructureView(bulk("Si", "diamond", a=5.431))
+    qtbot.addWidget(view)
+    plotter = RecordingPlotter()
+    view._plotter = plotter
+    view.show()  # Qt delivers resize events to shown widgets
+    view.resize(200, 150)
+    view.resize(600, 400)
+    assert "reset_camera" not in plotter.camera_calls()  # VTK has not seen the new size yet
+    qtbot.waitUntil(lambda: "reset_camera" in plotter.camera_calls())  # the next turn frames
+    assert plotter.camera_calls().count("reset_camera") == 1  # once, not once per resize
+    plotter.calls.clear()
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(10, 10),
+        QPointF(10, 10),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    view.camera_touched(press)
+    view.resize(800, 500)
+    qtbot.wait(20)
+    assert plotter.camera_calls() == []
+    view.reset_camera()  # Reset: framed again, and kept framed on resize
+    plotter.calls.clear()
+    view.resize(500, 300)
+    qtbot.waitUntil(lambda: "reset_camera" in plotter.camera_calls())
+    view._plotter = None

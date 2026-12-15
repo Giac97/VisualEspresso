@@ -67,7 +67,8 @@ def fake_qe(tmp_path) -> Path:
     the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep`` (``PWGUI_FAKE_SLEEP``
     seconds, default 30, then success), ``nodone``, or ``replay:<pw.out>``: writes that file in
     chunks of 40 lines (``PWGUI_FAKE_DELAY`` s apart, default 0.02), holding 30 s after line
-    ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default."""
+    ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default, writing the XML named by
+    ``PWGUI_FAKE_XML`` (default: the Si SCF XML)."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -86,7 +87,7 @@ case "$PWGUI_FAKE" in
       if [ "$n" = "${{PWGUI_FAKE_PAUSE_AT:-0}}" ]; then sleep 30; fi
       if [ $((n % 40)) -eq 0 ]; then sleep "${{PWGUI_FAKE_DELAY:-0.02}}"; fi
     done < "${{PWGUI_FAKE#replay:}}"
-    mkdir -p out/pwgui.save && cp {xml} out/pwgui.save/data-file-schema.xml
+    mkdir -p out/pwgui.save && cp "${{PWGUI_FAKE_XML:-{xml}}}" out/pwgui.save/data-file-schema.xml
     exit 0 ;;
 esac
 echo "     Program PWSCF v.7.5 starts on"

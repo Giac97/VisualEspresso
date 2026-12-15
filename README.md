@@ -4,15 +4,18 @@ A graphical environment for [Quantum ESPRESSO](https://www.quantum-espresso.org)
 structures, set up `pw.x` calculations with sensible defaults, run them, analyze the results, and export
 ready-to-run input decks for use on other machines.
 
-> **Status: pre-alpha (milestone M0, Foundations).** The core works end to end for `pw.x`:
+> **Status: pre-alpha (milestone M1, SCF and relaxation locally).** The core works end to end for
+> `pw.x`:
 > - a schema-driven input writer and validator, built from QE's own `.def` files;
 > - a pseudopotential library;
 > - local runs with results parsing;
 > - portable input decks;
 > - a project store.
 >
-> The GUI covers import, calculation setup, runs, projects and deck export. See [`PLAN.md`](PLAN.md) for
-> the roadmap and [`docs/implementation/M0.md`](docs/implementation/M0.md) for what is built.
+> The GUI covers import, calculation setup, live monitoring, results, projects and deck export. Start
+> with the tutorial, [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md).
+> See [`PLAN.md`](PLAN.md) for the roadmap and [`docs/implementation/M1.md`](docs/implementation/M1.md)
+> for what is built.
 
 ## Install (development)
 
@@ -86,8 +89,9 @@ pwgui-gui            # or: python -m pwgui.gui
   double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
   their thresholds, the current geometry, and the same data as tables.
 - Double-click a finished calculation in the project tree (or **Results** in the monitor) for its
-  results: summary, geometry change, parameters, the relaxation trajectory with a step slider, and
-  actions (open the final structure, a new calculation from it, continue the relaxation, export a deck).
+  results: summary, geometry change, the trajectory plots, parameters and `pw.in`, the structure with
+  a step slider (the camera stays put while you step), and actions (open the final structure, a new
+  calculation from it, continue the relaxation, export a deck).
 - Each structure tab has an **atom table** under the 3D view, where you can edit elements, kinds,
   initial moments and fixed coordinates. Its helpers set up ferro- and antiferromagnetic orderings
   (by layer or by sublattice) and fix a slab's bottom layers. Click atoms in the view to select them.

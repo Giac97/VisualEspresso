@@ -2,7 +2,12 @@
 """Regenerate the pw.out fixtures in ``tests/data/qe/out/`` with a real pw.x.
 
     python tools/make_pw_out_fixtures.py PSEUDO_DIR [--mpirun /usr/lib64/openmpi/bin/mpirun]
-                                         [--out tests/data/qe/out] [--only NAME ...]
+                                         [--out tests/data/qe/out] [--xml tests/data/qe/xml]
+                                         [--only NAME ...]
+
+The cases in ``XML_CASES`` also keep pw.x's ``data-file-schema.xml`` (as ``<name>.xml`` in the
+``--xml`` directory): the fake pw.x replays it with the pw.out (``PWGUI_FAKE_XML``), so results
+of a replayed vc-relax have the relaxed cell.
 
 PSEUDO_DIR must hold the test pseudopotentials (``tools/fetch_test_pseudos.py``). Each case runs
 in a temporary directory with ``pseudo_dir = 'pseudo'`` (a symlink), so the outputs contain no
@@ -28,11 +33,13 @@ from ase.build import bulk
 from pwgui.core.qe.options import CalcOptions, RelaxOptions, ScfOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.run.local import xml_path_for
 from pwgui.core.structure.model import Structure
 
 SI = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
 FE = "Fe.pbe-spn-kjpaw_psl.0.2.1.UPF"
 ROOT = Path(__file__).resolve().parents[1]
+XML_CASES = ("si-vcrelax",)
 
 
 def _si(displace: tuple[float, float, float] = (0.0, 0.0, 0.0), a: float = 5.431) -> Structure:
@@ -84,7 +91,10 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], PwCalculation]]:
     }
 
 
-def run(calc: PwCalculation, pseudo_dir: Path, mpirun: str | None, np: int) -> str:
+def run(
+    calc: PwCalculation, pseudo_dir: Path, mpirun: str | None, np: int
+) -> tuple[str, str | None]:
+    """(pw.out, data-file-schema.xml or None)."""
     calc = dataclasses.replace(calc, pseudo_dir=Path("pseudo"))
     with tempfile.TemporaryDirectory(prefix="pwgui-fixture-") as tmp:
         work = Path(tmp)
@@ -97,7 +107,8 @@ def run(calc: PwCalculation, pseudo_dir: Path, mpirun: str | None, np: int) -> s
             env["PATH"] = f"{Path(mpirun).parent}{os.pathsep}{env['PATH']}"
         with (work / "pw.out").open("w") as out:
             subprocess.run(command, cwd=work, env=env, stdout=out, stderr=subprocess.DEVNULL)
-        return (work / "pw.out").read_text()
+        xml = xml_path_for(calc, work)
+        return (work / "pw.out").read_text(), xml.read_text() if xml.is_file() else None
 
 
 def check_private(name: str, text: str) -> None:
@@ -112,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mpirun", help="MPI launcher (2 processes); default: serial")
     parser.add_argument("--np", type=int, default=2)
     parser.add_argument("--out", type=Path, default=ROOT / "tests" / "data" / "qe" / "out")
+    parser.add_argument("--xml", type=Path, default=ROOT / "tests" / "data" / "qe" / "xml")
     parser.add_argument("--only", nargs="*", help="case names (default: all)")
     args = parser.parse_args(argv)
     if shutil.which("pw.x") is None:
@@ -123,8 +135,13 @@ def main(argv: list[str] | None = None) -> int:
     for name, make in cases(lib).items():
         if args.only and name not in args.only:
             continue
-        text = run(make(), args.pseudo_dir, args.mpirun, args.np)
+        text, xml = run(make(), args.pseudo_dir, args.mpirun, args.np)
         check_private(name, text)
+        if name in XML_CASES:
+            if xml is None:
+                raise SystemExit(f"{name}: pw.x wrote no data-file-schema.xml.")
+            check_private(f"{name}.xml", xml)
+            (args.xml / f"{name}.xml").write_text(xml)
         (args.out / f"{name}.out").write_text(text)
         done = "JOB DONE" in text
         print(f"{name}: {len(text.splitlines())} lines{'' if done else ' (no JOB DONE)'}")

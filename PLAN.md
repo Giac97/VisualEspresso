@@ -472,6 +472,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - The last project reopens at start by default (a GUI preference). The CLI never reopens
       anything.
 
+22. **M1 acceptance (WP10, 2026-12-15):**
+    - M1's goal is tested twice. In the GUI, a CIF becomes a relaxed structure without a text field,
+      against a replayed real run. With pw.x, a detached vc-relax converges to a pinned lattice.
+    - The tutorial's screenshots come from a real run, and making them is part of the acceptance:
+      it found four layout and camera bugs that no test had seen.
+    - M1 is done except the first CI run, which needs a GitHub repository.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

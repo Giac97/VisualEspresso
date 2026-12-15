@@ -15,8 +15,8 @@ import numpy as np
 from ase import Atoms
 from ase.data import covalent_radii
 from ase.data.colors import jmol_colors
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QAction, QMouseEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import QFileDialog, QLabel, QToolBar, QVBoxLayout, QWidget
 
 from pwgui.gui.theme import tokens
@@ -111,6 +111,10 @@ class StructureView(QWidget):
         self._plotter: Any = None
         self._selection_actor: Any = None
         self._press: QPoint | None = None
+        #: keep the camera framed on resizes until the user rotates, pans or zooms (a view
+        #: created before the layout settles would otherwise stay framed for a tiny widget)
+        self._auto_frame = True
+        self._frame_pending = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -210,8 +214,28 @@ class StructureView(QWidget):
             merged, color=tokens().accent, opacity=0.35, pickable=False, render=False
         )
 
+    def camera_touched(self, _event: QEvent | None = None) -> None:
+        """The user is moving the camera: resizes no longer re-frame it (Reset does)."""
+        self._auto_frame = False
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._auto_frame and self._plotter is not None and not self._frame_pending:
+            # Frame on the next event-loop turn: VTK fits the scene to the render window's
+            # aspect ratio (the width of a tall view too), and the render window is resized
+            # after this widget, so framing now would use the old shape.
+            self._frame_pending = True
+            QTimer.singleShot(0, self._frame_after_resize)
+
+    def _frame_after_resize(self) -> None:
+        self._frame_pending = False
+        if self._auto_frame and self._plotter is not None:
+            self.reset_camera()
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if self._plotter is not None and watched is self._plotter.interactor:
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
+                self.camera_touched(event)
             if (
                 event.type() == QEvent.Type.MouseButtonPress
                 and isinstance(event, QMouseEvent)
@@ -349,6 +373,7 @@ class StructureView(QWidget):
     def reset_camera(self) -> None:
         if self._plotter is None:
             return
+        self._auto_frame = True
         direction, up = default_view(self.atoms)
         self._plotter.view_vector(direction, viewup=up)
         self._plotter.reset_camera()

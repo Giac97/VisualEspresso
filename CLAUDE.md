@@ -86,9 +86,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   prompt that tests patch.
 - `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
-  New geometries (`set_atoms`: trajectory steps, live relax updates, edits) keep the user's camera;
-  it is framed only on the first draw and by Reset, along `default_view()`, which keeps atoms apart
-  on screen (the isometric view stacks diamond Si's two atoms).
+  New geometries (`set_atoms`: trajectory steps, live relax updates, edits) keep the user's camera.
+  It is framed along `default_view()`, which keeps atoms apart on screen (the isometric view stacks
+  diamond Si's two atoms): on the first draw, by Reset, and on resizes until the user moves the
+  camera. Framing after a resize waits one event-loop turn: VTK fits the render window's aspect,
+  which is resized after the widget. Never `camera.zoom()` after `reset_camera()` (it compounds).
 - On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. It first
   probes the X server (libX11 in a child process). After a GNOME Shell restart, a shell's `XAUTHORITY`
   is stale and Qt would abort. The probe then switches to the newest working
@@ -192,8 +194,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   points `PWGUI_CONFIG`, `PWGUI_CACHE_DIR`, `PWGUI_RUNS_DIR` and `PWGUI_PSEUDO_HOME` at temporary paths.
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
-  `PWGUI_FAKE_PAUSE_AT` tune them) instead of QE. Real pw.x tests are
-  `@pytest.mark.qe` under `tests/integration/`.
+  `PWGUI_FAKE_PAUSE_AT` tune them, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
+  Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any
   `QMessageBox` they open (an unpatched `exec()` fails the test; offscreen it would hang).
