@@ -56,6 +56,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--vacuum", type=float, help="box cell-less molecules with this vacuum (Å)")
 
+    inp = sub.add_parser("input", help="build and validate a pw.x input for a structure")
+    inp.add_argument("structure", type=Path, help="structure file (CIF, POSCAR, xyz, pw.in, …)")
+    inp.add_argument("--format", help="file format if it cannot be guessed (ASE name)")
+    inp.add_argument(
+        "--vacuum", type=float, help="box molecules without a cell with this vacuum (Å)"
+    )
+    inp.add_argument(
+        "--pseudo",
+        action="append",
+        default=[],
+        metavar="EL=FILE",
+        help="pseudopotential for an element: file name in the library, md5 or path (repeatable)",
+    )
+    inp.add_argument("--functional", default="PBE", help="preferred functional (default PBE)")
+    inp.add_argument("--kspacing", type=float, default=0.2, help="k-spacing in 1/Å incl. 2π (0.2)")
+    inp.add_argument(
+        "--set",
+        dest="settings",
+        action="append",
+        default=[],
+        metavar="NS.VAR=VALUE",
+        help="set a variable, e.g. system.ecutwfc=50 or starting_magnetization(Fe1)=0.5",
+    )
+    inp.add_argument("-o", "--output", type=Path, help="write here instead of standard output")
+    inp.add_argument("--force", action="store_true", help="write even if there are errors")
+
     pseudo = sub.add_parser("pseudo", help="index and list pseudopotentials")
     psub = pseudo.add_subparsers(dest="action", metavar="ACTION", required=True)
     scan = psub.add_parser("scan", help="(re)index the configured directories (or DIR …)")
@@ -187,6 +213,54 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_input(args: argparse.Namespace) -> int:
+    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+    from pwgui.core.qe.pw_input import PwCalculation
+    from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
+    from pwgui.core.structure.io import read_structure
+
+    s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
+    library = PseudoLibrary(Config.load().effective_pseudo_dirs(), cache=default_cache_path())
+    library.refresh()
+    explicit: dict[str, str] = {}
+    for item in args.pseudo:
+        element, sep, ref = item.partition("=")
+        if not sep or not element or not ref:
+            raise PwguiError(f"--pseudo {item!r}: expected ELEMENT=FILE, e.g. Si=Si.pbe.UPF.")
+        explicit[element] = ref
+    choices = select_pseudos(s, library, explicit, functional=args.functional)
+    for c in choices:
+        how = "given" if c.explicit else "chosen"
+        print(f"{c.element}: {c.info.filename} ({how}; {c.info.describe()})", file=sys.stderr)
+        if not c.explicit and (c.info.functional or "").lower() != args.functional.lower():
+            print(
+                f"note: no {args.functional} pseudopotential for {c.element}; using "
+                f"{c.info.functional or c.info.functional_raw}",
+                file=sys.stderr,
+            )
+    calc = PwCalculation.default_scf(
+        s, {c.element: c.info for c in choices}, kspacing=args.kspacing
+    )
+    calc = apply_settings(calc, args.settings)
+    issues = calc.validate()
+    for issue in issues:
+        print(f"{issue}  ({issue.code})", file=sys.stderr)
+    errors = [i for i in issues if i.level == "error"]
+    if errors and not args.force:
+        print(
+            f"error: {len(errors)} error(s); nothing written (use --force to write anyway).",
+            file=sys.stderr,
+        )
+        return 1
+    text = calc.to_text(force=True)
+    if args.output:
+        args.output.write_text(text)
+        print(f"wrote {args.output}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return 1 if errors else 0
+
+
 def _cmd_pseudo(args: argparse.Namespace) -> int:
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 
@@ -235,6 +309,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_config(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
+        if args.command == "input":
+            return _cmd_input(args)
         if args.command == "pseudo":
             return _cmd_pseudo(args)
         if args.command == "doc":

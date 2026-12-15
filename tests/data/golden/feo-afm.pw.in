@@ -1,0 +1,47 @@
+&CONTROL
+  calculation = 'scf'
+  tstress = .true.
+  tprnfor = .true.
+  outdir = './out'
+  prefix = 'pwgui'
+  pseudo_dir = 'pseudo'
+/
+&SYSTEM
+  ibrav = 0
+  nat = 8
+  ntyp = 3
+  starting_magnetization(1) = 0.25
+  starting_magnetization(2) = 0.0
+  starting_magnetization(3) = -0.25
+  ecutwfc = 64.0
+  ecutrho = 512.0
+  occupations = 'smearing'
+  degauss = 0.01
+  smearing = 'mv'
+  nspin = 2
+/
+&ELECTRONS
+  conv_thr = 8.0d-9
+/
+ATOMIC_SPECIES
+  Fe1    55.845000  Fe.pbe-spn-rrkjus_psl.1.0.0.UPF
+  O      15.999000  O.pbe-n-kjpaw_psl.1.0.0.UPF
+  Fe2    55.845000  Fe.pbe-spn-rrkjus_psl.1.0.0.UPF
+ATOMIC_POSITIONS crystal
+  Fe1     0.0000000000     0.0000000000     0.0000000000
+  O       0.5000000000     0.0000000000     0.0000000000
+  Fe2     0.0000000000     0.5000000000     0.5000000000
+  O       0.5000000000     0.5000000000     0.5000000000
+  Fe2     0.5000000000     0.0000000000     0.5000000000
+  O       0.0000000000     0.0000000000     0.5000000000
+  Fe1     0.5000000000     0.5000000000     0.0000000000
+  O       0.0000000000     0.5000000000     0.0000000000
+K_POINTS automatic
+  5 5 5 0 0 0
+CELL_PARAMETERS angstrom
+      4.3300000000     0.0000000000     0.0000000000
+      0.0000000000     4.3300000000     0.0000000000
+      0.0000000000     0.0000000000     4.3300000000
+HUBBARD {ortho-atomic}
+  U Fe1-3d 4.3
+  U Fe2-3d 4.3

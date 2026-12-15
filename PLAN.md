@@ -316,6 +316,19 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
    (it's per kind, and fractional for values ≤ 1), so the pw.x writer will derive it from the moments and the
    kinds. Cell-less molecules are boxed only when the user asks.
 
+8. **Suggested cutoffs (WP5, 2026-12-15):** a UPF's suggested cutoffs are trusted only when `wfc_cutoff > 0`.
+   ONCVPSP files store a radius in `rho_cutoff`. A missing rho suggestion means dual 4 (NC) or 8 (US/PAW).
+   Files without suggestions use generic fallbacks with a warning. Cutoffs are rounded up and then ecutrho is
+   raised to ≥ 4·ecutwfc. Default pseudo choice: functional, then non-SO, then has cutoffs, then
+   PAW > US > NC, then file name.
+9. **Validation and writing (WP6, 2026-12-15):**
+   - Cutoff warnings compare each file against its own suggestion instead of a blanket
+     "ecutrho ≥ 8·ecutwfc for US/PAW".
+   - `starting_magnetization` is derived per kind from the structure's moments (m / Z_valence).
+   - Explicit settings (`--set`, Expert overrides) win.
+   - The GUI preview is the real writer's output, also when there are errors (`force=True`). Export and
+     Run refuse inputs with errors.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

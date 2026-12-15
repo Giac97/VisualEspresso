@@ -114,3 +114,98 @@ def test_pseudo_scan_and_list(capsys, data_dir, monkeypatch) -> None:
     code, _, err = run(capsys, "pseudo", "list", "Au")
     assert code == 1
     assert "No pseudopotentials for Au" in err
+
+
+def test_input_writes_validated_deterministic_input(
+    capsys, data_dir, monkeypatch, tmp_path
+) -> None:
+    from ase.io import read
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    out = tmp_path / "pw.in"
+    code, _, err = run(capsys, "input", str(cif), "-o", str(out), "--set", "system.ecutwfc=50")
+    assert code == 0, err
+    assert "Si: Si.pbe-n-kjpaw_psl.1.0.0.UPF (chosen;" in err
+    text = out.read_text()
+    assert "  ecutwfc = 50.0\n" in text
+    assert "  ecutrho = 200.0\n" in text  # follows ecutwfc, keeping the default dual 4
+    assert "ibrav = 0" in text
+    code, stdout, _ = run(capsys, "input", str(cif), "--set", "system.ecutwfc=50")
+    assert stdout == text  # deterministic
+    atoms = read(out, format="espresso-in")
+    assert len(atoms) == len(read(cif))
+
+
+def test_input_explicit_pseudo_and_per_kind_setting(capsys, data_dir, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    pw = data_dir / "structures" / "fe-afm.pw.in"
+    code, out, err = run(
+        capsys,
+        "input",
+        str(pw),
+        "--pseudo",
+        "Fe=Fe.pbe-spn-rrkjus_psl.1.0.0.UPF",
+        "--set",
+        "nspin=2",
+        "--set",
+        "starting_magnetization(Fe1)=0.5",
+        "--set",
+        "starting_magnetization(Fe2)=-0.5",
+    )
+    assert code == 0, err
+    assert "(given;" in err
+    assert "starting_magnetization(1) = 0.5\n" in out
+    assert "starting_magnetization(2) = -0.5\n" in out
+
+
+def test_input_exits_nonzero_on_errors(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    out = tmp_path / "pw.in"
+    args = ["input", str(cif), "-o", str(out), "--set", "ecutrho=100"]
+    code, _, err = run(capsys, *args)
+    assert code == 1
+    assert "(cutoff.ecutrho_too_small)" in err
+    assert "nothing written" in err
+    assert not out.exists()
+    code, _, _ = run(capsys, *args, "--force")
+    assert code == 1
+    assert out.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--set", "system.ecutwf=50"], "Did you mean ecutwfc"),
+        (["--set", "nat=3"], "computed by PWGui"),
+        (["--set", "nspin=two"], "expected an integer"),
+        (["--set", "starting_magnetization(Au)=1"], "not a kind of the structure"),
+        (["--set", "ecutwfc"], "expected namelist.variable=value"),
+        (["--pseudo", "Si"], "expected ELEMENT=FILE"),
+        (["--pseudo", "Au=x.UPF"], "not in the structure"),
+        (["--pseudo", "Si=Na.pbe-spn-kjpaw_psl.1.0.0.UPF"], "is a Na pseudopotential"),
+    ],
+)
+def test_input_reports_bad_options(capsys, data_dir, monkeypatch, args, message) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    code, _, err = run(capsys, "input", str(data_dir / "structures" / "si-diamond.cif"), *args)
+    assert code == 1
+    assert message in err
+
+
+def test_input_without_pseudos(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(tmp_path))
+    code, _, err = run(capsys, "input", str(data_dir / "structures" / "si-diamond.cif"))
+    assert code == 1
+    assert "No pseudopotential for Si" in err
+    assert "--pseudo EL=FILE" in err
+
+
+def test_input_notes_functional_fallback(capsys, data_dir, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    _, _, err = run(capsys, "input", str(cif), "--functional", "PBEsol")
+    assert "note: no PBEsol pseudopotential for Si; using PBE" in err
+    _, _, err = run(capsys, "input", str(cif))
+    assert "note:" not in err

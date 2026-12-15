@@ -6,7 +6,6 @@ from ase.build import bulk
 
 from pwgui.config import Config
 from pwgui.core.structure.model import Structure
-from pwgui.gui import _interim
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 
 pytestmark = pytest.mark.gui
@@ -127,12 +126,7 @@ def test_warns_without_launcher(qtbot) -> None:
 # ------------------------------------------------------------------ Expert section
 def issue_codes(d: CalculationSetupDialog) -> set[str]:
     d.refresh()
-    params = d.parameters()
-    codes = {i.code for i in _interim.quick_checks(params, d.pseudos())}
-    texts = [d.issues.item(i).text() for i in range(d.issues.count())]
-    if any("not read for this calculation type" in t for t in texts):
-        codes.add("expert.namelist_not_read")
-    return codes
+    return {i.code for i in d.current_issues}
 
 
 def test_expert_override_wins_and_shows_in_preview(dialog) -> None:
@@ -167,9 +161,9 @@ def test_expert_refuses_managed_and_arrays(dialog, name) -> None:
 
 def test_expert_warns_when_namelist_not_read(dialog) -> None:
     assert dialog.set_override("bfgs_ndim", "3")  # &IONS, not read for scf
-    assert "expert.namelist_not_read" in issue_codes(dialog)
+    assert "schema.namelist_not_read" in issue_codes(dialog)
     dialog.calc_type.setCurrentIndex(dialog.calc_type.findData("relax"))
-    assert "expert.namelist_not_read" not in issue_codes(dialog)
+    assert "schema.namelist_not_read" not in issue_codes(dialog)
 
 
 def test_expert_remove_override(dialog) -> None:
@@ -207,7 +201,9 @@ def test_default_pseudo_and_cutoffs_from_suggestions(dialog) -> None:
     assert dialog.ecutwfc.value() == 44  # 43.7 suggested, rounded up
     assert dialog.ecutrho.value() == 176  # 175 suggested, but QE needs ≥ 4 × ecutwfc
     assert "Suggested by the pseudopotentials: 44 / 175 Ry" in dialog.cutoff_source.text()
-    assert dialog.parameters()["control"]["pseudo_dir"].endswith("pseudo")
+    assert "pseudo_dir" not in dialog.parameters()["control"]  # managed by the writer
+    dialog.refresh()
+    assert f"pseudo_dir = '{dialog.library.dirs[0]}'" in dialog.preview.toPlainText()
     dialog.precision.setCurrentIndex(3)  # Accurate ×1.4
     assert dialog.ecutwfc.value() == 62
 
@@ -218,10 +214,7 @@ def test_pseudo_without_suggestion_uses_fallback_and_warns(dialog) -> None:
     assert (dialog.ecutwfc.value(), dialog.ecutrho.value()) == (60, 240)  # NC fallback
     assert "no suggestion in Si_ONCV_PBE-1.2.upf" in dialog.cutoff_source.text()
     dialog.refresh()
-    texts = [dialog.issues.item(i).text() for i in range(dialog.issues.count())]
-    assert any(
-        t.startswith("Warning: A selected pseudopotential suggests no cutoffs") for t in texts
-    )
+    assert {i.code: i.level for i in dialog.current_issues}["pseudo.cutoff_unknown"] == "warning"
     details = dialog.pseudo_table.item(0, 2).text()
     assert details == "NC · PBE · 4 e⁻"
 
@@ -234,3 +227,36 @@ def test_element_without_pseudo(qtbot) -> None:
     qtbot.addWidget(d)
     assert d.pseudos() == {"Au": ""}
     assert d.selected_pseudos() == {"Au": None}
+
+
+def test_inline_label_shows_most_severe_issue(dialog) -> None:
+    dialog.ecutwfc.setValue(30)  # below the suggestion: warning on system.ecutwfc
+    dialog.ecutrho.setValue(100)  # < 4 × ecutwfc: error on system.ecutrho, plus a warning
+    dialog.refresh()
+    codes = {i.code for i in dialog.current_issues}
+    assert {"cutoff.ecutrho_too_small", "cutoff.below_suggestion"} <= codes
+    assert dialog._issue_labels["system.ecutrho"].text().startswith("Error:")
+
+
+def test_preview_is_the_core_writer_output(dialog) -> None:
+    dialog.refresh()
+    assert dialog.preview.toPlainText() == dialog.calculation().to_text(force=True)
+    assert not [i for i in dialog.current_issues if i.level == "error"]
+    assert dialog.calculation().to_text() == dialog.preview.toPlainText()
+
+
+def test_spin_polarized_sets_starting_magnetization_by_kind(qtbot) -> None:
+    from ase.build import bulk
+
+    atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms.set_initial_magnetic_moments([2.0, -2.0])
+    s = Structure.from_ase(atoms, label="Fe").with_kinds_from_magmoms()
+    d = CalculationSetupDialog(s, Config.load())
+    qtbot.addWidget(d)
+    d.spin.setCurrentIndex(d.spin.findData("collinear"))
+    d.refresh()
+    text = d.preview.toPlainText()
+    assert "nspin = 2" in text
+    assert "starting_magnetization(1) = 0.125" in text  # 2 μB / 16 valence electrons
+    assert "starting_magnetization(2) = -0.125" in text
+    assert "magnetism.no_starting_moment" not in {i.code for i in d.current_issues}

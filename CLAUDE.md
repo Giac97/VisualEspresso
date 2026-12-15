@@ -53,15 +53,15 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   and saved.
 
 ## GUI (`src/pwgui/gui/`)
-- The skeleton was built ahead of the M0 core. **`gui/_interim.py`** holds temporary stand-ins for missing core
-  APIs. Each function names the work package that replaces it (`TODO(M0 WPn)`). When that package lands, delete
-  the stand-in and call core. Never add new logic to `_interim.py`.
+- The GUI calls core for everything: the former `gui/_interim.py` stand-ins were all replaced by M0 WP6.
+  Don't add GUI-side stand-ins for missing core APIs; a missing feature is a disabled `_planned()` action.
 - `main_window.py` holds actions, menus and docks. Features that don't exist yet are **disabled actions whose
   tooltip says "Planned for M…"**, built with `_planned()`. Keep this when adding menus, and enable the action
   when the feature lands.
-- `dialogs/calc_setup.py` produces `parameters()` as a `{namelist: {var: value}}` mapping, the same shape as
-  `PwCalculation.parameters`. Issues are shown inline under the field (keyed by `"namelist.var"`) and in the
-  issues list.
+- `dialogs/calc_setup.py` produces `parameters()` as a `{namelist: {var: value}}` mapping, and `calculation()`
+  wraps it in a core `PwCalculation`. The preview is `to_text(force=True)` and the issues are `validate()`, plus
+  run-setting checks. Issues are shown inline under the field (keyed by `"namelist.var"`, most severe wins) and
+  in the issues list.
 - Design: Fusion style, tokens in `theme.py` (light/dark, one accent, semantic colors ≥ 4.5:1). Use the label
   `role` property (`issue-error`, `muted`, `heading`, …) instead of hard-coded colors. Issue text always carries
   a prefix ("Error:"), so meaning never depends on color alone. Form pages are at most 720 px wide.
@@ -124,6 +124,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos
   aren't available. Keep them seconds-fast: Si 2-atom SCF takes about 4 s on 2 ranks.
 - Round-trip check: generated `pw.in` → `ase.io.read(format="espresso-in")` must reproduce the structure.
+- Golden pw.x inputs live in `tests/data/golden/`. After an intended writer change, regenerate them with
+  `PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py` and review the diff.
 - Every new validation rule gets a positive and a negative test.
 - Bug fixes start with a failing test.
 

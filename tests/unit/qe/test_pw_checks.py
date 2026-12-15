@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One positive and one negative case per validation rule, asserting on ``Issue.code``."""
+
+import dataclasses
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.build import bulk
+
+from pwgui.core.qe.kpoints import KMesh
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
+from pwgui.core.qe.validate import Issue, has_errors
+from pwgui.core.structure.model import Structure
+
+Mutation = Callable[[PwCalculation], PwCalculation]
+
+
+@pytest.fixture(scope="module")
+def lib() -> PseudoLibrary:
+    library = PseudoLibrary([Path(__file__).parents[2] / "data" / "pseudos"])
+    library.refresh()
+    return library
+
+
+@pytest.fixture
+def base(lib) -> PwCalculation:
+    """Si PAW SCF with default settings: no issues at all."""
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    return PwCalculation.default_scf(s, {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")})
+
+
+def codes(calc: PwCalculation) -> set[str]:
+    return {i.code for i in calc.validate()}
+
+
+def with_params(calc: PwCalculation, namelist: str, **values) -> PwCalculation:
+    params = calc.params()
+    params.setdefault(namelist, {}).update(values)
+    return dataclasses.replace(calc, parameters=params)
+
+
+def without(calc: PwCalculation, namelist: str, name: str) -> PwCalculation:
+    params = calc.params()
+    params[namelist].pop(name)
+    return dataclasses.replace(calc, parameters=params)
+
+
+def test_base_is_clean(base) -> None:
+    assert base.validate() == []
+    assert not has_errors([])
+
+
+def test_issue_str_has_prefix() -> None:
+    issue = Issue("warning", "x.y", "Something.", "system.ecutwfc")
+    assert str(issue) == "Warning: Something. [system.ecutwfc]"
+
+
+# (code, positive mutation, negative mutation: a near miss that must not trigger it)
+CASES: list[tuple[str, Mutation, Mutation]] = [
+    (
+        "schema.unknown_namelist",
+        lambda c: with_params(c, "systm", ecutwfc=40.0),
+        lambda c: with_params(c, "SYSTEM", ecutwfc=44.0),
+    ),
+    (
+        "schema.namelist_not_read",
+        lambda c: with_params(c, "ions", ion_dynamics="bfgs"),
+        lambda c: with_params(
+            with_params(c, "control", calculation="relax"), "ions", ion_dynamics="bfgs"
+        ),
+    ),
+    (
+        "schema.bad_name",
+        lambda c: with_params(c, "system", **{"ecut wfc": 1.0}),
+        lambda c: with_params(c, "system", **{"starting_charge(1)": 0.0}),
+    ),
+    (
+        "schema.managed",
+        lambda c: with_params(c, "system", nat=2),
+        lambda c: with_params(c, "system", nbnd=8),
+    ),
+    (
+        "schema.managed",
+        lambda c: with_params(c, "control", pseudo_dir="/tmp"),
+        lambda c: with_params(c, "control", outdir="/tmp"),
+    ),
+    (
+        "schema.unknown_var",
+        lambda c: with_params(c, "system", ecutwf=40.0),
+        lambda c: with_params(c, "system", ecutfock=100.0),
+    ),
+    (
+        "schema.unknown_var",  # right name, wrong namelist
+        lambda c: with_params(c, "control", ecutwfc=40.0),
+        lambda c: c,
+    ),
+    (
+        "schema.not_array",
+        lambda c: with_params(c, "system", **{"nbnd(1)": 8}),
+        lambda c: with_params(c, "system", nbnd=8),
+    ),
+    (
+        "schema.missing_index",
+        lambda c: with_params(c, "system", starting_charge=0.1),
+        lambda c: with_params(c, "system", **{"starting_charge(1)": 0.1}),
+    ),
+    (
+        "schema.index",
+        lambda c: with_params(c, "system", **{"starting_charge(2)": 0.1}),  # ntyp = 1
+        lambda c: with_params(c, "system", **{"starting_charge(1)": 0.1}),
+    ),
+    (
+        "schema.index",
+        lambda c: with_params(c, "electrons", **{"efield_cart(4)": 0.1}),
+        lambda c: with_params(c, "electrons", **{"efield_cart(3)": 0.1}),
+    ),
+    (
+        "schema.type",
+        lambda c: with_params(c, "system", nbnd=8.5),
+        lambda c: with_params(c, "system", ecutwfc=44),  # int is fine for REAL
+    ),
+    (
+        "schema.type",
+        lambda c: with_params(c, "control", tprnfor="yes"),
+        lambda c: with_params(c, "control", tprnfor=False),
+    ),
+    (
+        "schema.option",
+        lambda c: with_params(c, "system", smearing="cold-ish"),
+        lambda c: with_params(c, "system", smearing="cold"),  # documented alias
+    ),
+    (
+        "schema.per_kind_var",
+        lambda c: dataclasses.replace(c, per_kind={"ecutwfc": {"Si": 1.0}}),
+        lambda c: dataclasses.replace(c, per_kind={"starting_charge": {"Si": 0.1}}),
+    ),
+    (
+        "schema.per_kind_duplicate",
+        lambda c: with_params(
+            dataclasses.replace(c, per_kind={"starting_charge": {"Si": 0.1}}),
+            "system",
+            **{"starting_charge(1)": 0.1},
+        ),
+        lambda c: dataclasses.replace(c, per_kind={"starting_charge": {"Si": 0.1}}),
+    ),
+    (
+        "kind.unknown",
+        lambda c: dataclasses.replace(c, per_kind={"starting_charge": {"Ge": 0.1}}),
+        lambda c: dataclasses.replace(c, per_kind={"starting_charge": {"Si": 0.1}}),
+    ),
+    (
+        "kind.unknown",
+        lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Fe", "3d"): 4.0})),
+        lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Si", "3p"): 1.0})),
+    ),
+    (
+        "cutoff.ecutwfc_missing",
+        lambda c: without(c, "system", "ecutwfc"),
+        lambda c: without(c, "system", "ecutrho"),
+    ),
+    (
+        "cutoff.ecutrho_too_small",
+        lambda c: with_params(c, "system", ecutrho=175.0),
+        lambda c: with_params(c, "system", ecutrho=176.0),
+    ),
+    (
+        "cutoff.below_suggestion",
+        lambda c: with_params(c, "system", ecutwfc=35.0, ecutrho=140.0),
+        lambda c: with_params(c, "system", ecutwfc=43.5, ecutrho=175.0),  # rounding slack
+    ),
+    (
+        "smearing.no_degauss",
+        lambda c: without(c, "system", "degauss"),
+        lambda c: without(with_params(c, "system", occupations="fixed"), "system", "degauss"),
+    ),
+    (
+        "magnetism.no_starting_moment",
+        lambda c: with_params(c, "system", nspin=2),
+        lambda c: with_params(c, "system", nspin=2, tot_magnetization=0.0),
+    ),
+    (
+        "magnetism.no_starting_moment",
+        lambda c: dataclasses.replace(
+            with_params(c, "system", nspin=2), per_kind={"starting_magnetization": {"Si": 0.0}}
+        ),
+        lambda c: dataclasses.replace(
+            with_params(c, "system", nspin=2), per_kind={"starting_magnetization": {"Si": 0.2}}
+        ),
+    ),
+    (
+        "pseudo.missing",
+        lambda c: dataclasses.replace(c, pseudos={}),
+        lambda c: c,
+    ),
+]
+
+
+@pytest.mark.parametrize(("code", "positive", "negative"), CASES, ids=[c[0] for c in CASES])
+def test_rule(base, code, positive, negative) -> None:
+    hit = positive(base)
+    issues = [i for i in hit.validate() if i.code == code]
+    assert issues, f"{code} not reported"
+    assert all(i.message.endswith((".", "?")) for i in issues)
+    assert code not in codes(negative(base))
+
+
+def test_pseudo_element_mismatch(base, lib) -> None:
+    na = lib.get("Na.pbe-spn-kjpaw_psl.1.0.0.UPF")
+    assert "pseudo.element_mismatch" in codes(dataclasses.replace(base, pseudos={"Si": na}))
+    assert "pseudo.element_mismatch" not in codes(base)
+
+
+def _nasi(lib, si_name: str) -> PwCalculation:
+    atoms = Atoms("NaSi", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0.5]], cell=[3, 3, 3], pbc=True)
+    return PwCalculation.default_scf(
+        Structure.from_ase(atoms),
+        {"Na": lib.get("Na.pbe-spn-kjpaw_psl.1.0.0.UPF"), "Si": lib.get(si_name)},
+    )
+
+
+def test_pseudo_mixed_functional(lib) -> None:
+    mixed = _nasi(lib, "Si.pbe-n-kjpaw_psl.1.0.0.UPF")
+    o = lib.get("O.pz-us-v1.UPF")
+    atoms = Atoms("NaO", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0.5]], cell=[3, 3, 3], pbc=True)
+    lda_pbe = PwCalculation.default_scf(
+        Structure.from_ase(atoms), {"Na": lib.get("Na.pbe-spn-kjpaw_psl.1.0.0.UPF"), "O": o}
+    )
+    assert "pseudo.mixed_functional" in codes(lda_pbe)
+    assert "pseudo.mixed_functional" not in codes(mixed)
+
+
+def test_pseudo_functional_vs_input_dft(base) -> None:
+    assert "pseudo.functional_vs_input_dft" in codes(
+        with_params(base, "system", input_dft="PBEsol")
+    )
+    assert "pseudo.functional_vs_input_dft" not in codes(
+        with_params(base, "system", input_dft="pbe")
+    )
+
+
+def test_pseudo_spinorbit_needs_full(base, lib) -> None:
+    so = with_params(base, "system", lspinorb=True, noncolin=True)
+    assert "pseudo.spinorbit_needs_full" in codes(so)
+    fe = Structure.from_ase(bulk("Fe", "bcc", a=2.87))
+    full = PwCalculation.default_scf(fe, {"Fe": lib.get("Fe.rel-pbe-spn-kjpaw_psl.1.0.0.UPF")})
+    assert "pseudo.spinorbit_needs_full" not in codes(
+        with_params(full, "system", lspinorb=True, noncolin=True)
+    )
+
+
+def test_pseudo_several_dirs(lib, tmp_path) -> None:
+    calc = _nasi(lib, "Si.pbe-n-kjpaw_psl.1.0.0.UPF")
+    moved = dict(calc.pseudos)
+    moved["Na"] = dataclasses.replace(moved["Na"], path=tmp_path / moved["Na"].filename)
+    split = dataclasses.replace(calc, pseudos=moved)
+    assert "pseudo.several_dirs" in codes(split)
+    assert "pseudo.several_dirs" not in codes(dataclasses.replace(split, pseudo_dir=tmp_path))
+    assert "pseudo.several_dirs" not in codes(calc)
+
+
+def test_pseudo_cutoff_unknown(lib) -> None:
+    oncv = _nasi(lib, "Si_ONCV_PBE-1.2.upf")
+    paw = _nasi(lib, "Si.pbe-n-kjpaw_psl.1.0.0.UPF")
+    issues = [i for i in oncv.validate() if i.code == "pseudo.cutoff_unknown"]
+    assert [i.where for i in issues] == ["kind:Si"]
+    assert issues[0].level == "warning"
+    assert "pseudo.cutoff_unknown" not in codes(paw)
+
+
+def _structure(positions, cell=(10, 10, 10), pbc=True, symbols="Si2") -> Structure:
+    return Structure.from_ase(Atoms(symbols, positions=positions, cell=cell, pbc=pbc))
+
+
+def test_geometry_overlap_and_close_contact(base) -> None:
+    overlap = dataclasses.replace(base, structure=_structure([[0, 0, 0], [0.3, 0, 0]]))
+    close = dataclasses.replace(base, structure=_structure([[0, 0, 0], [1.2, 0, 0]]))
+    bonded = dataclasses.replace(base, structure=_structure([[0, 0, 0], [2.35, 0, 0]]))
+    assert "geometry.overlap" in codes(overlap)
+    assert "geometry.close_contact" not in codes(overlap)  # one issue per pair
+    assert codes(close) >= {"geometry.close_contact"}
+    assert "geometry.overlap" not in codes(close)
+    assert not codes(bonded) & {"geometry.overlap", "geometry.close_contact"}
+    (issue,) = [i for i in overlap.validate() if i.code == "geometry.overlap"]
+    assert issue.where == "site:0"
+
+
+def test_geometry_uses_minimum_image(base) -> None:
+    # 0.2 Å apart across the periodic boundary, 9.8 Å apart in Cartesian coordinates
+    wrapped = dataclasses.replace(base, structure=_structure([[0.1, 0, 0], [9.9, 0, 0]]))
+    assert "geometry.overlap" in codes(wrapped)
+    molecule = dataclasses.replace(
+        base, structure=_structure([[0.1, 0, 0], [9.9, 0, 0]], pbc=False)
+    )
+    assert "geometry.overlap" not in codes(molecule)
+
+
+def test_geometry_self_image(base) -> None:
+    tiny = dataclasses.replace(
+        base, structure=_structure([[0, 0, 0]], cell=(0.4, 5, 5), symbols="Si")
+    )
+    assert "geometry.overlap" in codes(tiny)
+
+
+def test_magnetism_kind_moments_differ(base) -> None:
+    atoms = bulk("Si", "diamond", a=5.431)
+    atoms.set_initial_magnetic_moments([1.0, -1.0])
+    s = Structure.from_ase(atoms)
+    same_kind = dataclasses.replace(base, structure=s)
+    calc = with_params(same_kind, "system", nspin=2)
+    assert "magnetism.kind_moments_differ" in codes(calc)
+    split = dataclasses.replace(
+        calc,
+        structure=s.with_kinds_from_magmoms(),
+        pseudos={"Si1": base.pseudos["Si"], "Si2": base.pseudos["Si"]},
+        per_kind={"starting_magnetization": {"Si1": 0.25, "Si2": -0.25}},
+    )
+    assert "magnetism.kind_moments_differ" not in codes(split)
+    assert not has_errors(split.validate())
+
+
+def test_kpoints_nonperiodic(base) -> None:
+    slab = base.structure.replace(op="slab", pbc=np.array([True, True, False]))
+    bad = dataclasses.replace(base, structure=slab, kpoints=KMesh((4, 4, 4)))
+    good = dataclasses.replace(base, structure=slab, kpoints=KMesh((4, 4, 1)))
+    assert "kpoints.nonperiodic" in codes(bad)
+    assert "kpoints.nonperiodic" not in codes(good)
+
+
+def test_levels(base) -> None:
+    calc = with_params(with_params(base, "system", nat=3), "system", nspin=2)
+    levels = {i.code: i.level for i in calc.validate()}
+    assert levels["schema.managed"] == "error"
+    assert levels["magnetism.no_starting_moment"] == "warning"

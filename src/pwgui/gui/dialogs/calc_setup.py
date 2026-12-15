@@ -15,18 +15,19 @@ live in later sections (progressive disclosure). Every pw.x namelist variable is
 "Expert", generated from QE's own input definitions; overrides set there win over the other
 sections.
 
-The widgets produce ``parameters()``, a ``{namelist: {variable: value}}`` mapping. That mapping has
-the shape of ``PwCalculation.parameters`` (M0 WP6). Preview and validation go through
-:mod:`pwgui.gui._interim` until the core writer and validator exist.
+The widgets produce ``parameters()``, a ``{namelist: {variable: value}}`` mapping, and
+``calculation()`` wraps it with the structure, pseudopotentials and k-points in a core
+:class:`~pwgui.core.qe.pw_input.PwCalculation`: the preview is its ``to_text(force=True)`` and the
+issues are its ``validate()`` plus the run settings checked here (MPI processes, pools).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import shlex
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
@@ -57,20 +58,21 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config
-from pwgui.core.qe.kpoints import mesh_from_spacing
+from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.kpoints import KMesh, mesh_from_spacing
 from pwgui.core.qe.pseudos import (
     PseudoInfo,
     PseudoLibrary,
-    common_directory,
     default_cache_path,
     suggested_cutoffs,
 )
-from pwgui.core.qe.pw_rules import is_managed, namelists_read
+from pwgui.core.qe.pw_input import PwCalculation, pseudos_by_kind, starting_magnetization
+from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
+from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.errors import SchemaError
-from pwgui.gui import _interim
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
 
@@ -143,20 +145,14 @@ def _dspin(
     return box
 
 
-def fortran_literal(value: Any) -> str:
-    """Display form of a namelist value: .true./.false., quoted strings, plain numbers."""
-    if isinstance(value, bool):
-        return ".true." if value else ".false."
-    if isinstance(value, str):
-        return "'" + value.replace("'", "''") + "'"
-    return str(value)
-
-
 def _ispin(lo: int, hi: int, val: int, parent: QWidget) -> QSpinBox:
     box = QSpinBox(parent)
     box.setRange(lo, hi)
     box.setValue(val)
     return box
+
+
+_SEVERITY = {"info": 0, "warning": 1, "error": 2}
 
 
 class CalculationSetupDialog(QDialog):
@@ -183,7 +179,7 @@ class CalculationSetupDialog(QDialog):
             library = PseudoLibrary(config.effective_pseudo_dirs(), cache=default_cache_path())
             library.refresh()
         self.library = library
-        self._cutoff_guess = False
+        self.current_issues: list[Issue] = []
         self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
         self.resize(1260, 780)
@@ -657,7 +653,12 @@ class CalculationSetupDialog(QDialog):
         column.addWidget(self.preview, 1)
         column.addWidget(issues_heading)
         column.addWidget(self.issues)
-        column.addWidget(self._note("Preview only: the validated writer arrives with WP6."))
+        column.addWidget(
+            self._note(
+                "Written by PWGui's pw.x writer. Inputs with errors are shown for reference but "
+                "cannot be exported or run."
+            )
+        )
         return pane
 
     # ================================================================== behavior
@@ -691,7 +692,6 @@ class CalculationSetupDialog(QDialog):
         if not selected:
             text = "No pseudopotentials selected: generic cutoffs."
         self.cutoff_source.setText(f"{text} (×{factor:g} for this level).")
-        self._cutoff_guess = bool(base.missing) or not selected
         self.kspacing.setValue(spacing)
         self.conv_thr.setText(f"{conv * self.structure.nat:.0e}")
 
@@ -721,12 +721,24 @@ class CalculationSetupDialog(QDialog):
     def pseudos(self) -> dict[str, str]:
         return {el: p.filename if p else "" for el, p in self.selected_pseudos().items()}
 
-    def _pseudo_dir(self) -> Path:
-        selected = [p for p in self.selected_pseudos().values() if p is not None]
-        common = common_directory(selected)
-        if common is not None:
-            return common
-        return self.library.dirs[0] if self.library.dirs else Path("./pseudo")
+    def calculation(self) -> PwCalculation:
+        """The core calculation for the current settings (validated by ``validate()``)."""
+        params = self.parameters()
+        selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
+        pseudos = pseudos_by_kind(self.structure, selected)
+        per_kind: dict[str, dict[str, float]] = {}
+        if params["system"].get("nspin") == 2:
+            start = starting_magnetization(self.structure, pseudos)
+            if start:
+                per_kind["starting_magnetization"] = start
+        return PwCalculation(
+            self.structure,
+            pseudos,
+            KMesh(self.kmesh()),
+            params,
+            per_kind,
+            qe_version=self.schema.qe_version if self.schema is not None else None,
+        )
 
     def _on_pseudo_changed(self) -> None:
         self._update_pseudo_details()
@@ -747,7 +759,6 @@ class CalculationSetupDialog(QDialog):
             "title": self.title_edit.text(),
             "prefix": self.prefix_edit.text() or "pwgui",
             "outdir": "./out",
-            "pseudo_dir": str(self._pseudo_dir()),
             "tprnfor": True,
             "tstress": True,
         }
@@ -825,7 +836,7 @@ class CalculationSetupDialog(QDialog):
         self.expert_value.setEnabled(settable)
         self.expert_set.setEnabled(settable)
         current = self.overrides.get(((var.namelist or "").lower(), var.name))
-        self.expert_value.setText("" if current is None else fortran_literal(current))
+        self.expert_value.setText("" if current is None else format_value(current))
         self.expert_value.setPlaceholderText(
             f"default: {var.default_text}" if var.default_text else ""
         )
@@ -879,7 +890,7 @@ class CalculationSetupDialog(QDialog):
             key = QTableWidgetItem(f"&{namelist.upper()} {name}")
             key.setData(Qt.ItemDataRole.UserRole, (namelist, name))
             table.setItem(row, 0, key)
-            table.setItem(row, 1, QTableWidgetItem(fortran_literal(value)))
+            table.setItem(row, 1, QTableWidgetItem(format_value(value)))
         table.resizeColumnToContents(0)
 
     def _selected_override(self) -> tuple[str, str] | None:
@@ -922,59 +933,27 @@ class CalculationSetupDialog(QDialog):
         return f"{launcher}{shlex.quote(program)}{pools} -in pw.in > pw.out"
 
     def refresh(self) -> None:
-        params = self.parameters()
         mesh = self.kmesh()
-        pseudos = self.pseudos()
         self.kmesh_label.setText(f"{mesh[0]} × {mesh[1]} × {mesh[2]}  (Γ-centered)")
         self.command_label.setText(self.command())
-        self.preview.setPlainText(
-            _interim.format_preview(self.structure.to_ase(), params, mesh, pseudos)
-        )
-
-        issues = list(_interim.quick_checks(params, pseudos))
-        if self._cutoff_guess:
-            issues.append(
-                _interim.Issue(
-                    "warning",
-                    "pseudo.cutoff_unknown",
-                    "A selected pseudopotential suggests no cutoffs, so generic values are used. "
-                    "Check its documentation or run a cutoff convergence test.",
-                    "system.ecutwfc",
-                )
-            )
-        if isinstance(params["electrons"]["conv_thr"], str):
-            issues.append(
-                _interim.Issue(
-                    "error",
-                    "scf.conv_thr_invalid",
-                    "conv_thr must be a number, e.g. 1e-9.",
-                    "electrons.conv_thr",
-                )
-            )
+        calc = self.calculation()
+        self.preview.setPlainText(calc.to_text(force=True))
+        issues = calc.validate()
+        for k, issue in enumerate(issues):
+            if issue.code == "schema.namelist_not_read":  # only possible through overrides
+                issues[k] = dataclasses.replace(issue, where="expert.overrides")
         if self.npool.value() > self.nprocs.value():
             issues.append(
-                _interim.Issue(
+                Issue(
                     "error",
                     "resources.npool_exceeds_nprocs",
                     "k-point pools cannot exceed the number of MPI processes.",
                     "resources.npool",
                 )
             )
-        read = {n.lower() for n in namelists_read(params)}
-        for namelist, name in sorted(self.overrides):
-            if namelist not in read:
-                issues.append(
-                    _interim.Issue(
-                        "warning",
-                        "expert.namelist_not_read",
-                        f"&{namelist.upper()} is not read for this calculation type, so the "
-                        f"override of {name} has no effect. Remove it or change the calculation.",
-                        "expert.overrides",
-                    )
-                )
         if self.nprocs.value() > 1 and not self.config.mpirun:
             issues.append(
-                _interim.Issue(
+                Issue(
                     "warning",
                     "resources.no_mpi_launcher",
                     "No MPI launcher is configured, so pw.x would run serially. Set the launcher "
@@ -982,21 +961,24 @@ class CalculationSetupDialog(QDialog):
                     "resources.nprocs",
                 )
             )
+        self.current_issues = issues
         self._show_issues(issues)
 
-    def _show_issues(self, issues: list[_interim.Issue]) -> None:
+    def _show_issues(self, issues: list[Issue]) -> None:
         for label in self._issue_labels.values():
             label.hide()
         self.issues.clear()
-        prefix = {"error": "Error", "warning": "Warning", "info": "Note"}
+        shown: dict[str, int] = {}  # label key → severity of the issue it shows
         for issue in issues:
-            text = f"{prefix[issue.level]}: {issue.message}"
+            text = f"{LEVEL_PREFIX[issue.level]}: {issue.message}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, issue.where)
             self.issues.addItem(item)
-            where = "pseudos" if (issue.where or "").startswith("kind:") else issue.where
-            target = self._issue_labels.get(where or "")
-            if target is not None:
+            where = "pseudos" if (issue.where or "").startswith("kind:") else (issue.where or "")
+            target = self._issue_labels.get(where)
+            severity = _SEVERITY[issue.level]
+            if target is not None and severity > shown.get(where, -1):  # most severe wins
+                shown[where] = severity
                 target.setText(text)
                 target.setProperty("role", f"issue-{issue.level}")
                 target.style().unpolish(target)
@@ -1004,9 +986,8 @@ class CalculationSetupDialog(QDialog):
                 target.show()
         if not issues:
             self.issues.addItem("No issues found.")
-        has_errors = any(i.level == "error" for i in issues)
         self.copy_button.setToolTip(
-            "Copy the previewed input" + (" (has errors)" if has_errors else "")
+            "Copy the previewed input" + (" (has errors)" if has_errors(issues) else "")
         )
 
     def _jump_to_issue(self, item: QListWidgetItem) -> None:
