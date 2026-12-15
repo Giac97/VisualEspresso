@@ -32,7 +32,10 @@ PWGUI_TEST_PSEUDO_DIR=~/.cache/pwgui-test-pseudo pytest -m qe
 ```
 
 After an intended change to the pw.x writer, regenerate the golden inputs and review the diff:
-`PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py`.
+`PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py tests/unit/qe/test_options.py`.
+
+The pw.out fixtures are real runs: `python tools/make_pw_out_fixtures.py PSEUDO_DIR --mpirun …` regenerates
+them (`--only NAME` for one). Update the values pinned in `tests/unit/qe/test_pw_out.py` afterwards.
 
 CI runs all of this: lint, a schema freshness check, unit and GUI tests on Python 3.11–3.13, and the
 integration tests with conda-forge `qe` and Open MPI.

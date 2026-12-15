@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from pwgui.core.qe.pw_out import IonicStep, read_pw_out
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
 from pwgui.units import BOHR_ANG, HA_BOHR3_TO_GPA, HA_BOHR_TO_EV_ANG, HA_EV
@@ -49,6 +50,7 @@ class PwResults:
     site_magnetizations: tuple[float, ...] | None  # μB, per atom (integrated on spheres)
     wall_time_s: float | None
     structure: Structure  # final structure (kinds from the XML species names)
+    steps: tuple[IonicStep, ...] = ()  # every converged SCF, from pw.out (if it was given)
 
     @property
     def pressure_gpa(self) -> float | None:
@@ -75,6 +77,8 @@ class PwResults:
         lines = [f"Total energy   {self.energy_ev:.8f} eV ({self.energy_ev / HA_EV * 2:.8f} Ry)"]
         if not self.converged:
             lines.append("SCF NOT converged: the values below are not reliable.")
+        if len(self.steps) > 1:
+            lines.append(f"Ionic steps    {len(self.steps)} SCF cycles")
         if self.fermi_ev is not None and self.homo_ev is None:
             lines.append(f"Fermi energy   {self.fermi_ev:.4f} eV")
         if self.homo_ev is not None:
@@ -119,8 +123,13 @@ def _matrix(node: ET.Element | None, rows: int) -> NDArray[np.float64] | None:
     return values.reshape(rows, 3)
 
 
-def read_pw_xml(path: str | Path, pbc: Sequence[bool] | None = None) -> PwResults:
-    """Read pw.x's ``data-file-schema.xml``. ``pbc`` defaults to fully periodic."""
+def read_pw_xml(
+    path: str | Path, pbc: Sequence[bool] | None = None, pw_out: str | Path | None = None
+) -> PwResults:
+    """Read pw.x's ``data-file-schema.xml``. ``pbc`` defaults to fully periodic.
+
+    With ``pw_out`` (the run's pw.out), :attr:`PwResults.steps` lists every converged SCF of a
+    relaxation; the final values still come from the XML."""
     path = Path(path)
     try:
         root = ET.parse(path).getroot()
@@ -178,6 +187,7 @@ def read_pw_xml(path: str | Path, pbc: Sequence[bool] | None = None) -> PwResult
         site_magnetizations=sites,
         wall_time_s=float(total_wall.text) if total_wall is not None and total_wall.text else None,
         structure=structure,
+        steps=read_pw_out(pw_out).steps if pw_out is not None else (),
     )
 
 

@@ -197,3 +197,22 @@ def test_record_result_from_other_structure_keeps_outcome(tmp_path, lib) -> None
         assert "final_structure_id" not in record.results
         assert "8 atoms" in record.results["note"]
         assert len(p.list_structures()) == 1
+
+
+def test_record_result_keeps_diagnoses_and_steps(tmp_path, calc) -> None:
+    import shutil
+
+    with Project.create(tmp_path / "p") as p:
+        cid = p.add_calculation(calc)
+        work = p.calc_dir(cid)
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copy(DATA / "qe" / "out" / "si-relax-nstep.out", work / "pw.out")
+        results = read_pw_xml(DATA / "qe" / "xml" / "si-scf.xml", pw_out=work / "pw.out")
+        p.record_result(cid, _run_result(work), results)  # diagnoses read from pw.out
+        data = p.get_calculation(cid).results
+        assert [d["code"] for d in data["diagnoses"]] == ["relax.max_steps"]
+        assert len(data["steps"]) == 2
+        assert data["steps"][0]["max_force_ev_ang"] > data["steps"][1]["max_force_ev_ang"]
+        other = p.add_calculation(calc)
+        p.record_result(other, _run_result(p.calc_dir(other)), None, diagnoses=[])
+        assert p.get_calculation(other).results["diagnoses"] == []

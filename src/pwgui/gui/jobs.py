@@ -22,6 +22,7 @@ from PySide6.QtCore import QObject, Signal
 
 from pwgui.config import Config, default_runs_dir
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_out import Diagnosis, diagnose_run
 from pwgui.core.qe.results import PwResults, read_pw_xml
 from pwgui.core.run.local import RunResult, RunSpec, run_pw
 from pwgui.errors import PwguiError
@@ -48,6 +49,8 @@ class Job:
     elapsed_s: float | None = None
     run: RunResult | None = None
     results: PwResults | None = None
+    #: why the run failed or did not converge (core diagnosis, computed off the GUI thread)
+    diagnoses: list[Diagnosis] = field(default_factory=list)
     message: str = ""  # one-line outcome
     output: list[str] = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -132,7 +135,7 @@ class JobManager(QObject):
         self.job_changed.emit(job)
         config = self.config
 
-        def work() -> tuple[RunResult, PwResults | None, str | None]:
+        def work() -> tuple[RunResult, PwResults | None, str | None, list[Diagnosis]]:
             result = run_pw(
                 job.calc,
                 job.workdir,
@@ -141,22 +144,32 @@ class JobManager(QObject):
                 on_line=lambda line: self.job_output.emit(job, line),
                 cancel=job.cancel,
             )
+            diagnoses = diagnose_run(result)
             if result.xml_path is None:
-                return result, None, None
+                return result, None, None, diagnoses
             try:
-                return result, read_pw_xml(result.xml_path, pbc=job.calc.structure.pbc), None
+                results = read_pw_xml(
+                    result.xml_path, pbc=job.calc.structure.pbc, pw_out=result.stdout_path
+                )
             except PwguiError as exc:
-                return result, None, str(exc)
+                return result, None, str(exc), diagnoses
+            return result, results, None, diagnoses
 
         run_in_background(
             work, lambda out: self._finished(job, *out), lambda exc: self._error(job, exc), self
         )
 
     def _finished(
-        self, job: Job, result: RunResult, results: PwResults | None, xml_error: str | None
+        self,
+        job: Job,
+        result: RunResult,
+        results: PwResults | None,
+        xml_error: str | None,
+        diagnoses: list[Diagnosis],
     ) -> None:
         job.run = result
         job.results = results
+        job.diagnoses = diagnoses
         job.elapsed_s = result.elapsed_s
         job.status = result.status
         job.message = result.summary()
@@ -181,6 +194,8 @@ class JobManager(QObject):
                 job.message,
                 result.stdout_path,
             )
+        for d in diagnoses:
+            log.warning("Job %d: %s Fix: %s [%s]", job.id, d.message, d.suggestion, d.code)
         self.job_changed.emit(job)
         self._start_next()
 

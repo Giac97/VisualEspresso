@@ -761,7 +761,7 @@ class MainWindow(QMainWindow):
             if job.status == "running":
                 project.set_status(calc_id, "running")
             elif job.run is not None:
-                project.record_result(calc_id, job.run, job.results)
+                project.record_result(calc_id, job.run, job.results, job.diagnoses)
             else:  # removed from the queue, or the run could not start
                 project.set_status(calc_id, "cancelled" if job.status == "cancelled" else "failed")
         except (PwguiError, OSError, sqlite3.Error) as exc:

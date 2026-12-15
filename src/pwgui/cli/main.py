@@ -458,6 +458,7 @@ def _run_and_report(
     echo: Callable[[str], None] | None,
     project: Project | None,
 ) -> int:
+    from pwgui.core.qe.pw_out import diagnose_run
     from pwgui.core.qe.results import read_pw_xml
     from pwgui.core.run.local import run_pw
 
@@ -478,12 +479,15 @@ def _run_and_report(
         return 130
     results = None
     if result.ok and result.xml_path is not None:
-        results = read_pw_xml(result.xml_path, pbc=calc.structure.pbc)
+        results = read_pw_xml(result.xml_path, pbc=calc.structure.pbc, pw_out=result.stdout_path)
+    diagnoses = diagnose_run(result)
     if project is not None and calc_id is not None:
-        project.record_result(calc_id, result, results)
+        project.record_result(calc_id, result, results, diagnoses)
     print(f"command: {shlex.join(result.command)}", file=sys.stderr)
     for note in result.notes:
         print(f"warning: {note}", file=sys.stderr)
+    for d in diagnoses:
+        print(f"diagnosis: {d.message} [{d.code}]\n  fix: {d.suggestion}", file=sys.stderr)
     if not result.ok:
         print(f"error: pw.x {result.summary()} (see {result.stdout_path})", file=sys.stderr)
         return 1

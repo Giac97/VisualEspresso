@@ -13,7 +13,7 @@ import datetime as _dt
 import json
 import sqlite3
 import uuid as _uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -25,6 +25,7 @@ from pwgui import __version__
 from pwgui.core.project.db import ProjectError, connect
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_out import Diagnosis, diagnose_run
 from pwgui.core.qe.results import PwResults
 from pwgui.core.run.local import RunResult
 from pwgui.core.structure.model import Structure
@@ -73,7 +74,9 @@ class CalculationRecord:
         return None if value is None else float(value)
 
 
-def results_to_dict(run: RunResult, results: PwResults | None) -> dict[str, Any]:
+def results_to_dict(
+    run: RunResult, results: PwResults | None, diagnoses: Sequence[Diagnosis] = ()
+) -> dict[str, Any]:
     """JSON summary of a run (what the project keeps; the full output stays in the workdir)."""
     data: dict[str, Any] = {
         "run_status": run.status,
@@ -81,6 +84,9 @@ def results_to_dict(run: RunResult, results: PwResults | None) -> dict[str, Any]
         "returncode": run.returncode,
         "elapsed_s": round(run.elapsed_s, 3),
         "command": list(run.command),
+        "diagnoses": [
+            {"code": d.code, "message": d.message, "suggestion": d.suggestion} for d in diagnoses
+        ],
     }
     if results is not None:
         data.update(
@@ -104,6 +110,15 @@ def results_to_dict(run: RunResult, results: PwResults | None) -> dict[str, Any]
             if results.site_magnetizations is None
             else list(results.site_magnetizations),
             wall_time_s=results.wall_time_s,
+            steps=[
+                {
+                    "energy_ev": s.energy_ev,
+                    "max_force_ev_ang": s.max_force_ev_ang,
+                    "pressure_gpa": s.pressure_gpa,
+                    "scf_iterations": s.scf_iterations,
+                }
+                for s in results.steps
+            ],
         )
     return data
 
@@ -281,11 +296,19 @@ class Project:
         if cur.rowcount == 0:
             raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
 
-    def record_result(self, calc_id: str, run: RunResult, results: PwResults | None) -> None:
+    def record_result(
+        self,
+        calc_id: str,
+        run: RunResult,
+        results: PwResults | None,
+        diagnoses: Sequence[Diagnosis] | None = None,
+    ) -> None:
         """Store the outcome of a run. The final structure (if any) is added as a child of the
-        input structure."""
+        input structure. ``diagnoses`` default to :func:`~pwgui.core.qe.pw_out.diagnose_run`."""
         record = self.get_calculation(calc_id)
-        data = results_to_dict(run, results)
+        if diagnoses is None:
+            diagnoses = diagnose_run(run)
+        data = results_to_dict(run, results, diagnoses)
         original = self.get_structure(record.structure_id)
         if results is not None and results.structure.nat != original.nat:
             data["note"] = (

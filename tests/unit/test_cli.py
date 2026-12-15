@@ -236,6 +236,8 @@ def test_run_failure(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     assert code == 1
     assert "error: pw.x failed: Error in routine cdiaghg" in err
     assert "Program PWSCF" in err  # output echoed without -q
+    assert "[scf.cholesky]" in err  # diagnosis from the CRASH file
+    assert "fix: " in err
 
 
 def test_run_refuses_errors_and_missing_pw_x(capsys, data_dir, monkeypatch, tmp_path) -> None:

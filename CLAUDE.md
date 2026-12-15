@@ -105,6 +105,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 ## Quantum ESPRESSO gotchas (learned the hard way, don't relearn them)
 - Write cells with **`ibrav=0`** plus `CELL_PARAMETERS angstrom`, positions in `crystal` with ≥ 10 decimals.
   pw.x detects symmetry itself; too few digits break symmetry detection.
+- **Parse pw.out by its message texts** (the `WRITE` formats in QE's sources), not by layout. Every converged SCF
+  starts with `!` (`!!` for hybrids). pw.x echoes geometry in the header with only 6 decimals, so
+  `ATOMIC_POSITIONS`/`CELL_PARAMETERS` cards (9–10 decimals) win. QE 7.5 says `too few bands`; "too many
+  bands are occupied" no longer exists.
 - **`data-file-schema.xml` is in Hartree atomic units** (Ha, Ha/bohr, Ha/bohr³), while `pw.out` prints Ry. Don't mix them.
 - **QE's stress sign is the opposite of ASE's** (QE: positive = compressive, P = trace/3). `PwResults.stress_gpa`
   uses ASE's convention; `pressure_gpa` is QE's P.
@@ -154,6 +158,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   aren't available. Keep them seconds-fast: Si 2-atom SCF takes about 4 s on 2 ranks.
 - The sample XMLs in `tests/data/qe/xml/` are real pw.x outputs made with a relative `pseudo_dir` (no local paths).
   When regenerating them, keep it that way and update the pinned pw.out numbers in `test_results.py`.
+- The pw.out fixtures in `tests/data/qe/out/` are real pw.x 7.5 runs made by `tools/make_pw_out_fixtures.py`
+  (relative `pseudo_dir`; it refuses to write outputs that contain your home path or host name). After
+  regenerating them, update the values pinned in `test_pw_out.py`.
+- Run diagnoses (`core/qe/pw_out.py` `diagnose`) are `Diagnosis(code, message, suggestion)`. Tests assert on
+  the code. Each code has a test from a real output or from pw.x's exact message text (taken from the QE
+  sources, not invented).
 - Round-trip check: generated `pw.in` → `ase.io.read(format="espresso-in")` must reproduce the structure.
 - Golden pw.x inputs live in `tests/data/golden/`. After an intended writer change, regenerate them with
   `PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py` and review the diff.

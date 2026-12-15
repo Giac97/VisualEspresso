@@ -135,6 +135,7 @@ def test_failed_job(qtbot, fake_env, dialog, tmp_path, monkeypatch, caplog) -> N
     assert job.status == "failed"
     assert "cdiaghg" in job.message
     assert any("cdiaghg" in r.getMessage() for r in caplog.records)
+    assert [d.code for d in job.diagnoses] == ["scf.cholesky"]
 
 
 def test_job_that_cannot_start(qtbot, dialog, tmp_path) -> None:

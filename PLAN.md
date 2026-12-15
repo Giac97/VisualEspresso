@@ -178,8 +178,9 @@ Other defaults:
   Fermi level, forces, stress, magnetization, symmetries. The XML is more robust than scraping stdout.
 - **Post-processing:** `bands.x`/`projwfc.x` outputs (including `pdos_atm*` files), `dos.x`, `matdyn` `.freq`/`.dos`,
   cube/XSF volumes, `neb.x` `.dat`/`.path`, MD trajectories.
-- **Error classification:** SCF not converged, BFGS failure, `S matrix not positive definite`, `too many bands
-  are occupied`, walltime, out of memory, missing pseudo. Each class maps to an automatic restart handler (§3.6).
+- **Error classification:** SCF not converged, BFGS failure, `S matrix not positive definite`, `too few bands`
+  (QE 7.5's wording), walltime, out of memory, missing pseudo, MPI launcher. Each class maps to an automatic
+  restart handler (§3.6). As built in M1 WP2: `core/qe/pw_out.py` `diagnose()`.
 
 ### 3.6 Workflow engine and recipes
 - **Model:** a *Workflow* is a DAG of *Tasks*. A task has a typed input (structure, parameters, parent outputs) and a

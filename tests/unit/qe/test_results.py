@@ -96,3 +96,15 @@ def test_not_converged_flag(tmp_path, xml_dir) -> None:
     r = read_pw_xml(path)
     assert not r.converged
     assert "SCF NOT converged" in r.summary_lines()[1]
+
+
+def test_steps_from_pw_out(xml_dir, data_dir) -> None:
+    """With the run's pw.out, the results list every converged SCF (final values from the XML)."""
+    out = data_dir / "qe" / "out" / "si-relax.out"
+    r = read_pw_xml(xml_dir / "si-scf.xml", pw_out=out)
+    assert len(r.steps) == 4
+    assert r.steps[-1].max_force_ev_ang < r.steps[0].max_force_ev_ang
+    assert "Ionic steps    4 SCF cycles" in r.summary_lines()
+    plain = read_pw_xml(xml_dir / "si-scf.xml")
+    assert plain.steps == ()
+    assert not any(line.startswith("Ionic steps") for line in plain.summary_lines())
