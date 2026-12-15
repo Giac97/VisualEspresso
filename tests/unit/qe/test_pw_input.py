@@ -269,6 +269,27 @@ def test_json_kpoint_variants(lib) -> None:
         assert again.to_text() == calc.to_text()
 
 
+def test_json_with_resolved_pseudos(lib, tmp_path) -> None:
+    """Pseudopotentials given by kind (a workflow's supervisor has no library): still checked
+    by md5, and a kind without one is an error."""
+    import shutil
+
+    from pwgui.errors import PseudoError
+
+    calc = cases(lib)["si-paw"]
+    data = calc.to_dict()
+    again = PwCalculation.from_dict(data, calc.structure, dict(calc.pseudos))
+    assert again.to_text() == calc.to_text()
+    edited = tmp_path / calc.pseudos["Si"].filename
+    shutil.copy(calc.pseudos["Si"].path, edited)
+    edited.write_text(edited.read_text() + "\n<!-- edited -->\n")
+    moved = {"Si": dataclasses.replace(calc.pseudos["Si"], path=edited, md5=None)}
+    with pytest.raises(PseudoError, match="differs from the file this calculation used"):
+        PwCalculation.from_dict(data, calc.structure, moved)
+    with pytest.raises(PseudoError, match="kind Si"):
+        PwCalculation.from_dict(data, calc.structure, {})
+
+
 def test_json_detects_changed_pseudo_and_structure(lib, tmp_path) -> None:
     import shutil
 

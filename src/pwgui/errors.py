@@ -40,3 +40,7 @@ class ValidationError(PwguiError):
     def __init__(self, message: str, issues: Sequence[Any] = ()) -> None:
         super().__init__(message)
         self.issues = tuple(issues)
+
+
+class WorkflowError(PwguiError):
+    """A workflow that cannot be built, stored or run as described."""

@@ -212,13 +212,17 @@ def submit(
             "targets": run_targets(calc.params()).to_dict(),
         },
     )
-    env = run_environment(cfg, spec)
+    return LocalJob(workdir, start_supervisor(workdir, run_environment(cfg, spec)))
+
+
+def start_supervisor(workdir: Path, env: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    """Start the detached supervisor of the job in ``workdir`` (its job file is written)."""
     try:
         with (workdir / SUPERVISOR_LOG).open("wb") as log:
-            proc = subprocess.Popen(
+            return subprocess.Popen(
                 supervisor_command(workdir),
                 cwd=workdir,
-                env=env,
+                env=dict(env),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
@@ -227,7 +231,6 @@ def submit(
             )
     except OSError as exc:
         raise RunError(f"Cannot start the job supervisor: {exc.strerror or exc}.") from exc
-    return LocalJob(workdir, proc)
 
 
 class LocalJob:
@@ -350,44 +353,52 @@ class LocalJob:
         state = self.status()
         if state not in FINAL_STATES:
             raise RunError(f"The job in {self.workdir} is still {state}.")
-        info = self.info()
-        workdir = self.workdir
-        started, finished = info.get("started"), info.get("finished")
-        elapsed = float(finished) - float(started) if started and finished else 0.0
-        crash = workdir / "CRASH"
-        crash_message = (
-            _crash_message(crash.read_text(errors="replace")) if crash.exists() else None
+        return run_result(self.workdir, self.info(), state)
+
+
+def run_result(
+    workdir: Path,
+    info: Mapping[str, Any],
+    state: JobState,
+    output: str = OUTPUT_NAME,
+    error: str = ERROR_NAME,
+) -> RunResult:
+    """The outcome of a finished run in ``workdir``, from its job record ``info`` (the job file,
+    or a workflow step's entry in it)."""
+    started, finished = info.get("started"), info.get("finished")
+    elapsed = float(finished) - float(started) if started and finished else 0.0
+    crash = workdir / "CRASH"
+    crash_message = _crash_message(crash.read_text(errors="replace")) if crash.exists() else None
+    stderr_path = workdir / error
+    stderr_text = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
+    stderr_message = _first_error_line(stderr_text) or info.get("error")
+    xml = workdir / str(info.get("xml", ""))
+    notes: list[str] = []
+    if info.get("serial_fallback"):
+        notes.append(
+            f"No MPI launcher is configured: ran serially instead of on {info.get('nprocs')} "
+            "processes."
         )
-        stderr_path = workdir / ERROR_NAME
-        stderr_text = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
-        stderr_message = _first_error_line(stderr_text) or info.get("error")
-        xml = workdir / str(info.get("xml", ""))
-        notes: list[str] = []
-        if info.get("serial_fallback"):
-            notes.append(
-                f"No MPI launcher is configured: ran serially instead of on {info.get('nprocs')} "
-                "processes."
-            )
-        if state == "interrupted":
-            notes.append(
-                "The job's supervisor stopped before the run ended (computer restarted or process "
-                "killed); pw.out has the output up to that point."
-            )
-        status: Status = state  # type: ignore[assignment]
-        return RunResult(
-            status=status,
-            returncode=info.get("returncode"),
-            workdir=workdir,
-            command=tuple(info.get("command", ())),
-            elapsed_s=elapsed,
-            stdout_path=workdir / OUTPUT_NAME,
-            stderr_path=stderr_path,
-            xml_path=xml if info.get("xml") and xml.is_file() else None,
-            crash_message=crash_message,
-            stderr_message=stderr_message if state in ("failed", "interrupted") else None,
-            serial_fallback=bool(info.get("serial_fallback")),
-            notes=tuple(notes),
+    if state == "interrupted":
+        notes.append(
+            "The job's supervisor stopped before the run ended (computer restarted or process "
+            f"killed); {output} has the output up to that point."
         )
+    status: Status = state  # type: ignore[assignment]
+    return RunResult(
+        status=status,
+        returncode=info.get("returncode"),
+        workdir=workdir,
+        command=tuple(info.get("command", ())),
+        elapsed_s=elapsed,
+        stdout_path=workdir / output,
+        stderr_path=stderr_path,
+        xml_path=xml if info.get("xml") and xml.is_file() else None,
+        crash_message=crash_message,
+        stderr_message=stderr_message if state in ("failed", "interrupted") else None,
+        serial_fallback=bool(info.get("serial_fallback")),
+        notes=tuple(notes),
+    )
 
 
 def spec_to_dict(spec: RunSpec) -> dict[str, Any]:
@@ -425,9 +436,17 @@ def check_job(
 
 
 def attach(workdir: Path) -> LocalJob | None:
-    """The job in ``workdir``, if it has a job file (running or finished)."""
+    """The job in ``workdir``, if it has a job file (running or finished): a
+    :class:`~pwgui.core.run.workflow.WorkflowJob` for a workflow."""
     workdir = Path(workdir)
-    return LocalJob(workdir) if read_job(workdir) is not None else None
+    info = read_job(workdir)
+    if info is None:
+        return None
+    if info.get("kind") == "workflow":
+        from pwgui.core.run.workflow import WorkflowJob
+
+        return WorkflowJob(workdir)
+    return LocalJob(workdir)
 
 
 def run_pw(
@@ -513,8 +532,10 @@ __all__ = [
     "collect",
     "run_environment",
     "run_pw",
+    "run_result",
     "spec_from_dict",
     "spec_to_dict",
+    "start_supervisor",
     "submit",
     "xml_path_for",
 ]

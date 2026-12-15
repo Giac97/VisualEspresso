@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Detached workflows with the fake QE programs: order, directories, failures, cancellation,
+relaxation roots and reattaching."""
+
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.options import CalcOptions, build_pw
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.qe.results import read_pw_xml
+from pwgui.core.run.local import RunSpec, attach
+from pwgui.core.run.workflow import WorkflowJob, copy_outdir, submit_workflow
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.errors import RunError, ValidationError
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+
+DATA = Path(__file__).parents[2] / "data"
+PROPERTIES = ["bands", "dos", "pdos", "charge_density"]
+
+
+@pytest.fixture
+def lib() -> PseudoLibrary:
+    library = PseudoLibrary([DATA / "pseudos"])
+    library.refresh()
+    return library
+
+
+def si_calc(lib, **options):
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    return build_pw(s, {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, CalcOptions(**options))
+
+
+@pytest.fixture
+def cfg(fake_qe) -> Config:
+    return Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+
+
+def wait_for(predicate, timeout=20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.05)
+
+
+def test_every_step_runs_in_its_directory(lib, cfg, tmp_path) -> None:
+    wf = plan_workflow(si_calc(lib), PROPERTIES)
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=2))
+    assert job.wait(timeout_s=30) == "done"
+    assert job.step_states() == {
+        "scf": "done",
+        "bands": "done",
+        "nscf": "done",
+        "dos": "done",
+        "pdos": "done",
+        "density": "done",
+    }
+    steps = tmp_path / "wf" / "steps"
+    assert "K_POINTS crystal_b" in (steps / "bands" / "pw.in").read_text()
+    assert (steps / "bands" / "out" / "pwgui.save" / "data-file-schema.xml").is_file()
+    assert (steps / "dos" / "pwgui.dos").is_file()
+    assert (steps / "pdos" / "pwgui.pdos_tot").is_file()
+    assert (steps / "density" / "pwgui.plot0.cube").is_file()
+    assert (steps / "dos" / "dos.out").read_text().endswith("JOB DONE.\n")
+    result = job.step_result("dos")
+    assert result is not None
+    assert result.ok
+    assert result.stdout_path == steps / "dos" / "dos.out"
+    nscf = job.step_result("nscf")
+    assert nscf is not None
+    assert nscf.xml_path == steps / "nscf" / "out" / "pwgui.save" / "data-file-schema.xml"
+    commands = {n: e["command"] for n, e in job.info()["steps"].items()}
+    assert commands["scf"][0].endswith("mpirun")
+    assert not commands["dos"][0].endswith("mpirun")  # dos.x runs serially
+    assert commands["pdos"][-2:] == ["-in", "projwfc.in"]
+    assert job.current_step() is None
+    with pytest.raises(RunError, match="step_result"):
+        job.result()
+
+
+def test_a_failed_step_skips_its_descendants_only(lib, cfg, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "nscf")
+    job = submit_workflow(plan_workflow(si_calc(lib), PROPERTIES), tmp_path / "wf", cfg)
+    assert job.wait(timeout_s=30) == "failed"
+    assert job.step_states() == {
+        "scf": "done",
+        "bands": "done",
+        "nscf": "failed",
+        "dos": "skipped",
+        "pdos": "skipped",
+        "density": "done",
+    }
+    nscf = job.step_result("nscf")
+    assert nscf is not None
+    assert "Error in routine fake" in (nscf.crash_message or "")
+    assert job.step_result("dos") is None
+    assert "nscf" in job.info()["steps"]["dos"]["error"]
+
+
+def test_failed_post_program(lib, cfg, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "projwfc.x")
+    job = submit_workflow(plan_workflow(si_calc(lib), ["dos", "pdos"]), tmp_path / "wf", cfg)
+    assert job.wait(timeout_s=30) == "failed"
+    assert job.step_states()["pdos"] == "failed"
+    assert job.step_states()["dos"] == "done"
+
+
+def test_cancel_stops_the_current_step_and_the_rest(lib, cfg, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "nscf")
+    job = submit_workflow(plan_workflow(si_calc(lib), PROPERTIES), tmp_path / "wf", cfg)
+    wait_for(lambda: job.current_step() == "nscf" and job.info().get("pid"))
+    job.cancel()
+    assert job.wait(timeout_s=30) == "cancelled"
+    states = job.step_states()
+    assert states["scf"] == "done"
+    assert states["bands"] == "done"
+    assert states["nscf"] == "cancelled"
+    assert states["dos"] == states["pdos"] == states["density"] == "cancelled"
+    assert job.step_result("density") is None
+
+
+def test_steps_below_a_relaxation_use_the_relaxed_structure(
+    lib, cfg, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("PWGUI_FAKE", f"replay:{DATA / 'qe' / 'out' / 'si-vcrelax.out'}")
+    xml = DATA / "qe" / "xml" / "si-vcrelax.xml"
+    monkeypatch.setenv("PWGUI_FAKE_XML", str(xml))
+    monkeypatch.setenv("PWGUI_FAKE_DELAY", "0")
+    strained = Structure.from_ase(bulk("Si", "diamond", a=5.431 * 1.02), label="Si")
+    calc = build_pw(
+        strained,
+        {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")},
+        CalcOptions(calculation="vc-relax"),
+    )
+    job = submit_workflow(plan_workflow(calc, ["bands"]), tmp_path / "wf", cfg)
+    assert job.wait(timeout_s=60) == "done"
+    assert list(job.step_states()) == ["relax", "scf", "bands"]
+    relaxed = read_pw_xml(xml).structure
+    from pwgui.core.qe.pw_read import read_pw_input
+
+    for step in ("scf", "bands"):
+        text = (tmp_path / "wf" / "steps" / step / "pw.in").read_text()
+        assert "vc-relax" not in text
+        written, _ = read_pw_input(tmp_path / "wf" / "steps" / step / "pw.in", lib)
+        assert np.allclose(written.structure.cell, relaxed.cell, atol=1e-8)
+        assert not np.allclose(written.structure.cell, strained.cell, atol=1e-3)
+
+
+def test_reattach_after_the_submitter_forgets(lib, cfg, tmp_path) -> None:
+    workdir = tmp_path / "wf"
+    submit_workflow(plan_workflow(si_calc(lib), ["dos"]), workdir, cfg)  # the handle is dropped
+    job = attach(workdir)
+    assert isinstance(job, WorkflowJob)
+    assert job.wait(timeout_s=30) == "done"
+    assert job.workflow().name == "Si"
+    assert set(job.step_states().values()) == {"done"}
+
+
+def test_invalid_workflows_are_refused_before_running(lib, cfg, tmp_path) -> None:
+    wf = plan_workflow(si_calc(lib), ["work_function"])  # bulk: no vacuum
+    with pytest.raises(ValidationError, match="potential: A work function needs"):
+        submit_workflow(wf, tmp_path / "wf", cfg)
+    assert not (tmp_path / "wf" / "job.json").exists()
+
+
+def test_missing_program_is_reported_before_running(lib, fake_qe, tmp_path) -> None:
+    partial = tmp_path / "bin"
+    partial.mkdir()
+    for name in ("pw.x", "dos.x"):
+        shutil.copy(fake_qe / name, partial / name)
+    with pytest.raises(RunError, match=r"projwfc\.x not found"):
+        submit_workflow(
+            plan_workflow(si_calc(lib), ["pdos"]), tmp_path / "wf", Config(qe_bin_dir=partial)
+        )
+
+
+def test_copy_outdir_leaves_out_wavefunctions(tmp_path) -> None:
+    src = tmp_path / "out"
+    save = src / "pwgui.save"
+    save.mkdir(parents=True)
+    for name in ("data-file-schema.xml", "charge-density.dat", "Si.upf", "wfc1.dat", "wfcup2.hdf5"):
+        (save / name).write_text(name)
+    (src / "pwgui.wfc1").write_text("x")
+    (src / "pwgui.mix1").write_text("x")
+    copy_outdir(src, tmp_path / "copy" / "out")
+    copied = sorted(p.name for p in (tmp_path / "copy" / "out").rglob("*") if p.is_file())
+    assert copied == ["Si.upf", "charge-density.dat", "data-file-schema.xml"]
+
+
+def test_killed_supervisor_interrupts_the_workflow(lib, cfg, tmp_path, monkeypatch) -> None:
+    import os
+    import signal
+
+    from pwgui.core.run.jobfile import process_alive
+
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "nscf")
+    job = submit_workflow(plan_workflow(si_calc(lib), ["dos"]), tmp_path / "wf", cfg)
+    wait_for(lambda: job.current_step() == "nscf" and job.info().get("pw_start"))
+    info = job.info()
+    os.kill(info["supervisor_pid"], signal.SIGKILL)
+    wait_for(lambda: job.status() == "interrupted")
+    assert job.step_states() == {"scf": "done", "nscf": "interrupted", "dos": "interrupted"}
+    assert process_alive(info["pid"], info["pw_start"])  # the step outlived its supervisor
+    job.cancel()  # stops the orphaned step's process group
+    wait_for(lambda: not process_alive(info["pid"], info["pw_start"]))

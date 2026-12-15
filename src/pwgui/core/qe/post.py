@@ -99,6 +99,8 @@ class NamelistInput:
     parameters: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     parent: PwCalculation | None = None
     qe_version: str | None = None
+    #: where the parent's data is, seen from this program's directory (default: the parent's)
+    outdir_override: str | None = None
 
     @property
     def schema(self) -> ProgramSchema:
@@ -110,6 +112,8 @@ class NamelistInput:
 
     @property
     def outdir(self) -> str:
+        if self.outdir_override is not None:
+            return self.outdir_override
         return str(self._parent_control().get("outdir", DEFAULT_OUTDIR))
 
     def _parent_control(self) -> Mapping[str, Any]:

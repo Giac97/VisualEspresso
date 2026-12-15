@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A workflow step's input, from its recipe and its parent's outputs.
+
+The supervisor renders each step just before it runs, with the final structures of the steps
+that finished (``structures``). Before submitting, :func:`render_all` renders every step with
+the structures known then (the root's), which validates the whole workflow and gives the inputs
+for previews. The two differ only below a relaxation, whose final structure is known at run time.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import posixpath
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from pwgui.core.qe.kpath import KPathError, kpath, kpath_issues
+from pwgui.core.qe.options import PostOptions, build_bands, build_nscf
+from pwgui.core.qe.post import NamelistInput, work_function_issues
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
+from pwgui.core.qe.validate import Issue, has_errors
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
+from pwgui.errors import WorkflowError
+
+#: control variables of a relaxation that an SCF does not use
+_RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
+
+
+@dataclass(frozen=True, eq=False)
+class RenderedStep:
+    """A step's input text, its issues, and what its directory starts with."""
+
+    step: Step
+    text: str | None  # None when no input can be written (the issues say why)
+    issues: tuple[Issue, ...]
+    copy_from: str | None  # the step whose outdir is copied into this step's directory first
+    calculation: PwCalculation | None = None  # for pw.x steps
+
+    @property
+    def ok(self) -> bool:
+        return self.text is not None and not has_errors(self.issues)
+
+
+def scf_after(relaxed: PwCalculation, structure: Structure) -> PwCalculation:
+    """An SCF of ``relaxed``'s settings on its final ``structure`` (no &IONS/&CELL)."""
+    params = relaxed.params()
+    control = {k: v for k, v in params.get("control", {}).items() if k not in _RELAX_ONLY_CONTROL}
+    control["calculation"] = "scf"
+    params = {nl: v for nl, v in params.items() if nl not in ("ions", "cell")}
+    params["control"] = control
+    return dataclasses.replace(relaxed, structure=structure, parameters=params)
+
+
+def _post(options: Mapping[str, Any]) -> PostOptions:
+    fields = {f.name for f in dataclasses.fields(PostOptions)}
+    return PostOptions(**{k: v for k, v in options.items() if k in fields})
+
+
+class _Renderer:
+    def __init__(self, workflow: Workflow, structures: Mapping[str, Structure]) -> None:
+        self.workflow = workflow
+        self.structures = structures
+        self._calcs: dict[str, PwCalculation] = {}
+
+    def calculation(self, name: str) -> PwCalculation:
+        """The pw.x calculation of a pw.x step (raises KPathError for an impossible path)."""
+        if name in self._calcs:
+            return self._calcs[name]
+        step = self.workflow.step(name)
+        if step.kind == "pw":
+            calc = self.workflow.root
+        else:
+            if step.parent is None:
+                raise WorkflowError(f"Step {name!r} has no parent to read from.")
+            parent = self.calculation(step.parent)
+            if step.kind == "scf":
+                calc = scf_after(parent, self.structures.get(step.parent, parent.structure))
+            elif step.kind == "bands":
+                post = _post(step.options)
+                path = kpath(parent.structure, post.path_density, post.path)
+                calc = build_bands(parent, path.to_klist(), post)
+            elif step.kind == "nscf":
+                calc = build_nscf(parent, _post(step.options))
+            else:
+                raise WorkflowError(f"Step {name!r} ({step.kind}) does not run pw.x.")
+        self._calcs[name] = calc
+        return calc
+
+    def render(self, name: str) -> RenderedStep:
+        step = self.workflow.step(name)
+        if step.program == "pw.x":
+            return self._render_pw(step)
+        return self._render_post(step)
+
+    def _render_pw(self, step: Step) -> RenderedStep:
+        issues: list[Issue] = []
+        if step.kind == "bands" and step.parent is not None:
+            issues += kpath_issues(self.calculation(step.parent).structure)
+            if issues:
+                return RenderedStep(step, None, tuple(issues), None)
+        try:
+            calc = self.calculation(step.name)
+        except KPathError as exc:
+            issue = Issue("error", "kpath.invalid", str(exc), "path")
+            return RenderedStep(step, None, (issue,), None)
+        issues += calc.validate()
+        copy_from = step.parent if step.kind in STARTS_FROM_PARENT else None
+        return RenderedStep(step, calc.to_text(force=True), tuple(issues), copy_from, calc)
+
+    def _render_post(self, step: Step) -> RenderedStep:
+        if step.parent is None:
+            raise WorkflowError(f"Step {step.name!r} has no parent to read from.")
+        parent = self.calculation(step.parent)
+        outdir = str(parent.get("control", "outdir", DEFAULT_OUTDIR))
+        where = posixpath.normpath(posixpath.join("..", step.parent, outdir))
+        params: dict[str, dict[str, Any]] = {}
+        system = parent.params().get("system", {})
+        if step.kind in ("dos", "projwfc") and system.get("occupations") == "smearing":
+            # the parent's broadening (Ry); with tetrahedra the programs integrate as pw.x did
+            params[step.kind] = {"degauss": system.get("degauss", 0.01)}
+        if step.kind == "pp":
+            params["inputpp"] = {"plot_num": step.options.get("plot_num")}
+        for namelist, values in (step.options.get("parameters") or {}).items():
+            params.setdefault(namelist, {}).update(values)
+        inp = NamelistInput(
+            step.kind,  # type: ignore[arg-type]
+            params,
+            parent=parent,
+            qe_version=parent.qe_version,
+            outdir_override=where,
+        )
+        issues = list(inp.validate())
+        if step.options.get("work_function"):
+            axis = step.options.get("axis")
+            issues += work_function_issues(parent.structure, axis)
+        return RenderedStep(step, inp.to_text(force=True), tuple(issues), None)
+
+
+def render_step(
+    workflow: Workflow, name: str, structures: Mapping[str, Structure] | None = None
+) -> RenderedStep:
+    """The input of step ``name``, given the final structures of finished steps (by name)."""
+    return _Renderer(workflow, structures or {}).render(name)
+
+
+def render_all(
+    workflow: Workflow, structures: Mapping[str, Structure] | None = None
+) -> dict[str, RenderedStep]:
+    """Every step's input (in run order) with the structures known now."""
+    renderer = _Renderer(workflow, structures or {})
+    return {s.name: renderer.render(s.name) for s in workflow.steps}
+
+
+def workflow_issues(workflow: Workflow) -> list[tuple[str, Issue]]:
+    """(step name, issue) for every step, as planned before running."""
+    return [(name, i) for name, r in render_all(workflow).items() for i in r.issues]
+
+
+__all__ = ["RenderedStep", "render_all", "render_step", "scf_after", "workflow_issues"]

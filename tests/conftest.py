@@ -68,7 +68,12 @@ def fake_qe(tmp_path) -> Path:
     seconds, default 30, then success), ``nodone``, or ``replay:<pw.out>``: writes that file in
     chunks of 40 lines (``PWGUI_FAKE_DELAY`` s apart, default 0.02), holding 30 s after line
     ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default, writing the XML named by
-    ``PWGUI_FAKE_XML`` (default: the Si SCF XML)."""
+    ``PWGUI_FAKE_XML`` (default: the Si SCF XML).
+
+    Workflows: fake ``dos.x``, ``projwfc.x`` and ``pp.x`` check that their input names an existing
+    ``outdir`` and write the files it names. ``PWGUI_FAKE_FAIL`` crashes, and ``PWGUI_FAKE_HOLD``
+    holds for 30 s, the runs it names: a pw.x ``calculation`` (``nscf``) or a program
+    (``dos.x``). pw.x ``bands``/``nscf`` runs fail without their parent's charge density."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -78,6 +83,12 @@ def fake_qe(tmp_path) -> Path:
         f"""echo "args: $*" > args.txt
 echo "omp: $OMP_NUM_THREADS" >> args.txt
 test -f pw.in || {{ echo "no pw.in" >&2; exit 3; }}
+calc=$(sed -n "s/^ *calculation *= *'\\(.*\\)'.*/\\1/p" pw.in)
+case "$calc" in bands|nscf)
+  test -f out/pwgui.save/data-file-schema.xml || {{ echo "no charge density" >&2; exit 5; }} ;;
+esac
+if [ "$PWGUI_FAKE_HOLD" = "$calc" ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = "$calc" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
 case "$PWGUI_FAKE" in
   replay:*)
     n=0
@@ -120,4 +131,24 @@ echo "     JOB DONE."
         'shift 2\nexec "$@"\n',
     )
     _script(d / "prterun", "exit 0\n")
+    for program in ("dos.x", "projwfc.x", "pp.x"):
+        _script(
+            d / program,
+            f"""prog={program}
+while [ "$#" -gt 0 ] && [ "$1" != "-in" ]; do shift; done
+input="$2"
+test -f "$input" || {{ echo "no input $input" >&2; exit 3; }}
+if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
+echo "     Program $prog v.7.5 starts on"
+outdir=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$input")
+test -f "$outdir/pwgui.save/data-file-schema.xml" || {{ echo "no data in $outdir" >&2; exit 4; }}
+for f in $(sed -n "s/^ *\\(fildos\\|filband\\|fileout\\) *= *'\\(.*\\)'.*/\\2/p" "$input"); do
+  echo fake > "$f"
+done
+pdos=$(sed -n "s/^ *filpdos *= *'\\(.*\\)'.*/\\1/p" "$input")
+if [ -n "$pdos" ]; then echo fake > "$pdos.pdos_tot"; fi
+echo "     JOB DONE."
+""",
+        )
     return d

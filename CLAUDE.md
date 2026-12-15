@@ -145,6 +145,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `job.json` once it runs. Read the job only through `LocalJob` and `attach()`. Identify processes by PID
   plus start time (`jobfile.process_alive`), never by PID alone. Don't put the environment in `job.json`.
   Cancel by writing the `cancel` file or signalling the supervisor, which stops pw.x's group.
+  **Workflows** (`core/workflow/`, `core/run/workflow.py`) use the same supervisor: their
+  `job.json` has `"kind": "workflow"`, and each step's input is rendered just before it runs, in
+  `steps/<name>/`. Never pre-write step inputs: steps below a relaxation use its final structure.
 - Stop a run by signalling its **process group** (the runner starts pw.x in a new session). Killing only
   `mpirun` can leave ranks running.
 - **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.
@@ -210,6 +213,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
   `PWGUI_FAKE_PAUSE_AT` tune them, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
+  Fake `dos.x`, `projwfc.x` and `pp.x` serve workflows. `PWGUI_FAKE_FAIL`/`PWGUI_FAKE_HOLD` crash or
+  hold one step, named by pw.x `calculation` or by program.
   Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any

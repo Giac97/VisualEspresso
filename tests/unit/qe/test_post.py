@@ -78,6 +78,14 @@ def test_managed_values_follow_the_parent(lib) -> None:
     assert "  output_format = 6\n" in text
 
 
+def test_outdir_override(lib) -> None:
+    """A step that reads its parent's data in place, from its own directory."""
+    si = cases(lib)["si-paw"]
+    inp = NamelistInput("dos", {}, parent=si, outdir_override="../nscf/out")
+    assert "  outdir = '../nscf/out'\n" in inp.to_text()
+    assert inp.prefix == "pwgui"
+
+
 def test_without_parent_uses_defaults() -> None:
     inp = NamelistInput("bands")
     assert (inp.prefix, inp.outdir) == ("pwgui", "./out")

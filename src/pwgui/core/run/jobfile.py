@@ -129,10 +129,11 @@ def tail_text(path: Path, size: int = 65536) -> str:
         return ""
 
 
-def final_state(workdir: Path, returncode: int | None) -> JobState:
-    """``done`` when pw.x exited 0, printed JOB DONE and wrote no CRASH file; else ``failed``."""
+def final_state(workdir: Path, returncode: int | None, output: str = OUTPUT_NAME) -> JobState:
+    """``done`` when the program exited 0, printed JOB DONE (every QE program does) and wrote no
+    CRASH file; else ``failed``."""
     workdir = Path(workdir)
-    done = "JOB DONE" in tail_text(workdir / OUTPUT_NAME)
+    done = "JOB DONE" in tail_text(workdir / output)
     if returncode == 0 and done and not (workdir / "CRASH").exists():
         return "done"
     return "failed"

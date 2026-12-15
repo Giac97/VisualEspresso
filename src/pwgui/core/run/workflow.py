@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Detached workflows: one supervisor runs a workflow's steps in order (M2 decision D1).
+
+:func:`submit_workflow` validates every step (rendered with the structures known before the
+run), resolves each step's command, writes ``workflow.json`` and ``job.json`` and starts the
+supervisor. The supervisor (:func:`supervise_workflow`) renders each step just before it runs,
+from its parent's outputs, in ``steps/<name>/``. It is the only writer of ``job.json`` from then
+on, as for a single run.
+
+- A failed step marks its descendants ``skipped``; independent branches still run.
+- Cancelling stops the current step and marks the rest ``cancelled``. A timeout covers the whole
+  workflow.
+- ``bands`` and ``nscf`` steps start from a copy of their parent's outdir, without wavefunctions
+  (decision D3). dos.x, projwfc.x and pp.x read their parent's outdir in place.
+
+:class:`WorkflowJob` is a :class:`~pwgui.core.run.local.LocalJob` (status, cancel, wait work the
+same) with each step's state and outcome.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any, Literal
+
+from pwgui.config import Config
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR
+from pwgui.core.run.jobfile import (
+    CANCEL_FILE,
+    FINAL_STATES,
+    FORMAT,
+    JOB_FILE,
+    SUPERVISOR_LOG,
+    JobState,
+    final_state,
+    host_name,
+    now,
+    write_job,
+)
+from pwgui.core.run.local import (
+    LocalJob,
+    RunResult,
+    RunSpec,
+    build_command,
+    run_environment,
+    run_result,
+    start_supervisor,
+    xml_path_for,
+)
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import Step, Workflow
+from pwgui.errors import PwguiError, RunError, ValidationError
+
+WORKFLOW_FILE = "workflow.json"
+STEPS_DIR = "steps"
+StepState = Literal["pending", "running", "done", "failed", "cancelled", "timeout", "skipped"]
+#: programs that run serially whatever the spec (dos.x does its work on one process)
+SERIAL_PROGRAMS = frozenset({"dos.x"})
+#: files a copied outdir leaves out: wavefunctions and mixing history (decision D3)
+_NOT_COPIED = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*")
+
+
+def step_spec(step: Step, spec: RunSpec) -> RunSpec:
+    if step.program in SERIAL_PROGRAMS:
+        return RunSpec(nprocs=1, omp_threads=spec.omp_threads)
+    return spec
+
+
+def copy_outdir(source: Path, target: Path) -> None:
+    """Copy a parent's outdir (charge density, XML, pseudopotentials) without wavefunctions."""
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(*_NOT_COPIED))
+
+
+def submit_workflow(
+    workflow: Workflow,
+    workdir: Path,
+    cfg: Config,
+    spec: RunSpec | None = None,
+    force: bool = False,
+    name: str = "",
+) -> WorkflowJob:
+    """Start ``workflow`` in ``workdir`` under a detached supervisor and return at once.
+
+    Raises ValidationError when a step's input has errors (unless ``force``), and RunError when a
+    program is not found or the supervisor cannot start."""
+    from pwgui.core.workflow.render import render_all
+
+    spec = spec or RunSpec()
+    rendered = render_all(workflow)
+    errors = [
+        (step, issue)
+        for step, r in rendered.items()
+        for issue in r.issues
+        if issue.level == "error"
+    ]
+    if errors and not force:
+        summary = "; ".join(f"{step}: {i.message}" for step, i in errors[:3])
+        more = f" (and {len(errors) - 3} more)" if len(errors) > 3 else ""
+        raise ValidationError(f"The workflow has errors: {summary}{more}", [i for _, i in errors])
+    workdir = Path(workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    for stale in (CANCEL_FILE, JOB_FILE, SUPERVISOR_LOG, WORKFLOW_FILE):
+        (workdir / stale).unlink(missing_ok=True)
+    if (workdir / STEPS_DIR).exists():
+        shutil.rmtree(workdir / STEPS_DIR)
+    steps: dict[str, dict[str, Any]] = {}
+    for step in workflow.steps:
+        command = build_command(cfg, step.program, step_spec(step, spec), step.input_name)
+        entry: dict[str, Any] = {
+            "state": "pending",
+            "kind": step.kind,
+            "program": step.program,
+            "parent": step.parent,
+            "command": [str(c) for c in command],
+        }
+        calc = rendered[step.name].calculation
+        if calc is not None:
+            entry["xml"] = str(xml_path_for(calc, Path(".")))
+        steps[step.name] = entry
+    (workdir / WORKFLOW_FILE).write_text(json.dumps(workflow.to_dict(), indent=1, sort_keys=True))
+    write_job(
+        workdir,
+        {
+            "format": FORMAT,
+            "kind": "workflow",
+            "state": "submitted",
+            "name": name or workflow.name,
+            "order": [s.name for s in workflow.steps],
+            "steps": steps,
+            "current": None,
+            "nprocs": spec.nprocs,
+            "npool": spec.npool,
+            "omp_threads": spec.omp_threads,
+            "timeout_s": spec.timeout_s,
+            "serial_fallback": spec.nprocs > 1 and not cfg.mpirun,
+            "submitted": now(),
+            "host": host_name(),
+        },
+    )
+    return WorkflowJob(workdir, start_supervisor(workdir, run_environment(cfg, spec)))
+
+
+class WorkflowJob(LocalJob):
+    """A detached workflow, known by its directory. ``status()`` is the workflow's state."""
+
+    def workflow(self) -> Workflow:
+        return Workflow.from_dict(json.loads((self.workdir / WORKFLOW_FILE).read_text()))
+
+    def step_states(self) -> dict[str, str]:
+        """Each step's state, in run order. Steps of a workflow whose supervisor is gone are
+        ``interrupted`` if they had not finished."""
+        info = self.info()
+        steps = info.get("steps", {})
+        states = {n: str(steps.get(n, {}).get("state", "pending")) for n in info.get("order", [])}
+        if self.status() == "interrupted":
+            states = {n: s if s in STEP_FINAL_STATES else "interrupted" for n, s in states.items()}
+        return states
+
+    def current_step(self) -> str | None:
+        current = self.info().get("current")
+        return str(current) if current else None
+
+    def step_dir(self, name: str) -> Path:
+        return self.workdir / STEPS_DIR / name
+
+    def step_result(self, name: str) -> RunResult | None:
+        """The outcome of a finished step (None if it has not run or was skipped)."""
+        info = self.info()
+        entry = info.get("steps", {}).get(name)
+        if entry is None:
+            raise RunError(f"No step {name!r} in the workflow in {self.workdir}.")
+        state = self.step_states().get(name, "pending")
+        if state not in FINAL_STATES or entry.get("started") is None:
+            return None
+        program = str(entry.get("program", "pw.x")).removesuffix(".x")
+        merged = {
+            **entry,
+            "serial_fallback": info.get("serial_fallback"),
+            "nprocs": info.get("nprocs"),
+        }
+        final: JobState = state  # type: ignore[assignment]  # one of FINAL_STATES
+        return run_result(self.step_dir(name), merged, final, f"{program}.out", f"{program}.err")
+
+    def result(self) -> RunResult:
+        raise RunError(f"{self.workdir} holds a workflow: read each step with step_result(name).")
+
+
+STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
+
+
+# ---------------------------------------------------------------------- supervisor side
+def supervise_workflow(
+    workdir: Path, job: dict[str, Any], stopping: list[str], deadline: float | None
+) -> int:
+    """Run every step of the workflow in ``workdir`` (called by the supervisor process)."""
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.supervisor import execute
+    from pwgui.core.workflow.render import render_step
+
+    steps: dict[str, dict[str, Any]] = job["steps"]
+    job.update(state="running", started=now())
+    write_job(workdir, job)
+    try:
+        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+    except (OSError, ValueError, KeyError, PwguiError) as exc:
+        for entry in steps.values():
+            entry["state"] = "skipped"
+        job.update(state="failed", finished=now(), error=f"Cannot read the workflow: {exc}")
+        write_job(workdir, job)
+        return 0
+    structures: dict[str, Structure] = {}
+    stop: str | None = None  # cancelled / timeout: the rest is not run
+    for step in workflow.steps:
+        entry = steps[step.name]
+        if stop is None and (stopping or (workdir / CANCEL_FILE).exists()):
+            stop = "cancelled"
+        if stop is not None:
+            entry["state"] = "cancelled"
+            continue
+        if step.parent is not None and steps[step.parent]["state"] != "done":
+            entry["state"] = "skipped"
+            entry["error"] = f"Not run: step {step.parent!r} did not finish."
+            continue
+        stepdir = workdir / STEPS_DIR / step.name
+        stepdir.mkdir(parents=True, exist_ok=True)
+        job["current"] = step.name
+        entry.update(state="running", started=now())
+        write_job(workdir, job)
+        try:
+            rendered = render_step(workflow, step.name, structures)
+            if not rendered.ok or rendered.text is None:
+                problems = [i.message for i in rendered.issues if i.level == "error"]
+                raise RunError("; ".join(problems) or "no input could be written")
+            if rendered.copy_from is not None and rendered.calculation is not None:
+                # the step keeps its parent's outdir (relative to each step's directory)
+                outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
+                copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
+            (stepdir / step.input_name).write_text(rendered.text)
+        except (OSError, PwguiError) as exc:
+            entry.update(state="failed", finished=now(), error=f"Cannot prepare the step: {exc}")
+            write_job(workdir, job)
+            continue
+        stopped, returncode, start_error = execute(
+            workdir,
+            job,
+            entry["command"],
+            stepdir,
+            stepdir / step.output_name,
+            stepdir / step.error_name,
+            stopping,
+            deadline,
+        )
+        state: str
+        if start_error is not None:
+            state = "failed"
+            entry["error"] = start_error
+        else:
+            state = stopped or final_state(stepdir, returncode, step.output_name)
+        entry.update(state=state, returncode=returncode, finished=now())
+        if stopped is not None:
+            stop = stopped
+        if state == "done" and any(c.kind == "scf" for c in workflow.children(step.name)):
+            calc = rendered.calculation
+            try:
+                if calc is None:
+                    raise RunError("no calculation")
+                xml = xml_path_for(calc, stepdir)
+                structures[step.name] = read_pw_xml(xml, pbc=calc.structure.pbc).structure
+            except (OSError, PwguiError) as exc:
+                entry.update(state="failed", error=f"Cannot read the final structure: {exc}")
+        write_job(workdir, job)
+    states = {e["state"] for e in steps.values()}
+    overall: JobState
+    if stop == "cancelled":
+        overall = "cancelled"
+    elif stop == "timeout":
+        overall = "timeout"
+    elif states <= {"done"}:
+        overall = "done"
+    else:
+        overall = "failed"
+    job.update(state=overall, current=None, finished=now())
+    write_job(workdir, job)
+    return 0
+
+
+__all__ = [
+    "STEPS_DIR",
+    "WORKFLOW_FILE",
+    "StepState",
+    "WorkflowJob",
+    "copy_outdir",
+    "step_spec",
+    "submit_workflow",
+    "supervise_workflow",
+]

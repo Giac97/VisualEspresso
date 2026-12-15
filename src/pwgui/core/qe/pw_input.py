@@ -142,10 +142,14 @@ class PwCalculation:
 
     @classmethod
     def from_dict(
-        cls, data: Mapping[str, Any], structure: Structure, library: PseudoLibrary
+        cls,
+        data: Mapping[str, Any],
+        structure: Structure,
+        library: PseudoLibrary | Mapping[str, PseudoInfo],
     ) -> PwCalculation:
         """Inverse of :meth:`to_dict`. Pseudopotentials are found in ``library`` by file name
-        (or, failing that, by md5); a file whose md5 differs from the recorded one is an error."""
+        (or, failing that, by md5), or taken by kind from a mapping (a workflow's supervisor has
+        no library). A file whose md5 differs from the recorded one is an error."""
         if data.get("format") != CALCULATION_FORMAT or data.get("program") != "pw.x":
             raise PwguiError(
                 f"Unsupported calculation data (format {data.get('format')!r}, program "
@@ -260,7 +264,21 @@ def _kpoints_from_dict(data: Mapping[str, Any]) -> KPoints:
     raise PwguiError(f"Unknown k-points type {kind!r}.")
 
 
-def _resolve_pseudo(library: PseudoLibrary, filename: str, md5: str, kind: str) -> PseudoInfo:
+def _resolve_pseudo(
+    library: PseudoLibrary | Mapping[str, PseudoInfo], filename: str, md5: str, kind: str
+) -> PseudoInfo:
+    if isinstance(library, Mapping):
+        given = library.get(kind)
+        if given is None:
+            raise PseudoError(f"No pseudopotential given for kind {kind} ({filename}).")
+        actual = file_md5(given.path)
+        if actual != md5:
+            raise PseudoError(
+                f"{given.path} differs from the file this calculation used (md5 {actual}, "
+                f"expected {md5}). Restore the original file; results with another file are "
+                "not comparable."
+            )
+        return given
     try:
         info = library.get(filename)
     except PseudoError:

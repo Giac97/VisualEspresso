@@ -134,3 +134,23 @@ def test_bands_and_nscf_steps(scf) -> None:
             for program, produced in (("dos", "pwgui.dos"), ("projwfc", "pwgui.pdos_tot")):
                 run_post(scf, NamelistInput(program, {}, parent=child), workdir)
                 assert (workdir / produced).stat().st_size > 0
+
+
+def test_workflow_runs_detached(scf, tmp_path) -> None:
+    """The supervisor runs SCF, bands, nscf, dos.x, projwfc.x and pp.x with the real programs,
+    each in its own directory; bands and nscf start from copies of the SCF's outdir."""
+    from pwgui.core.qe.options import PostOptions
+    from pwgui.core.run.workflow import submit_workflow
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    _, calc, cfg, spec = scf
+    properties = ["bands", "dos", "pdos", "charge_density"]
+    wf = plan_workflow(calc, properties, PostOptions(path_density=3.0))
+    job = submit_workflow(wf, tmp_path / "wf", cfg, spec)
+    state = job.wait(timeout_s=300)
+    states = job.step_states()
+    assert state == "done", (states, job.info().get("steps"))
+    steps = tmp_path / "wf" / "steps"
+    for produced in ("dos/pwgui.dos", "pdos/pwgui.pdos_tot", "density/pwgui.plot0.cube"):
+        assert (steps / produced).stat().st_size > 0, produced
+    assert "Band Structure Calculation" in (steps / "bands" / "pw.out").read_text()

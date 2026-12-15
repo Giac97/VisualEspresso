@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Workflows: a root pw.x calculation and a tree of steps that reuse its results.
+
+A :class:`Step` says *what* to run (its kind and options) and which step it reads from. Its input
+is rendered later (:mod:`pwgui.core.workflow.render`), at run time, from its parent's outputs:
+after a relaxation, the SCF and everything below it use the relaxed structure. A workflow is
+stored as JSON with a ``format`` number. That file is runtime data for the supervisor on this
+machine, so it keeps the pseudopotential files' paths.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal, get_args
+
+from pwgui.core.qe.pseudos import PseudoInfo
+from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.structure.model import Structure
+from pwgui.errors import WorkflowError
+
+#: version of :meth:`Workflow.to_dict`
+WORKFLOW_FORMAT = 1
+
+StepKind = Literal["pw", "scf", "bands", "nscf", "dos", "projwfc", "pp"]
+STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
+
+#: executable of each step kind
+PROGRAMS: Mapping[StepKind, str] = {
+    "pw": "pw.x",  # the root calculation, as given
+    "scf": "pw.x",  # an SCF on the parent's final structure (after a relaxation)
+    "bands": "pw.x",
+    "nscf": "pw.x",
+    "dos": "dos.x",
+    "projwfc": "projwfc.x",
+    "pp": "pp.x",
+}
+#: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
+#: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other
+#: post-processing programs read the parent's outdir in place.
+STARTS_FROM_PARENT = frozenset({"bands", "nscf"})
+
+
+@dataclass(frozen=True)
+class Step:
+    """One run of a workflow. ``options`` are JSON values that the renderer reads (e.g.
+    ``plot_num``, the path density). ``parent`` is None only for the root."""
+
+    name: str
+    kind: StepKind
+    parent: str | None = None
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def program(self) -> str:
+        return PROGRAMS[self.kind]
+
+    @property
+    def input_name(self) -> str:
+        return f"{self.program.removesuffix('.x')}.in"
+
+    @property
+    def output_name(self) -> str:
+        return f"{self.program.removesuffix('.x')}.out"
+
+    @property
+    def error_name(self) -> str:
+        return f"{self.program.removesuffix('.x')}.err"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "parent": self.parent,
+            "options": dict(self.options),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Step:
+        kind = data.get("kind")
+        if kind not in STEP_KINDS:
+            raise WorkflowError(f"Unknown step kind {kind!r} in step {data.get('name')!r}.")
+        return cls(str(data["name"]), kind, data.get("parent"), dict(data.get("options") or {}))
+
+
+@dataclass(frozen=True, eq=False)
+class Workflow:
+    """A root calculation and its steps, parents before children (the order they run in)."""
+
+    name: str
+    root: PwCalculation
+    steps: tuple[Step, ...]
+
+    def __post_init__(self) -> None:
+        seen: set[str] = set()
+        for i, step in enumerate(self.steps):
+            if not step.name or "/" in step.name or step.name.startswith("."):
+                raise WorkflowError(f"Invalid step name {step.name!r}.")
+            if step.name in seen:
+                raise WorkflowError(f"Two steps are named {step.name!r}.")
+            if (i == 0) != (step.parent is None):
+                raise WorkflowError(
+                    "The first step, and only it, is the root (it has no parent); "
+                    f"step {step.name!r} breaks that."
+                )
+            if step.parent is not None and step.parent not in seen:
+                raise WorkflowError(
+                    f"Step {step.name!r} reads from {step.parent!r}, which does not come before it."
+                )
+            if i == 0 and step.kind != "pw":
+                raise WorkflowError(f"The root step runs the calculation itself, not {step.kind}.")
+            seen.add(step.name)
+
+    def step(self, name: str) -> Step:
+        for step in self.steps:
+            if step.name == name:
+                return step
+        raise WorkflowError(f"No step {name!r} in workflow {self.name!r}.")
+
+    @property
+    def root_step(self) -> Step:
+        return self.steps[0]
+
+    def children(self, name: str) -> list[Step]:
+        return [s for s in self.steps if s.parent == name]
+
+    def descendants(self, name: str) -> list[Step]:
+        """Every step below ``name``, in run order."""
+        below = {name}
+        out: list[Step] = []
+        for step in self.steps:
+            if step.parent in below:
+                below.add(step.name)
+                out.append(step)
+        return out
+
+    def ancestors(self, name: str) -> Iterator[Step]:
+        step = self.step(name)
+        while step.parent is not None:
+            step = self.step(step.parent)
+            yield step
+
+    # ------------------------------------------------------------------ serialization
+    def to_dict(self) -> dict[str, Any]:
+        root = self.root
+        return {
+            "format": WORKFLOW_FORMAT,
+            "name": self.name,
+            "root": {
+                "calculation": root.to_dict(),
+                "structure": root.structure.to_dict(),
+                "pseudos": {kind: info.to_json() for kind, info in sorted(root.pseudos.items())},
+            },
+            "steps": [s.to_dict() for s in self.steps],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Workflow:
+        """Inverse of :meth:`to_dict`. The pseudopotential files must still have the md5 they
+        had when the workflow was written."""
+        if data.get("format") != WORKFLOW_FORMAT:
+            raise WorkflowError(
+                f"Unsupported workflow format {data.get('format')!r} (expected "
+                f"{WORKFLOW_FORMAT}); it was written by another PWGui version."
+            )
+        root = data["root"]
+        structure = Structure.from_dict(root["structure"])
+        pseudos = {k: PseudoInfo.from_json(v) for k, v in root["pseudos"].items()}
+        calc = PwCalculation.from_dict(root["calculation"], structure, pseudos)
+        steps = tuple(Step.from_dict(s) for s in data["steps"])
+        return cls(str(data.get("name", "")), calc, steps)
+
+
+__all__ = [
+    "PROGRAMS",
+    "STARTS_FROM_PARENT",
+    "STEP_KINDS",
+    "WORKFLOW_FORMAT",
+    "Step",
+    "StepKind",
+    "Workflow",
+]
