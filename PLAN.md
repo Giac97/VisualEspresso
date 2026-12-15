@@ -460,6 +460,18 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       by base name, and existing files are never overwritten. The directory is added to
       `pseudos.dirs`; an empty list keeps QE's default directory when it exists.
 
+21. **Project usability (M1 WP9, 2026-12-15):**
+    - The project tree follows provenance. Calculations sit under their input structure, and a
+      relaxation's final structure under the calculation that produced it, so a workflow reads
+      top-down.
+    - Deleting is computed as a plan first, shown, then carried out:
+      - A structure takes everything derived from it.
+      - A calculation takes its final structure unless something still uses it.
+      - Running jobs block deletion.
+      - Only `calcs/<uuid>` directories are ever removed.
+    - The last project reopens at start by default (a GUI preference). The CLI never reopens
+      anything.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
     QFileDialog,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -51,7 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
-from pwgui.core.project.store import CalculationRecord, Project, results_to_dict
+from pwgui.core.project.store import CalculationRecord, DeletionPlan, Project, results_to_dict
 from pwgui.core.qe.family_files import FetchReport
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
@@ -134,6 +135,11 @@ class MainWindow(QMainWindow):
         self.explorer.project_structure_activated.connect(self.open_project_structure)
         self.explorer.calculation_activated.connect(self.open_project_calculation)
         self.explorer.clone_requested.connect(self.clone_calculation)
+        self.explorer.new_calculation_requested.connect(self.new_calculation_for_structure)
+        self.explorer.open_workdir_requested.connect(self.open_work_directory)
+        self.explorer.rename_requested.connect(self.rename_project_item)
+        self.explorer.delete_requested.connect(self.delete_project_item)
+        self.explorer.selection_changed.connect(self._on_project_selection)
         self.project: Project | None = None
         self.properties = PropertiesPanel(self)
         self.log_panel = LogPanel(self)
@@ -344,7 +350,11 @@ class MainWindow(QMainWindow):
             return m
 
         file = menu("&File")
-        file.addActions([self.act_new_project, self.act_open_project, self.act_close_project])
+        file.addActions([self.act_new_project, self.act_open_project])
+        self.recent_menu = file.addMenu("Open &Recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self._fill_recent_menu()
+        file.addAction(self.act_close_project)
         file.addSeparator()
         file.addAction(self.act_import)
         file.addActions([self.act_import_pw, self.act_import_deck])
@@ -1038,6 +1048,7 @@ class MainWindow(QMainWindow):
                     doc.mark_saved(version)
         self.refresh_project()
         self.act_close_project.setEnabled(True)
+        self.settings.add_recent_project(project.root)
         log.info("Project %s opened (%s)", project.name, project.root)
         self._resume_project_jobs()
 
@@ -1133,6 +1144,160 @@ class MainWindow(QMainWindow):
             )
         self.act_close_project.setEnabled(False)
         self._update_project_status()
+
+    # ------------------------------------------------------------------ recent projects
+    def _fill_recent_menu(self) -> None:
+        menu = self.recent_menu
+        menu.clear()
+        recent = self.settings.recent_projects
+        for path in recent:
+            missing = not (path / "project.sqlite").is_file()
+            action = menu.addAction(
+                f"{path.stem}{'  (missing)' if missing else ''}",
+                partial(self.open_recent_project, path),
+            )
+            action.setToolTip(str(path))
+            action.setStatusTip(str(path))
+            action.setEnabled(not missing)
+        if recent:
+            menu.addSeparator()
+        clear = menu.addAction("Clear Recent", self._clear_recent)
+        clear.setEnabled(bool(recent))
+        menu.setToolTipsVisible(True)
+
+    def _clear_recent(self) -> None:
+        self.settings.clear_recent_projects()
+        self._fill_recent_menu()
+
+    def open_recent_project(self, path: Path) -> Project | None:
+        if not (Path(path) / "project.sqlite").is_file():
+            self.settings.remove_recent_project(path)
+            self.statusBar().showMessage(f"{path} no longer exists; removed from the list", 8000)
+            return None
+        return self.open_project(path)
+
+    def reopen_last_project(self) -> Project | None:
+        """At start (``app.main``): reopen the most recent project if the preference is on.
+        Problems are logged, never shown in a dialog over the starting window."""
+        if not self.settings.reopen_last_project or self.project is not None:
+            return None
+        recent = self.settings.recent_projects
+        if not recent or not (recent[0] / "project.sqlite").is_file():
+            return None
+        try:
+            project = Project.open(recent[0])
+        except PwguiError as exc:
+            log.warning("Cannot reopen project %s: %s", recent[0], exc)
+            return None
+        self.set_project(project)
+        return project
+
+    # ------------------------------------------------------------------ project tree actions
+    def _on_project_selection(self, kind: str, ident: str) -> None:
+        """The Properties panel follows the project tree's current item."""
+        if self.project is None or not kind:
+            return
+        if kind == "calculation":
+            found = self._project_call(
+                lambda p: (p.get_calculation(ident), p.calculation_input(ident))
+            )
+            if found is not None:
+                record, data = found
+                control = (data.get("parameters") or {}).get("control") or {}
+                self.properties.show_calculation(record, str(control.get("calculation", "scf")))
+        else:
+            structure = self._project_call(lambda p: p.get_structure(ident))
+            if structure is not None:
+                self.properties.show_structure(structure)
+
+    def new_calculation_for_structure(self, structure_id: str) -> None:
+        if self.open_project_structure(structure_id) is not None:
+            self.new_calculation()
+
+    def open_work_directory(self, calc_id: str) -> None:
+        record = self._project_call(lambda p: p.get_calculation(calc_id))
+        if record is None:
+            return
+        if not record.workdir.is_dir():
+            self.statusBar().showMessage(f"{record.workdir} does not exist", 8000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(record.workdir)))
+
+    def ask_text(self, title: str, label: str, text: str) -> str | None:
+        """Ask for a line of text (tests patch this)."""
+        value, ok = QInputDialog.getText(self, title, label, text=text)
+        return value if ok else None
+
+    def rename_project_item(self, kind: str, ident: str) -> None:
+        if self.project is None:
+            return
+        if kind == "calculation":
+            record = self._project_call(lambda p: p.get_calculation(ident))
+            current = record.label if record is not None else None
+        else:
+            structure = self._project_call(lambda p: p.get_structure(ident))
+            current = (structure.label or structure.formula) if structure is not None else None
+        if current is None:
+            return
+        name = self.ask_text(f"Rename {kind.capitalize()}", "Name:", current)
+        if name is None or name.strip() == current:
+            return
+        if kind == "calculation":
+            self._project_call(lambda p: p.rename_calculation(ident, name))
+        else:
+            self._project_call(lambda p: p.rename_structure(ident, name))
+        self.refresh_project()
+        self._on_project_selection(*self.explorer.current())
+
+    def ask_delete(self, plan: DeletionPlan) -> bool:
+        """Confirm a deletion (tests patch this)."""
+        names = [c.label for c in plan.calculations] + [
+            r.label or r.formula for r in plan.structures
+        ]
+        shown = ", ".join(names[:8]) + (f", and {len(names) - 8} more" if len(names) > 8 else "")
+        text = f"Delete {plan.summary()} from the project?\n\n{shown}"
+        if plan.kept:
+            kept = "; ".join(f"{r.label or r.formula} ({why})" for r, why in plan.kept)
+            text += f"\n\nKept: {kept}."
+        text += "\n\nThis cannot be undone."
+        answer = QMessageBox.question(
+            self,
+            "Delete",
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def delete_project_item(self, kind: str, ident: str) -> None:
+        """Delete a calculation (its work directory and unused final structure) or a structure
+        (with what derives from it), after asking."""
+        if self.project is None:
+            return
+        ids = ([ident], []) if kind == "calculation" else ([], [ident])
+        plan = self._project_call(lambda p: p.plan_deletion(*ids))
+        if plan is None or plan.empty or not self.ask_delete(plan):
+            return
+        done = self._project_call(lambda p: p.delete(*ids))
+        if done is None:
+            return
+        gone_calcs = {c.id for c in done.calculations}
+        gone_structures = {r.id for r in done.structures}
+        for index in reversed(range(self.documents.count())):
+            widget = self.documents.widget(index)
+            if isinstance(widget, ResultsDocument):
+                project_calc = widget.source.project_calc
+                if project_calc is not None and project_calc[1] in gone_calcs:
+                    self.close_tab(index)
+            elif (
+                isinstance(widget, StructureDocument)
+                and widget.saved.id in gone_structures
+                and not widget.modified
+            ):
+                self.close_tab(index, ask=False)
+        self.refresh_project()
+        self.properties.show_structure(None)
+        log.info("Deleted %s from project %s", done.summary(), self.project.name)
 
     def refresh_project(self) -> None:
         project = self.project

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -81,6 +82,9 @@ class PreferencesDialog(QDialog):
             self.theme.addItem(label, mode.value)
         self.theme.setCurrentIndex(self.theme.findData(settings.theme.value))
         form.addRow("Theme", self.theme)
+        self.reopen_last = QCheckBox("Reopen the last project at start")
+        self.reopen_last.setChecked(settings.reopen_last_project)
+        form.addRow("Projects", self.reopen_last)
         tabs.addTab(appearance, "Appearance")
 
         # --- Quantum ESPRESSO
@@ -225,6 +229,7 @@ class PreferencesDialog(QDialog):
             self._show_check("error", f"Error: {exc}")
             return
         self.settings.theme = ThemeMode(self.theme.currentData())
+        self.settings.reopen_last_project = self.reopen_last.isChecked()
         if new_config != self.config:
             new_config.save()
         self.config = new_config

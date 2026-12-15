@@ -297,3 +297,101 @@ def test_sync_jobs_records_finished_runs(tmp_path, calc, fake_qe, monkeypatch) -
         job.wait(timeout_s=10)
         assert p.sync_jobs().recorded == [running]
         assert p.get_calculation(running).status == "cancelled"
+
+
+# ---------------------------------------------------------------- rename and delete (M1 WP9)
+@pytest.fixture
+def chain(tmp_path, lib):
+    """Si → relax A (final F, a new structure) → B on F; plus C, an SCF of Si."""
+    s = si()
+    pseudo = {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}
+    p = Project.create(tmp_path / "p")
+    a = p.add_calculation(PwCalculation.default_scf(s, pseudo), label="A")
+    p.record_result(a, _run_result(p.calc_dir(a)), read_pw_xml(DATA / "qe" / "xml" / "si-scf.xml"))
+    final = p.get_calculation(a).results["final_structure_id"]
+    b = p.add_calculation(PwCalculation.default_scf(p.get_structure(final), pseudo), label="B")
+    c = p.add_calculation(PwCalculation.default_scf(s, pseudo), label="C")
+    for cid in (a, b, c):
+        (p.calc_dir(cid) / "pw.out").write_text("output")
+    yield p, s.id, final, a, b, c
+    p.close()
+
+
+def test_rename(chain) -> None:
+    p, sid, _final, a, _b, _c = chain
+    p.rename_calculation(a, "  relax   PBE ")
+    assert p.get_calculation(a).label == "relax PBE"
+    p.rename_structure(sid, "silicon")
+    assert p.get_structure(sid).label == "silicon"
+    assert p.get_structure(sid).id == sid
+    assert [r.label for r in p.list_structures() if r.id == sid] == ["silicon"]
+    with pytest.raises(ProjectError, match="cannot be empty"):
+        p.rename_calculation(a, "   ")
+    with pytest.raises(ProjectError, match="No calculation"):
+        p.rename_calculation("nope", "x")
+
+
+def test_delete_calculation_keeps_a_final_structure_in_use(chain) -> None:
+    p, _sid, final, a, b, c = chain
+    plan = p.plan_deletion([a])
+    assert [x.id for x in plan.calculations] == [a]
+    assert plan.structures == ()
+    ((kept, why),) = plan.kept
+    assert kept.id == final
+    assert why == "used by B"
+    assert plan.summary() == "1 calculation (with its work directory)"
+    p.delete([a])
+    assert not p.calc_dir(a).exists()
+    assert {x.id for x in p.list_calculations()} == {b, c}
+    assert p.has_structure(final)
+    assert (p.calc_dir(b) / "pw.out").is_file()
+
+
+def test_delete_calculation_takes_its_unused_final_structure(chain) -> None:
+    p, sid, final, a, b, _c = chain
+    plan = p.plan_deletion([a, b])
+    assert {x.id for x in plan.structures} == {final}
+    assert plan.kept == ()
+    assert plan.summary() == "2 calculations (with their work directories) and 1 structure"
+    p.delete([a, b])
+    assert not p.has_structure(final)
+    assert not (p.root / "structures" / f"{final}.json").exists()
+    assert p.has_structure(sid)
+
+
+def test_delete_structure_takes_everything_derived(chain) -> None:
+    p, sid, final, a, b, c = chain
+    plan = p.plan_deletion(structure_ids=[sid])
+    assert [x.id for x in plan.structures] == [final, sid]  # children first
+    assert {x.id for x in plan.calculations} == {a, b, c}
+    p.delete(structure_ids=[sid])
+    assert p.list_structures() == []
+    assert p.list_calculations() == []
+    assert list((p.root / "calcs").iterdir()) == []
+    assert list((p.root / "structures").iterdir()) == []
+
+
+def test_delete_refuses_active_runs(chain) -> None:
+    from pwgui.core.run.local import RunSpec
+
+    p, sid, _final, a, _b, c = chain
+    p.mark_submitted(c, RunSpec(), "running")
+    with pytest.raises(ProjectError, match="C: its run is queued or running"):
+        p.delete(structure_ids=[sid])
+    assert len(p.list_calculations()) == 3
+    assert p.calc_dir(c).is_dir()
+    p.delete([a])  # others are fine
+    with pytest.raises(ProjectError, match="No structure"):
+        p.plan_deletion(structure_ids=["0" * 64])
+
+
+def test_delete_never_touches_files_outside_calcs(chain, tmp_path) -> None:
+    p, _sid, _final, _a, _b, c = chain
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    (outside / "data.txt").write_text("keep")
+    with p._conn:  # a tampered or foreign database row
+        p._conn.execute("UPDATE calculations SET workdir = ? WHERE id = ?", ("../precious", c))
+    p.delete([c])
+    assert (outside / "data.txt").read_text() == "keep"
+    assert c not in {x.id for x in p.list_calculations()}

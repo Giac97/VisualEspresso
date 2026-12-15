@@ -130,7 +130,7 @@ def test_job_recorded_in_project(qtbot, window, tmp_path, fake_qe, monkeypatch) 
     assert record.status == "finished", job.message
     assert record.energy_ev == pytest.approx(job.results.energy_ev)
     assert (record.workdir / "pw.out").exists()
-    calcs = window.explorer.item_texts(window.explorer.calculations)
+    calcs = window.explorer.calculation_texts()
     assert calcs[0].startswith("Si SCF  ·  done  ·  E = ")
     window.open_project_calculation(record.id)
     assert "E = " in window.statusBar().currentMessage()

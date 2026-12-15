@@ -96,7 +96,7 @@ def test_finished_while_closed_is_recorded_on_open(qtbot, fake_env, tmp_path, mo
         lambda: second.project.list_calculations()[0].status == "finished", timeout=5000
     )
     assert second.job_manager.jobs == []  # recorded, nothing to follow
-    texts = second.explorer.item_texts(second.explorer.calculations)
+    texts = second.explorer.calculation_texts()
     assert texts[0].startswith("Si quick  ·  done")
     second.close_project()
 

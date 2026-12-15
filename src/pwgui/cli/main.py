@@ -219,6 +219,18 @@ def build_parser() -> argparse.ArgumentParser:
     padd = prsub.add_parser("add", help="add structure files to a project")
     padd.add_argument("path", type=Path, help="project directory")
     padd.add_argument("structures", nargs="+", type=Path, help="structure files")
+    pren = prsub.add_parser("rename", help="rename a structure or calculation")
+    pren.add_argument("path", type=Path, help="project directory")
+    pren.add_argument("id", help="structure or calculation id (prefix)")
+    pren.add_argument("name", help="the new name")
+    pdel = prsub.add_parser(
+        "delete",
+        help="delete calculations (with their work directories) or structures (with what "
+        "derives from them); prints what would go unless --yes",
+    )
+    pdel.add_argument("path", type=Path, help="project directory")
+    pdel.add_argument("ids", nargs="+", help="structure or calculation ids (prefixes)")
+    pdel.add_argument("--yes", action="store_true", help="delete without asking")
 
     pseudo = sub.add_parser("pseudo", help="index and list pseudopotentials")
     psub = pseudo.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -739,6 +751,16 @@ def _cmd_project(args: argparse.Namespace) -> int:
                 s = read_structure(path)
                 print(f"{p.add_structure(s)[:12]}  {s.label or s.formula}  ({path})")
             return 0
+        if args.action == "rename":
+            kind, ident = p.resolve(args.id)
+            if kind == "calculation":
+                p.rename_calculation(ident, args.name)
+            else:
+                p.rename_structure(ident, args.name)
+            print(f"renamed {kind} {ident[:12]}")
+            return 0
+        if args.action == "delete":
+            return _project_delete(p, args)
         if args.calc:
             _show_calculation(p, p.find_calculation(args.calc).id)
             return 0
@@ -754,6 +776,27 @@ def _cmd_project(args: argparse.Namespace) -> int:
         for c in calcs:
             energy = f"E = {c.energy_ev:.6f} eV" if c.energy_ev is not None else ""
             print(f"  {c.id[:8]}  {c.label:<24} {c.status:<10} {energy}")
+    return 0
+
+
+def _project_delete(project: Any, args: argparse.Namespace) -> int:
+    calc_ids: list[str] = []
+    structure_ids: list[str] = []
+    for prefix in args.ids:
+        kind, ident = project.resolve(prefix)
+        (calc_ids if kind == "calculation" else structure_ids).append(ident)
+    plan = project.plan_deletion(calc_ids, structure_ids)
+    for c in plan.calculations:
+        print(f"  calculation {c.id[:8]}  {c.label}  ({c.workdir})")
+    for r in plan.structures:
+        print(f"  structure   {r.id[:12]}  {r.label or r.formula}")
+    for r, why in plan.kept:
+        print(f"  kept        {r.id[:12]}  {r.label or r.formula}: {why}")
+    if not args.yes:
+        print(f"Would delete {plan.summary()}. Add --yes to delete.", file=sys.stderr)
+        return 1
+    project.delete(calc_ids, structure_ids)
+    print(f"deleted {plan.summary()}")
     return 0
 
 

@@ -95,8 +95,8 @@ def test_clone_settings_from_the_project_tree(qtbot, window, opened, tmp_path, m
     (record,) = window.project.list_calculations()
 
     menu = window.explorer.calculation_menu(record.id)
-    texts = [a.text() for a in menu.actions()]
-    assert texts == ["Open", "Clone Settings…"]
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert texts == ["Open", "Clone Settings…", "Open Work Directory", "Rename…", "Delete…"]
     menu.actions()[1].trigger()
     (dialog,) = opened
     assert dialog.structure.id == record.structure_id  # the input structure, not the relaxed one

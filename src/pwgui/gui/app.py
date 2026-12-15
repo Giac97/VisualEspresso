@@ -119,6 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     apply_theme(app, settings.theme)
     window = MainWindow(settings)
     window.show()
+    window.reopen_last_project()
     return app.exec()
 
 

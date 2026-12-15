@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import logging
+import shutil
 import sqlite3
 import uuid as _uuid
 from collections.abc import Callable, Sequence
@@ -30,12 +32,21 @@ from pwgui.core.qe.results import PwResults
 from pwgui.core.run.local import LocalJob, RunResult, RunSpec, check_job, spec_to_dict
 from pwgui.core.structure.model import Structure
 
+log = logging.getLogger(__name__)
+
 PROJECT_SUFFIX = ".pwgui"
 #: geometry changes below this (Å) are numerical noise, not a new structure
 GEOMETRY_TOL_ANG = 1e-6
 DB_NAME = "project.sqlite"
 CalcStatus = Literal["draft", "queued", "running", "finished", "failed", "cancelled"]
 ACTIVE: tuple[CalcStatus, ...] = ("queued", "running")
+
+
+def _checked_label(label: str) -> str:
+    label = " ".join(label.split())
+    if not label:
+        raise ProjectError("A name cannot be empty.")
+    return label
 
 
 def _now() -> str:
@@ -94,6 +105,34 @@ def results_to_dict(
     if results is not None:
         data.update(results.to_dict())
     return data
+
+
+@dataclass(frozen=True)
+class DeletionPlan:
+    """What :meth:`Project.delete` removes, computed by :meth:`Project.plan_deletion` (the GUI
+    shows it before asking)."""
+
+    calculations: tuple[CalculationRecord, ...]
+    structures: tuple[StructureRecord, ...]  # children before their parents
+    #: final structures of deleted calculations that stay, with the reason
+    kept: tuple[tuple[StructureRecord, str], ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        return not self.calculations and not self.structures
+
+    def summary(self) -> str:
+        """ "2 calculations (their work directories) and 1 structure" style text."""
+        parts = []
+        n_calc, n_struct = len(self.calculations), len(self.structures)
+        if n_calc:
+            parts.append(
+                f"{n_calc} calculation{'s' if n_calc != 1 else ''} (with "
+                f"{'their work directories' if n_calc != 1 else 'its work directory'})"
+            )
+        if n_struct:
+            parts.append(f"{n_struct} structure{'s' if n_struct != 1 else ''}")
+        return " and ".join(parts) or "nothing"
 
 
 @dataclass(frozen=True)
@@ -213,6 +252,21 @@ class Project:
             )
         return sid
 
+    def rename_structure(self, structure_id: str, label: str) -> None:
+        """Change a structure's label (its id, a content hash, stays)."""
+        label = _checked_label(label)
+        structure = self.get_structure(structure_id)
+        data = structure.to_dict()
+        data["label"] = label
+        path = self._structure_path(structure_id)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data) + "\n")
+        tmp.replace(path)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE structures SET label = ? WHERE id = ?", (label, structure_id)
+            )
+
     def has_structure(self, structure_id: str) -> bool:
         row = self._conn.execute("SELECT 1 FROM structures WHERE id = ?", (structure_id,))
         return row.fetchone() is not None
@@ -270,6 +324,138 @@ class Project:
 
     def calc_dir(self, calc_id: str) -> Path:
         return self.root / "calcs" / calc_id
+
+    def rename_calculation(self, calc_id: str, label: str) -> None:
+        label = _checked_label(label)
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE calculations SET label = ? WHERE id = ?", (label, calc_id)
+            )
+        if cur.rowcount == 0:
+            raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
+
+    # ------------------------------------------------------------------ deletion
+    def _produced_by(self) -> dict[str, str]:
+        """Structure id → the calculation whose result it is (provenance ``calculation``)."""
+        out: dict[str, str] = {}
+        for row in self._conn.execute("SELECT id, provenance_json FROM structures"):
+            try:
+                calc = json.loads(row["provenance_json"] or "{}").get("calculation")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if isinstance(calc, str):
+                out[row["id"]] = calc
+        return out
+
+    def plan_deletion(
+        self, calc_ids: Sequence[str] = (), structure_ids: Sequence[str] = ()
+    ) -> DeletionPlan:
+        """What deleting these calculations and structures removes.
+
+        A structure goes with its derived structures and every calculation of any of them. A
+        calculation goes with its final structure, unless that structure is still used
+        elsewhere (by a calculation or a derived structure that stays). Calculations that are
+        queued or running cannot be deleted: cancel them first."""
+        structures = {r.id: r for r in self.list_structures()}
+        calcs = {c.id: c for c in self.list_calculations()}
+        for cid in calc_ids:
+            if cid not in calcs:
+                raise ProjectError(f"No calculation {cid} in project {self.name}.")
+        for sid in structure_ids:
+            if sid not in structures:
+                raise ProjectError(f"No structure {sid[:12]} in project {self.name}.")
+        children: dict[str, list[str]] = {}
+        for r in structures.values():
+            if r.parent_id:
+                children.setdefault(r.parent_id, []).append(r.id)
+        produced = self._produced_by()
+        gone_s: set[str] = set()
+        gone_c: set[str] = set(calc_ids)
+        todo = list(structure_ids)
+        kept: dict[str, str] = {}
+        while True:
+            while todo:  # a structure takes its derived structures and their calculations
+                sid = todo.pop()
+                if sid in gone_s:
+                    continue
+                gone_s.add(sid)
+                todo.extend(children.get(sid, []))
+                gone_c.update(c.id for c in calcs.values() if c.structure_id == sid)
+            for cid in sorted(gone_c):  # a calculation takes its final structure if unused
+                final = (calcs[cid].results or {}).get("final_structure_id")
+                if (
+                    not isinstance(final, str)
+                    or final in gone_s
+                    or final not in structures
+                    or final == calcs[cid].structure_id
+                    or produced.get(final) != cid
+                ):
+                    continue
+                users = [
+                    c.label or c.id[:8]
+                    for c in calcs.values()
+                    if c.id not in gone_c
+                    and (
+                        c.structure_id == final
+                        or (c.results or {}).get("final_structure_id") == final
+                    )
+                ]
+                derived = [s for s in children.get(final, []) if s not in gone_s]
+                if users:
+                    kept[final] = f"used by {', '.join(users)}"
+                elif derived:
+                    kept[final] = "other structures derive from it"
+                else:
+                    kept.pop(final, None)
+                    todo.append(final)
+            if not todo:
+                break
+        active = [calcs[c] for c in sorted(gone_c) if calcs[c].status in ACTIVE]
+        if active:
+            names = ", ".join(c.label for c in active)
+            raise ProjectError(
+                f"Cannot delete {names}: {'its run is' if len(active) == 1 else 'their runs are'}"
+                " queued or running. Cancel it in the Jobs panel first."
+            )
+        order = [r for r in structures.values() if r.id in gone_s]
+        depth = {r.id: self._depth(r.id, structures) for r in order}
+        order.sort(key=lambda r: -depth[r.id])  # children first (parent_id references)
+        return DeletionPlan(
+            tuple(c for c in calcs.values() if c.id in gone_c),
+            tuple(order),
+            tuple((structures[sid], why) for sid, why in kept.items() if sid not in gone_s),
+        )
+
+    @staticmethod
+    def _depth(sid: str, structures: dict[str, StructureRecord]) -> int:
+        depth, seen = 0, set()
+        while (parent := structures[sid].parent_id) and parent in structures and sid not in seen:
+            seen.add(sid)
+            sid, depth = parent, depth + 1
+        return depth
+
+    def delete(
+        self, calc_ids: Sequence[str] = (), structure_ids: Sequence[str] = ()
+    ) -> DeletionPlan:
+        """Delete what :meth:`plan_deletion` lists: database rows first (one transaction),
+        then the calculations' work directories (``calcs/<uuid>`` only, never anything else)
+        and the structure files. Returns the plan that was carried out."""
+        plan = self.plan_deletion(calc_ids, structure_ids)
+        with self._conn:
+            for c in plan.calculations:
+                self._conn.execute("DELETE FROM calculations WHERE id = ?", (c.id,))
+            for r in plan.structures:
+                self._conn.execute("DELETE FROM structures WHERE id = ?", (r.id,))
+        calcs_root = (self.root / "calcs").resolve()
+        for c in plan.calculations:
+            workdir = c.workdir.resolve()
+            if workdir.parent != calcs_root or workdir.name != c.id:
+                log.warning("Not removing %s: not a work directory of this project", workdir)
+                continue
+            shutil.rmtree(workdir, ignore_errors=True)
+        for r in plan.structures:
+            self._structure_path(r.id).unlink(missing_ok=True)
+        return plan
 
     def set_status(self, calc_id: str, status: CalcStatus) -> None:
         with self._conn:
@@ -438,6 +624,20 @@ class Project:
             )
         return matches[0]
 
+    def resolve(self, prefix: str) -> tuple[Literal["calculation", "structure"], str]:
+        """The calculation or structure whose id starts with ``prefix`` (as ``project show``
+        prints them)."""
+        prefix = prefix.strip()
+        calcs = [c.id for c in self.list_calculations() if prefix and c.id.startswith(prefix)]
+        structs = [r.id for r in self.list_structures() if prefix and r.id.startswith(prefix)]
+        if len(calcs) + len(structs) != 1:
+            what = "Nothing" if not calcs and not structs else "More than one item"
+            raise ProjectError(
+                f"{what} in project {self.name} starts with {prefix!r}; "
+                "`pwgui project show` lists the ids."
+            )
+        return ("calculation", calcs[0]) if calcs else ("structure", structs[0])
+
     def load_calculation(self, calc_id: str, library: PseudoLibrary) -> PwCalculation:
         """Rebuild the stored input (pseudopotentials from ``library``, md5-checked)."""
         row = self._conn.execute(
@@ -453,6 +653,7 @@ __all__ = [
     "ACTIVE",
     "PROJECT_SUFFIX",
     "CalculationRecord",
+    "DeletionPlan",
     "JobSync",
     "Project",
     "ProjectError",

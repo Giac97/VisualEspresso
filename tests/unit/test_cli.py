@@ -526,3 +526,36 @@ def test_pseudo_fetch(capsys, data_dir, monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(tmp_path))
     code, out, err = run(capsys, "pseudo", "fetch", DOJO)
     assert "PWGUI_PSEUDO_DIRS overrides pseudos.dirs" in err
+
+
+def test_project_rename_and_delete(capsys, tmp_path) -> None:
+    from pwgui.core.project.store import Project
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.qe.pw_input import PwCalculation
+    from pwgui.core.qe.results import read_pw_xml
+    from tests.unit.project.test_store import DATA, _run_result, si
+
+    library = PseudoLibrary([DATA / "pseudos"])
+    library.refresh()
+    with Project.create(tmp_path / "P") as p:
+        calc = PwCalculation.default_scf(si(), {"Si": library.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")})
+        a = p.add_calculation(calc, label="A")
+        p.record_result(
+            a, _run_result(p.calc_dir(a)), read_pw_xml(DATA / "qe" / "xml" / "si-scf.xml")
+        )
+        root, sid = p.root, si().id
+    code, out, _ = run(capsys, "project", "rename", str(root), a[:8], "relax")
+    assert code == 0
+    assert out.startswith(f"renamed calculation {a[:12]}")
+    code, out, err = run(capsys, "project", "delete", str(root), sid[:12])
+    assert code == 1
+    assert "Would delete 1 calculation (with its work directory) and 2 structures" in err
+    assert "relax" in out
+    code, out, err = run(capsys, "project", "rename", str(root), "", "x")
+    assert code != 0
+    assert "`pwgui project show` lists the ids" in err
+    code, out, _ = run(capsys, "project", "delete", str(root), sid[:12], "--yes")
+    assert code == 0
+    with Project.open(root) as p:
+        assert p.list_structures() == []
+        assert not p.calc_dir(a).exists()

@@ -97,6 +97,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `MainWindow.project` is the open `Project` (or `None`: session mode). Project calls go through
   `_project_call()`, which reports errors in a dialog. They are small SQLite writes and run on the GUI thread.
   Jobs carry `project_calc=(root, id)`, and `_record_job` keeps the database in step with the job's status.
+- Project tree (`widgets/project_explorer.py`): context-menu actions are signals that `MainWindow`
+  carries out through core (`rename_*`, `plan_deletion`/`delete`). Deletion always goes through a
+  `DeletionPlan` shown in `ask_delete`, and it never removes anything but `calcs/<uuid>` and
+  structure files. `reopen_last_project()` is called only from `app.main`.
 - Job monitor (`gui/documents/monitor.py`) and plots (`gui/plots.py` `SeriesPlot`): thresholds come from
   core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
   the frozen `Job.progress`. Every plotted series also appears in a table. Tests assert on `series()`

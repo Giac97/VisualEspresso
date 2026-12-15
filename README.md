@@ -97,6 +97,10 @@ pwgui-gui            # or: python -m pwgui.gui
   in the setup dialog (any `ibrav`). **Clone Settings…** in a calculation's context menu
   does the same for a project calculation. Settings without a field of their own are kept as Expert
   overrides, so the input stays the same unless you change it.
+- The project tree shows each structure with its calculations, and each relaxation with its final
+  structure. Right-click items to open, clone, rename or delete them, or to open a work directory.
+  The Properties panel shows the selected calculation's results. **File → Open Recent** lists
+  recent projects, and the last one reopens at start (Preferences).
 - Runs are detached: quitting can leave them running. Reopening the project picks them up again (or
   records them, if they finished meanwhile). **Preferences → Parallel jobs** sets how many run at once.
 
