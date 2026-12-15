@@ -222,3 +222,79 @@ def test_recipe_round_trip(lib) -> None:
     assert again.name == "Si"
     with pytest.raises(WorkflowError, match="format"):
         Workflow.from_recipe({**recipe, "format": 99}, wf.root)
+
+
+# ---------------------------------------------------------------- the dialog's views (WP6)
+def test_plan_from_options_carries_the_dos_settings(lib) -> None:
+    from pwgui.core.workflow.recipes import plan_from_options
+    from pwgui.units import RY_EV
+
+    post = PostOptions(dos_step_ev=0.05, dos_broadening_ev=0.1, nscf_kspacing=0.3)
+    options = CalcOptions(properties=("dos", "pdos"), post=post)
+    wf = plan_from_options(calc_for(lib, properties=("dos", "pdos"), post=post), options)
+    assert [s.name for s in wf.steps] == ["scf", "nscf", "dos", "pdos"]
+    assert dict(wf.step("dos").options) == {"dos_step_ev": 0.05, "dos_broadening_ev": 0.1}
+    rendered = render_all(wf)
+    for name, namelist in (("dos", "&DOS"), ("pdos", "&PROJWFC")):
+        text = rendered[name].text or ""
+        assert namelist in text
+        assert "deltae = 0.05" in text.lower()
+        degauss = next(ln for ln in text.splitlines() if "degauss" in ln)
+        assert float(degauss.split("=")[1].replace("d", "e")) == pytest.approx(0.1 / RY_EV)
+    # defaults leave the programs' own values (and the recipes as they were)
+    plain = plan_from_options(calc_for(lib), CalcOptions(properties=("dos",)))
+    assert dict(plain.step("dos").options) == {}
+    assert "DeltaE" not in (render_all(plain)["dos"].text or "")
+
+
+def test_work_function_axis_from_post_options(lib) -> None:
+    wf = plan_workflow(calc_for(lib), ["work_function"], PostOptions(work_function_axis=2))
+    assert wf.step("potential").options["axis"] == 2
+    explicit = plan_workflow(calc_for(lib), ["work_function"], PostOptions(), work_function_axis=1)
+    assert explicit.step("potential").options["axis"] == 1
+
+
+def test_step_properties(lib) -> None:
+    from pwgui.core.workflow.recipes import step_properties
+
+    wf = plan_workflow(calc_for(lib, calculation="relax"), [*ALL, "spin_density", "elf"])
+    assert {s.name: step_properties(s) for s in wf.steps} == {
+        "relax": (),
+        "scf": (),
+        "bands": ("bands",),
+        "nscf": ("dos", "pdos"),
+        "dos": ("dos",),
+        "pdos": ("pdos",),
+        "density": ("charge_density",),
+        "potential": ("work_function",),
+        "spin": ("spin_density",),
+        "elf": ("elf",),
+    }
+
+
+def test_unavailable_properties(lib) -> None:
+    from pwgui.core.workflow.recipes import PROPERTIES, unavailable_properties
+
+    assert set(unavailable_properties(calc_for(lib))) == {"spin_density"}
+    assert unavailable_properties(calc_for(lib, spin="collinear")) == {}
+    noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
+    assert set(noncollinear) == {"spin_density", "elf"}
+    md = unavailable_properties(calc_for(lib, calculation="md"))
+    assert set(md) == set(PROPERTIES)
+    assert "calculation='md'" in md["bands"]
+
+
+def test_steps_below_a_relaxation_are_provisional(lib) -> None:
+    relaxed = plan_workflow(calc_for(lib, calculation="relax"), ["bands", "dos"])
+    rendered = render_all(relaxed)
+    assert {n: r.provisional for n, r in rendered.items()} == {
+        "relax": False,
+        "scf": True,
+        "bands": True,
+        "nscf": True,
+        "dos": True,
+    }
+    final = render_all(relaxed, {"relax": si()})
+    assert not any(r.provisional for r in final.values())
+    plain = render_all(plan_workflow(calc_for(lib), ["bands"]))
+    assert not any(r.provisional for r in plain.values())

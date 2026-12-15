@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -73,12 +74,16 @@ from pwgui.core.qe.families import (
     with_recommended_cutoffs,
 )
 from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.kpath import KPathError, kpath, pretty_label
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.options import (
     DEFAULT_DEGAUSS_EV,
     PRECISION_LEVELS,
+    PROPERTIES,
     CalcOptions,
     MdOptions,
+    PostOptions,
+    Property,
     RelaxOptions,
     ScfOptions,
     build_pw,
@@ -101,7 +106,14 @@ from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
-from pwgui.errors import SchemaError
+from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.recipes import (
+    plan_from_options,
+    step_properties,
+    unavailable_properties,
+)
+from pwgui.core.workflow.render import RenderedStep, render_all
+from pwgui.errors import PwguiError, SchemaError
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
@@ -114,14 +126,25 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("vc-relax", "Geometry + cell optimization (vc-relax)", None),
     ("md", "Molecular dynamics (md)", None),
     ("vc-md", "Variable-cell molecular dynamics (vc-md)", None),
-    ("bands", "Band structure", "M2"),
-    ("dos", "Density of states / PDOS", "M2"),
+    ("bands", "Band structure (an SCF, then bands)", None),
+    ("dos", "Density of states / PDOS (an SCF, then DOS)", None),
     ("convergence", "Convergence test (cutoff, k-points)", "M5"),
     ("eos", "Equation of state", "M5"),
     ("elastic", "Elastic constants", "M5"),
     ("phonons", "Phonons (DFPT)", "M6"),
     ("neb", "Transition state (NEB)", "M6"),
 ]
+#: calculation types that are an SCF with properties ticked (one model: CalcOptions.properties)
+SHORTCUTS: dict[str, tuple[Property, ...]] = {"bands": ("bands",), "dos": ("dos", "pdos")}
+PROPERTY_TEXT: dict[Property, str] = {
+    "bands": "Band structure along the high-symmetry path",
+    "dos": "Density of states (dos.x)",
+    "pdos": "Projected DOS and Löwdin charges (projwfc.x)",
+    "charge_density": "Charge density (cube file)",
+    "spin_density": "Spin density (cube file)",
+    "elf": "Electron localization function (cube file)",
+    "work_function": "Work function of a slab (electrostatic potential, cube file)",
+}
 RELAX_TYPES = {"relax", "vc-relax"}
 MD_TYPES = {"md", "vc-md"}
 CELL_TYPES = {"vc-relax", "vc-md"}
@@ -232,6 +255,9 @@ class CalculationSetupDialog(QDialog):
             library.refresh()
         self.library = library
         self.current_issues: list[Issue] = []
+        #: each step's input as last rendered (empty without properties)
+        self.rendered: dict[str, RenderedStep] = {}
+        self._step_previews: dict[str, QPlainTextEdit] = {}
         self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
         self.resize(1260, 780)
@@ -288,6 +314,8 @@ class CalculationSetupDialog(QDialog):
         self.run_button.clicked.connect(self._request_run)
         #: set when the user presses Run: what the main window should queue
         self.run_request: tuple[PwCalculation, RunSpec] | None = None
+        #: with properties ticked, Run queues this workflow (its root is run_request's calc)
+        self.workflow_request: Workflow | None = None
         self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.export_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.run_button, QDialogButtonBox.ButtonRole.AcceptRole)
@@ -378,6 +406,9 @@ class CalculationSetupDialog(QDialog):
             if milestone is not None:
                 model.item(self.calc_type.count() - 1).setEnabled(False)
         self._field(form, "Calculation type", self.calc_type)
+        self.calc_type_note = self._note("")
+        self.calc_type_note.hide()
+        form.addRow("", self.calc_type_note)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
         self.prefix_edit = QLineEdit("pwgui")
@@ -385,9 +416,9 @@ class CalculationSetupDialog(QDialog):
         return self._page(
             form,
             self._note(
-                "Workflows that chain several QE programs (bands, DOS, phonons, …) are listed but "
-                "not "
-                "available yet; the milestone in which each arrives is shown."
+                "Band structure and DOS are an SCF with those properties ticked (Properties "
+                "section): the steps run one after the other as a workflow. Types marked "
+                "“planned” arrive in the milestone shown."
             ),
         )
 
@@ -668,21 +699,107 @@ class CalculationSetupDialog(QDialog):
         self.md_box.setLayout(md)
         return self._page(self.relax_box, self.md_box)
 
+    def _property_check(self, column: QVBoxLayout, prop: Property) -> QCheckBox:
+        """A property's checkbox, with the reason it is unavailable and its inline issue
+        (key ``property.<name>``) under it."""
+        holder = QWidget()
+        rows = QVBoxLayout(holder)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(2)
+        check = QCheckBox(PROPERTY_TEXT[prop], holder)
+        check.setAccessibleName(PROPERTY_TEXT[prop])
+        rows.addWidget(check)
+        issue = QLabel(holder)
+        issue.setWordWrap(True)
+        issue.hide()
+        rows.addWidget(issue)
+        self._issue_labels[f"property.{prop}"] = issue
+        reason = self._note("")
+        reason.hide()
+        rows.addWidget(reason)
+        self._unavailable_labels[prop] = reason
+        column.addWidget(holder)
+        self.property_checks[prop] = check
+        return check
+
     def _tab_properties(self) -> QWidget:
-        box = QGroupBox("Post-processing after the SCF")
-        column = QVBoxLayout(box)
-        for text, milestone in [
-            ("Band structure (automatic high-symmetry path)", "M2"),
-            ("Density of states", "M2"),
-            ("Projected DOS / Löwdin charges", "M2"),
-            ("Charge and spin density", "M2"),
-            ("Electron localization function", "M2"),
-            ("Work function (slabs)", "M2"),
-        ]:
-            check = QCheckBox(f"{text}  (planned, {milestone})")
-            check.setEnabled(False)
-            column.addWidget(check)
-        return self._page(box)
+        defaults = PostOptions()
+        self.property_checks: dict[Property, QCheckBox] = {}
+        self._unavailable_labels: dict[Property, QLabel] = {}
+
+        bands = QGroupBox("Band structure")
+        column = QVBoxLayout(bands)
+        self._property_check(column, "bands")
+        form = QFormLayout()
+        self.path_edit = QLineEdit(self)
+        self.path_edit.setPlaceholderText("Standard path of the lattice")
+        self.path_edit.setToolTip(
+            "Special points by label, e.g. GXWKGL; a comma starts a new segment (GX,LG). "
+            "Leave empty for the standard path."
+        )
+        self._field(form, "Path (labels)", self.path_edit, "post.path")
+        self.path_label = QLabel(self)
+        self.path_label.setWordWrap(True)
+        self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._field(form, "Points", self.path_label)
+        self.path_density = _dspin(1.0, 500.0, defaults.path_density, 5.0, 1, self)
+        self._field(form, "Points per Å⁻¹", self.path_density)
+        column.addLayout(form)
+        self.bands_form = form
+
+        dos = QGroupBox("Density of states")
+        column = QVBoxLayout(dos)
+        self._property_check(column, "dos")
+        self._property_check(column, "pdos")
+        form = QFormLayout()
+        self.nscf_kspacing = _dspin(0.0, 2.0, 0.0, 0.05, 3, self)
+        self.nscf_kspacing.setSpecialValueText("Automatic (twice the SCF mesh)")
+        self._field(form, "k-spacing of the denser mesh (Å⁻¹)", self.nscf_kspacing)
+        self.nscf_occupations = _combo(
+            [("tetrahedra_opt", "Tetrahedra (optimized)"), ("smearing", "Smearing, as the SCF")],
+            self,
+        )
+        self._field(form, "Occupations of the nscf run", self.nscf_occupations)
+        self.dos_broadening = _dspin(0.0, 5.0, 0.0, 0.01, 3, self)
+        self.dos_broadening.setSpecialValueText("Automatic")
+        self.dos_broadening.setToolTip(
+            "Automatic: tetrahedra with a tetrahedron nscf run, else the SCF's smearing width. "
+            "A value broadens every state by a Gaussian of that width."
+        )
+        self._field(form, "Gaussian broadening (eV)", self.dos_broadening)
+        self.dos_step = _dspin(0.0, 1.0, 0.0, 0.005, 3, self)
+        self.dos_step.setSpecialValueText("Default (0.01 eV)")
+        self._field(form, "Energy step (eV)", self.dos_step)
+        column.addLayout(form)
+        self.dos_form = form
+
+        densities = QGroupBox("Densities")
+        column = QVBoxLayout(densities)
+        for prop in ("charge_density", "spin_density", "elf"):
+            self._property_check(column, prop)
+
+        surface = QGroupBox("Surfaces")
+        column = QVBoxLayout(surface)
+        self._property_check(column, "work_function")
+        form = QFormLayout()
+        self.wf_axis = _combo(
+            [("", "Automatic: across the widest vacuum"), ("0", "a"), ("1", "b"), ("2", "c")],
+            self,
+        )
+        self._field(form, "Slab normal along", self.wf_axis)
+        column.addLayout(form)
+        self.wf_form = form
+        return self._page(
+            bands,
+            dos,
+            densities,
+            surface,
+            self._note(
+                "Each property adds steps that run after the calculation, as one workflow: an "
+                "SCF on the relaxed structure first after a relaxation. The preview shows one "
+                "tab per step."
+            ),
+        )
 
     def _tab_pseudos(self) -> QWidget:
         self.family = QComboBox(self)
@@ -913,13 +1030,13 @@ class CalculationSetupDialog(QDialog):
         pane = QWidget(self)
         column = QVBoxLayout(pane)
         column.setContentsMargins(0, 0, 0, 0)
-        heading = QLabel("Input preview (pw.x)")
+        heading = QLabel("Input preview")
         heading.setProperty("role", "heading")
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setFont(monospace_font())
-        self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.preview.setAccessibleName("Input preview")
+        self.preview = self._preview_text("Input preview")
+        #: the calculation's input first, then one tab per workflow step
+        self.preview_tabs = QTabWidget(self)
+        self.preview_tabs.setDocumentMode(True)
+        self.preview_tabs.addTab(self.preview, "pw.x")
         issues_heading = QLabel("Issues")
         issues_heading.setProperty("role", "heading")
         self.issues = QListWidget()
@@ -930,7 +1047,7 @@ class CalculationSetupDialog(QDialog):
         self.issues.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.issues.itemActivated.connect(self._jump_to_issue)
         column.addWidget(heading)
-        column.addWidget(self.preview, 1)
+        column.addWidget(self.preview_tabs, 1)
         column.addWidget(issues_heading)
         column.addWidget(self.issues)
         column.addWidget(
@@ -940,6 +1057,15 @@ class CalculationSetupDialog(QDialog):
             )
         )
         return pane
+
+    @staticmethod
+    def _preview_text(name: str) -> QPlainTextEdit:
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setFont(monospace_font())
+        text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        text.setAccessibleName(name)
+        return text
 
     # ================================================================== behavior
     def _connect_all(self) -> None:
@@ -955,6 +1081,9 @@ class CalculationSetupDialog(QDialog):
             if expert is not None and expert.isAncestorOf(edit):
                 continue  # search and value entry do not change the input until "Set"
             edit.textChanged.connect(schedule)
+        for check in self.property_checks.values():
+            check.toggled.connect(schedule)
+            check.toggled.connect(self._on_properties_changed)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
@@ -1049,10 +1178,67 @@ class CalculationSetupDialog(QDialog):
 
     def _on_calc_type_changed(self) -> None:
         calc = self.calc_type.currentData()
+        if calc in SHORTCUTS:  # an SCF with the properties ticked
+            for prop in SHORTCUTS[calc]:
+                self.property_checks[prop].setChecked(True)
+            self.calc_type_note.setText(
+                f"An SCF with {', '.join(PROPERTY_TEXT[p].lower() for p in SHORTCUTS[calc])} "
+                "ticked under Properties."
+            )
+            self.calc_type_note.show()
+            self.calc_type.setCurrentIndex(self.calc_type.findData("scf"))
+            return
         self.relax_box.setEnabled(calc in RELAX_TYPES)
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
         self.press.setEnabled(calc in CELL_TYPES)
+
+    def _on_properties_changed(self) -> None:
+        """Settings of unticked properties are disabled (they would not be used)."""
+        checks = self.property_checks
+        for form, props in (
+            (self.bands_form, ("bands",)),
+            (self.dos_form, ("dos", "pdos")),
+            (self.wf_form, ("work_function",)),
+        ):
+            used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
+            for row in range(form.rowCount()):
+                for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole):
+                    item = form.itemAt(row, role)
+                    widget = item.widget() if item is not None else None
+                    if widget is not None:
+                        widget.setEnabled(used)
+        if not any(c.isChecked() for c in checks.values()):
+            self.calc_type_note.hide()
+
+    def properties(self) -> tuple[Property, ...]:
+        """The ticked properties that the calculation allows, in recipe order."""
+        return tuple(
+            p
+            for p in PROPERTIES
+            if self.property_checks[p].isChecked() and self.property_checks[p].isEnabled()
+        )
+
+    def post_options(self) -> PostOptions:
+        axis = self.wf_axis.currentData()
+        return PostOptions(
+            path_density=self.path_density.value(),
+            path=self.path_edit.text().strip() or None,
+            nscf_kspacing=self.nscf_kspacing.value() or None,
+            nscf_occupations=self.nscf_occupations.currentData(),
+            dos_step_ev=self.dos_step.value() or None,
+            dos_broadening_ev=self.dos_broadening.value() or None,
+            work_function_axis=int(axis) if axis else None,
+        )
+
+    def workflow(self) -> Workflow | None:
+        """The workflow Run would start (None without properties). Raises PwguiError for one
+        that cannot be planned."""
+        options = self.options()
+        if not options.properties:
+            return None
+        name = self.title_edit.text() or self.structure.label or self.structure.formula
+        return plan_from_options(self.calculation(), options, name)
 
     def _on_occupations_changed(self) -> None:
         smearing = self.occupations.currentData() == "smearing"
@@ -1140,6 +1326,8 @@ class CalculationSetupDialog(QDialog):
                 thermostat=self.thermostat.currentData(),
                 temperature_k=self.tempw.value(),
             ),
+            post=self.post_options(),
+            properties=self.properties(),
             overrides=overrides,
         )
 
@@ -1211,6 +1399,17 @@ class CalculationSetupDialog(QDialog):
         self._select(self.thermostat, md.thermostat)
         self.tempw.setValue(md.temperature_k)
         self._set_hubbard(options.hubbard)
+        post = options.post
+        self.path_edit.setText(post.path or "")
+        self.path_density.setValue(post.path_density)
+        self.nscf_kspacing.setValue(post.nscf_kspacing or 0.0)
+        self._select(self.nscf_occupations, post.nscf_occupations)
+        self.dos_broadening.setValue(post.dos_broadening_ev or 0.0)
+        self.dos_step.setValue(post.dos_step_ev or 0.0)
+        axis = post.work_function_axis
+        self._select(self.wf_axis, "" if axis is None else str(axis))
+        for prop, check in self.property_checks.items():
+            check.setChecked(prop in options.properties)
         self.overrides = {}
         for namelist, values in options.overrides.items():
             for name, value in values.items():
@@ -1531,28 +1730,130 @@ class CalculationSetupDialog(QDialog):
                     "resources.nprocs",
                 )
             )
+        issues += self._refresh_workflow(calc)
         self.current_issues = issues
         self._show_issues(issues)
         self._update_run_button()
         self._update_export_button()
 
+    # ------------------------------------------------------------------ properties (workflow)
+    def _refresh_workflow(self, calc: PwCalculation) -> list[Issue]:
+        """Availability of the properties, the band path, one preview tab per step, and the
+        steps' issues (keyed by property)."""
+        unavailable = unavailable_properties(calc)
+        for prop, check in self.property_checks.items():
+            reason = unavailable.get(prop)
+            check.setEnabled(reason is None)
+            note = self._unavailable_labels[prop]
+            note.setText(f"Not available: {reason}" if reason else "")
+            note.setVisible(reason is not None)
+        self._on_properties_changed()
+        self._show_path()
+        issues: list[Issue] = []
+        self.rendered = {}
+        options = self.options()
+        workflow = None
+        if options.properties:
+            try:
+                workflow = self.workflow()
+                assert workflow is not None
+                self.rendered = render_all(workflow)
+            except PwguiError as exc:
+                where = f"property.{options.properties[0]}"
+                issues.append(Issue("error", "workflow.invalid", str(exc), where))
+        for name, rendered in self.rendered.items():
+            step = rendered.step
+            if workflow is None or step is workflow.root_step:
+                continue  # the calculation's own issues are already listed
+            served = [p for p in step_properties(step) if p in options.properties]
+            target = f"property.{(served or list(options.properties))[0]}"
+            for issue in rendered.issues:
+                where = "post.path" if issue.where == "path" else target
+                message = f"{name} step ({step.program}): {issue.message}"
+                issues.append(dataclasses.replace(issue, message=message, where=where))
+        self._show_step_previews(workflow)
+        return issues
+
+    def _show_path(self) -> None:
+        if not self.property_checks["bands"].isChecked():
+            self.path_label.setText("")
+            return
+        try:
+            path = kpath(
+                self.structure, self.path_density.value(), self.path_edit.text().strip() or None
+            )
+        except KPathError as exc:
+            self.path_label.setText(str(exc))
+            return
+        segments = " | ".join("–".join(pretty_label(v) for v in seg) for seg in path.segments)
+        self.path_label.setText(f"{segments} ({len(path.kpoints())} points)")
+
+    def _show_step_previews(self, workflow: Workflow | None) -> None:
+        names = [s.name for s in workflow.steps[1:]] if workflow is not None else []
+        if names != list(self._step_previews):
+            while self.preview_tabs.count() > 1:
+                widget = self.preview_tabs.widget(1)
+                self.preview_tabs.removeTab(1)
+                if widget is not None:
+                    widget.deleteLater()
+            self._step_previews = {}
+            for name in names:
+                text = self._preview_text(f"Input preview of step {name}")
+                self._step_previews[name] = text
+                self.preview_tabs.addTab(text, name)
+        root = workflow.root_step.name if workflow is not None else "pw.x"
+        self.preview_tabs.setTabText(0, root)
+        for index, name in enumerate(names, start=1):
+            rendered = self.rendered[name]
+            self.preview_tabs.setTabToolTip(index, f"{rendered.step.program}: {name}")
+            self._step_previews[name].setPlainText(self._step_text(rendered))
+
+    @staticmethod
+    def _step_text(rendered: RenderedStep) -> str:
+        if rendered.text is None:
+            reasons = "\n".join(f"#   {i.message}" for i in rendered.issues)
+            return f"# This step's input cannot be written:\n{reasons}\n"
+        if rendered.provisional:
+            return (
+                "# Written when the relaxation finishes, on its final structure.\n"
+                "# The settings are these; the structure shown is the starting one.\n\n"
+                + rendered.text
+            )
+        return rendered.text
+
     def _run_blocker(self) -> str | None:
         """Why Run is unavailable (None if it is available)."""
         if self.target.currentData() != "local":
             return "Run on is set to export only."
-        if self.config.find_executable("pw.x") is None:
-            return "pw.x was not found: set the QE directory in Preferences → Quantum ESPRESSO."
+        programs = ["pw.x", *sorted({r.step.program for r in self.rendered.values()} - {"pw.x"})]
+        for program in programs:
+            if self.config.find_executable(program) is None:
+                return (
+                    f"{program} was not found: set the QE directory in Preferences → Quantum "
+                    "ESPRESSO."
+                )
         if has_errors(self.current_issues):
             return "Fix the errors listed under Issues first."
         return None
 
+    def _export_blocker(self) -> str | None:
+        if has_errors(self.current_issues):
+            return "Fix the errors listed under Issues first."
+        if self.properties() and any(r.provisional for r in self.rendered.values()):
+            return (
+                "A deck writes every input when it is exported, and the steps after a "
+                "relaxation need its final structure. Export the relaxation alone, or run the "
+                "workflow here."
+            )
+        return None
+
     def _update_export_button(self) -> None:
-        errors = has_errors(self.current_issues)
-        self.export_button.setEnabled(not errors)
+        blocker = self._export_blocker()
+        self.export_button.setEnabled(blocker is None)
+        what = "each step's input" if self.properties() else "pw.in"
         self.export_button.setToolTip(
-            "Fix the errors listed under Issues first."
-            if errors
-            else "Write pw.in, the pseudopotentials, run.sh and a Slurm template to a directory"
+            blocker
+            or f"Write {what}, the pseudopotentials, run.sh and a Slurm template to a directory"
         )
 
     def show_export(self) -> None:
@@ -1564,7 +1865,7 @@ class CalculationSetupDialog(QDialog):
 
     def _choose_export_dir(self) -> None:
         self.refresh()
-        if has_errors(self.current_issues):
+        if self._export_blocker() is not None:
             return
         chosen = ask_export_directory(self)
         if chosen is not None:
@@ -1574,7 +1875,8 @@ class CalculationSetupDialog(QDialog):
         self, dest: Path, overwrite: bool = False, on_done: Callable[[Path], None] | None = None
     ) -> None:
         """Write the deck in the background; report the outcome in a message box."""
-        calc, spec = self.calculation(), self.run_spec()
+        spec = self.run_spec()
+        what: PwCalculation | Workflow = self.workflow() or self.calculation()
         self.export_button.setEnabled(False)
 
         def written(deck: Path) -> None:
@@ -1584,7 +1886,7 @@ class CalculationSetupDialog(QDialog):
 
         export_in_background(
             self,
-            calc,
+            what,
             dest,
             spec,
             self.config,
@@ -1597,8 +1899,11 @@ class CalculationSetupDialog(QDialog):
     def _update_run_button(self) -> None:
         blocker = self._run_blocker()
         self.run_button.setEnabled(blocker is None)
+        steps = len(self.rendered)
+        what = f"the {steps} steps" if steps else "pw.x"
         self.run_button.setToolTip(
-            blocker or "Run pw.x on this computer; progress and results appear in the Jobs panel."
+            blocker
+            or f"Run {what} on this computer; progress and results appear in the Jobs panel."
         )
 
     def run_spec(self) -> RunSpec:
@@ -1610,11 +1915,21 @@ class CalculationSetupDialog(QDialog):
             omp_threads=self.threads.value(),
         )
 
+    def show_properties(self, properties: Sequence[str] = ()) -> None:
+        """Tick ``properties`` and select the Properties section (Calculation → Workflows)."""
+        for prop in properties:
+            self.property_checks[prop].setChecked(True)  # type: ignore[index]
+        self._show_section("Properties")
+        self.refresh()
+
+    def _show_section(self, title: str) -> None:
+        for row in range(self.nav.count()):
+            if self.nav.item(row).text() == title:
+                self.nav.setCurrentRow(row)
+
     def show_run_page(self) -> None:
         """Select the Resources section and focus Run (or the reason it is unavailable)."""
-        for row in range(self.nav.count()):
-            if self.nav.item(row).text() == "Resources":
-                self.nav.setCurrentRow(row)
+        self._show_section("Resources")
         self.refresh()
         self.run_button.setDefault(True)
         self.run_button.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -1624,6 +1939,7 @@ class CalculationSetupDialog(QDialog):
         if self._run_blocker() is not None:
             return
         self.run_request = (self.calculation(), self.run_spec())
+        self.workflow_request = self.workflow()
         self.accept()
 
     def _show_issues(self, issues: list[Issue]) -> None:
@@ -1671,7 +1987,10 @@ class CalculationSetupDialog(QDialog):
             field.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _copy_input(self) -> None:
-        QGuiApplication.clipboard().setText(self.preview.toPlainText())
+        """Copy the input shown in the preview's current tab."""
+        current = self.preview_tabs.currentWidget()
+        text = current if isinstance(current, QPlainTextEdit) else self.preview
+        QGuiApplication.clipboard().setText(text.toPlainText())
 
 
 __all__ = ["CalculationSetupDialog"]

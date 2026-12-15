@@ -52,7 +52,13 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
-from pwgui.core.project.store import CalculationRecord, DeletionPlan, Project, results_to_dict
+from pwgui.core.project.store import (
+    CalculationRecord,
+    DeletionPlan,
+    Project,
+    WorkflowRecord,
+    results_to_dict,
+)
 from pwgui.core.qe.family_files import FetchReport
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
@@ -68,9 +74,11 @@ from pwgui.core.run.local import (
     check_job,
     spec_from_dict,
 )
+from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import Workflow
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
@@ -398,10 +406,19 @@ class MainWindow(QMainWindow):
         calc.addAction(self.act_run)
         workflows = calc.addMenu("&Workflows")
         workflows.setToolTipsVisible(True)
+        self.workflow_actions: dict[str, QAction] = {}
+        for text, props in [
+            ("&Band Structure…", ("bands",)),
+            ("&DOS / PDOS…", ("dos", "pdos")),
+            ("&Charge Density / ELF…", ("charge_density",)),
+            ("&Work Function…", ("work_function",)),
+        ]:
+            action = workflows.addAction(text)
+            action.setToolTip("Set up an SCF with this property ticked under Properties")
+            action.triggered.connect(partial(self.new_calculation, properties=props))
+            self.workflow_actions[text.replace("&", "").removesuffix("…")] = action
+        workflows.addSeparator()
         for text, ms in [
-            ("Band Structure", "M2"),
-            ("DOS / PDOS", "M2"),
-            ("Charge Density / ELF", "M2"),
             ("Convergence Test", "M5"),
             ("Equation of State", "M5"),
             ("Elastic Constants", "M5"),
@@ -933,10 +950,12 @@ class MainWindow(QMainWindow):
         source: str = "",
         notes: Sequence[str] = (),
         spec: RunSpec | None = None,
+        properties: Sequence[str] = (),
     ) -> None:
         """Open the calculation setup for the active structure; ``run_page`` starts on Resources
         with Run focused (F5), ``export`` with Export Deck focused (Ctrl+E). ``settings`` starts
-        from an existing calculation (named by ``source``; ``notes`` say what was left out)."""
+        from an existing calculation (named by ``source``; ``notes`` say what was left out).
+        ``properties`` are ticked, and the dialog starts on its Properties section."""
         doc = self.current_structure()
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
@@ -952,6 +971,8 @@ class MainWindow(QMainWindow):
             dialog.set_calculation(settings, source, notes)
         if spec is not None:
             dialog.set_run_spec(spec)
+        if properties:
+            dialog.show_properties(properties)
         if export:
             dialog.show_export()
         elif run_page:
@@ -960,7 +981,36 @@ class MainWindow(QMainWindow):
             calc, spec = dialog.run_request
             if self.project is not None and doc.structure.id == calc.structure.id:
                 self.save_structure(doc)  # the run's structure joins the project as an edit
-            self.submit_job(calc, spec, doc.structure.label or doc.structure.formula)
+            name = doc.structure.label or doc.structure.formula
+            if dialog.workflow_request is not None:
+                self.submit_workflow(dialog.workflow_request, spec, name)
+            else:
+                self.submit_job(calc, spec, name)
+
+    def submit_workflow(self, workflow: Workflow, spec: RunSpec, name: str) -> Job:
+        """Queue a workflow. With a project it becomes a project workflow (one calculation per
+        step), run in ``calcs/<uuid>/``; otherwise it runs in the runs directory."""
+        self.job_manager.config = self.config
+        project = self.project
+        if project is not None:
+            library = self._pseudo_library
+
+            def add(p: Project) -> str:
+                new_id = p.add_workflow(workflow, name, md5=library.md5 if library else None)
+                p.mark_workflow_submitted(new_id, spec, "queued")
+                return new_id
+
+            wf_id = self._project_call(add)
+            if wf_id is not None:
+                job = self.job_manager.submit_workflow(
+                    workflow, spec, name, project.workflow_dir(wf_id), (project.root, wf_id)
+                )
+                self.refresh_project()
+                self._show_job(job, name)
+                return job
+        job = self.job_manager.submit_workflow(workflow, spec, name)
+        self._show_job(job, name)
+        return job
 
     def submit_job(self, calc: PwCalculation, spec: RunSpec, name: str) -> Job:
         """Queue a pw.x run. With a project it becomes a project calculation, run in
@@ -1059,6 +1109,7 @@ class MainWindow(QMainWindow):
         if project is None:
             return
         root = project.root
+        self._resume_project_workflows(project)
         followed = {j.project_calc for j in self.job_manager.active() if j.project_calc}
         active = self._project_call(lambda p: p.active_calculations()) or []
         active = [r for r in active if (root, r.id) not in followed]
@@ -1112,6 +1163,87 @@ class MainWindow(QMainWindow):
             run_in_background(
                 check, done, lambda exc: log.error("Cannot check jobs: %s", exc), self
             )
+
+    def _resume_project_workflows(self, project: Project) -> None:
+        """Workflows of the project: running ones are attached (their finished steps are
+        recorded first) and queued ones go back into the queue."""
+        root = project.root
+        followed = {j.project_workflow for j in self.job_manager.active() if j.project_workflow}
+        records = self._project_call(lambda p: p.active_workflows()) or []
+        records = [r for r in records if (root, r.id) not in followed]
+        if not records:
+            return
+        known = self._project_call(
+            lambda p: {
+                r.id: (p.get_structure(r.structure_id).pbc, p.recorded_steps(r.id)) for r in records
+            }
+        )
+        if known is None:
+            return
+        for record in (r for r in records if r.status == "queued"):
+            self._requeue_workflow(project, record)
+        running = [r for r in records if r.status != "queued"]
+        Found = tuple[WorkflowRecord, WorkflowJob | None, WorkflowCheck | None]
+
+        def check() -> list[Found]:
+            return [
+                (r, *check_workflow(r.workdir, known[r.id][0], known[r.id][1])) for r in running
+            ]
+
+        def done(found: list[Found]) -> None:
+            current = self.project if self.project and self.project.root == root else None
+            try:
+                target = current or Project.open(root)
+            except PwguiError as exc:
+                log.error("Cannot update project %s: %s", root, exc)
+                return
+            try:
+                for record, local, result in found:
+                    if local is None or result is None:
+                        target.record_workflow_lost(record.id)
+                        log.warning("Workflow %s: its run was lost", record.label)
+                        continue
+                    target.record_workflow(record.id, result)
+                    if local.finished:
+                        log.info("Workflow %s finished while PWGui was closed", record.label)
+                    else:
+                        spec = spec_from_dict((record.job or {}).get("spec", {}))
+                        self.job_manager.adopt_workflow(
+                            local,
+                            record.label,
+                            known[record.id][0],
+                            (root, record.id),
+                            spec,
+                            known[record.id][1] | set(result.outcomes),
+                        )
+                        self.jobs_dock.show()
+            except (PwguiError, OSError, sqlite3.Error) as exc:
+                log.error("Cannot update project %s: %s", root, exc)
+            finally:
+                if current is None:
+                    target.close()
+            if current is not None:
+                self.refresh_project()
+
+        if running:
+            run_in_background(
+                check, done, lambda exc: log.error("Cannot check workflows: %s", exc), self
+            )
+
+    def _requeue_workflow(self, project: Project, record: WorkflowRecord) -> None:
+        library = self.pseudo_library()
+        try:
+            workflow = project.load_workflow(record.id, library)
+        except (PwguiError, OSError) as exc:
+            log.error("Queued workflow %s cannot be restarted: %s", record.label, exc)
+            self._project_call(lambda p: p.set_workflow_status(record.id, "failed"))
+            return
+        spec = spec_from_dict((record.job or {}).get("spec", {}))
+        self.job_manager.config = self.config
+        self.job_manager.submit_workflow(
+            workflow, spec, record.label, record.workdir, (project.root, record.id)
+        )
+        self.jobs_dock.show()
 
     def _requeue(self, project: Project, record: CalculationRecord) -> None:
         library = self.pseudo_library()
@@ -1371,6 +1503,9 @@ class MainWindow(QMainWindow):
 
     def _record_job(self, job: Job) -> None:
         """Keep a project calculation's status and results in step with its job."""
+        if job.project_workflow is not None:
+            self._record_workflow_job(job)
+            return
         if job.project_calc is None or job.status == "queued":
             return
         root, calc_id = job.project_calc
@@ -1389,6 +1524,38 @@ class MainWindow(QMainWindow):
                 project.set_status(calc_id, "cancelled" if job.status == "cancelled" else "failed")
         except (PwguiError, OSError, sqlite3.Error) as exc:
             log.error("Cannot record job %d in project %s: %s", job.id, root, exc)
+        finally:
+            if current is None:
+                project.close()
+        if current is not None:
+            self.refresh_project()
+
+    def _record_workflow_job(self, job: Job) -> None:
+        """Keep a project workflow and its steps in step with its job: steps are recorded as
+        they finish (``job.check``, read off the GUI thread by the job manager)."""
+        assert job.project_workflow is not None
+        if job.status == "queued":
+            return
+        root, wf_id = job.project_workflow
+        check, job.check = job.check, None
+        current = self.project if self.project and self.project.root == root else None
+        try:
+            project = current or Project.open(root)
+        except PwguiError as exc:
+            log.error("Cannot record workflow job %d in %s: %s", job.id, root, exc)
+            return
+        try:
+            if check is not None:
+                project.record_workflow(wf_id, check)
+            elif job.status == "running":
+                if project.get_workflow(wf_id).status == "queued":
+                    project.set_workflow_status(wf_id, "running")
+            elif job.finished and job.local is None:  # removed from the queue, or never started
+                project.set_workflow_status(
+                    wf_id, "cancelled" if job.status == "cancelled" else "failed"
+                )
+        except (PwguiError, OSError, sqlite3.Error) as exc:
+            log.error("Cannot record workflow job %d in project %s: %s", job.id, root, exc)
         finally:
             if current is None:
                 project.close()
@@ -1537,7 +1704,7 @@ class MainWindow(QMainWindow):
                     if not job.finished:  # nothing polls any more: settle it here
                         job.status = "cancelled"
                         job.message = "stopped on quit"
-                        if job.project_calc is not None:
+                        if job.project_calc is not None or job.project_workflow is not None:
                             self._record_job(job)
             else:  # leave: running jobs go on; a project's queued jobs stay queued in it
                 QThreadPool.globalInstance().waitForDone(15000)

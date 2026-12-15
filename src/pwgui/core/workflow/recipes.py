@@ -16,18 +16,15 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterable, Mapping
-from typing import Any, Literal, get_args
+from typing import Any
 
-from pwgui.core.qe.options import PostOptions
+from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.workflow.model import Step, Workflow
 from pwgui.errors import WorkflowError
 
-Property = Literal["bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function"]
-PROPERTIES: tuple[Property, ...] = get_args(Property)
-
 #: pp.x steps: property → (step name, plot_num)
-PP_PROPERTIES: Mapping[str, tuple[str, int]] = {
+PP_PROPERTIES: Mapping[Property, tuple[str, int]] = {
     "charge_density": ("density", 0),
     "spin_density": ("spin", 6),
     "elf": ("elf", 8),
@@ -48,6 +45,8 @@ def plan_workflow(
     With no properties it is ``calc`` alone. Raises WorkflowError for an unknown property or a
     root calculation that properties cannot follow (MD, a bands or nscf run)."""
     post = post or PostOptions()
+    if work_function_axis is None:
+        work_function_axis = post.work_function_axis
     wanted = list(dict.fromkeys(properties))
     unknown = [p for p in wanted if p not in PROPERTIES]
     if unknown:
@@ -83,10 +82,11 @@ def plan_workflow(
                 _pick(post_options, "nbnd", "nscf_kspacing", "nscf_occupations"),
             )
         )
+        energies = _pick(post_options, "dos_step_ev", "dos_broadening_ev")
         if "dos" in wanted:
-            steps.append(Step("dos", "dos", "nscf"))
+            steps.append(Step("dos", "dos", "nscf", energies))
         if "pdos" in wanted:
-            steps.append(Step("pdos", "projwfc", "nscf"))
+            steps.append(Step("pdos", "projwfc", "nscf", energies))
     for prop in wanted:
         if prop in PP_PROPERTIES:
             step_name, plot_num = PP_PROPERTIES[prop]
@@ -97,6 +97,47 @@ def plan_workflow(
                     options["axis"] = work_function_axis
             steps.append(Step(step_name, "pp", scf, options))
     return Workflow(label, calc, tuple(steps))
+
+
+def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "") -> Workflow:
+    """The workflow of ``options.properties`` after ``calc`` (built from ``options``)."""
+    return plan_workflow(calc, options.properties, options.post, name)
+
+
+def step_properties(step: Step) -> tuple[Property, ...]:
+    """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
+    if step.kind == "bands":
+        return ("bands",)
+    if step.kind == "nscf":
+        return ("dos", "pdos")
+    if step.kind == "dos":
+        return ("dos",)
+    if step.kind == "projwfc":
+        return ("pdos",)
+    if step.kind == "pp":
+        return tuple(p for p, (name, _) in PP_PROPERTIES.items() if name == step.name)
+    return ()
+
+
+def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
+    """Properties that cannot follow ``calc``, with the reason (the others are available;
+    the steps' own checks still apply, e.g. a work function needs vacuum)."""
+    calculation = str(calc.get("control", "calculation", "scf"))
+    if calculation not in _ROOT_CALCULATIONS:
+        reason = (
+            f"Properties are computed after an SCF or a relaxation, not after "
+            f"calculation='{calculation}'."
+        )
+        return dict.fromkeys(PROPERTIES, reason)
+    out: dict[Property, str] = {}
+    noncollinear = calc.get("system", "noncolin", False) is True
+    if int(calc.get("system", "nspin", 1) or 1) != 2:
+        out["spin_density"] = (
+            "Needs a spin-polarized (collinear) calculation: set Spin treatment in Hamiltonian."
+        )
+    if noncollinear:
+        out["elf"] = "pp.x does not compute the ELF of a noncollinear calculation."
+    return out
 
 
 #: other names for properties (the CLI's short forms)
@@ -142,5 +183,8 @@ __all__ = [
     "PROPERTIES",
     "Property",
     "parse_properties",
+    "plan_from_options",
     "plan_workflow",
+    "step_properties",
+    "unavailable_properties",
 ]

@@ -54,6 +54,9 @@ PrecisionName = Literal["low", "normal", "high", "accurate"]
 Spin = Literal["auto", "none", "collinear", "noncollinear", "soc"]
 Occupations = Literal["smearing", "fixed", "tetrahedra_opt"]
 CellFreedom = Literal["all", "ibrav", "shape", "volume", "2Dxy"]
+#: what a workflow computes after the SCF (core.workflow.recipes.plan_workflow)
+Property = Literal["bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function"]
+PROPERTIES: tuple[Property, ...] = get_args(Property)
 
 CALCULATIONS: tuple[Calculation, ...] = ("scf", "relax", "vc-relax", "md", "vc-md")
 RELAX_CALCULATIONS = frozenset({"relax", "vc-relax"})
@@ -141,6 +144,12 @@ class PostOptions:
     path: str | None = None  # custom path of special-point labels ("GX,LG"); None: standard
     nscf_kspacing: float | None = None  # Å⁻¹ incl. 2π; None: twice the SCF's mesh
     nscf_occupations: Literal["tetrahedra_opt", "smearing"] = "tetrahedra_opt"
+    #: dos.x/projwfc.x energy step DeltaE (eV); None: the programs' default (0.01 eV)
+    dos_step_ev: float | None = None
+    #: Gaussian broadening of DOS and PDOS (eV); None: tetrahedra, or the SCF's smearing width
+    dos_broadening_ev: float | None = None
+    #: cell axis (0, 1, 2) across the slab for the work function; None: the widest vacuum
+    work_function_axis: int | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,8 @@ class CalcOptions:
     relax: RelaxOptions = field(default_factory=RelaxOptions)
     md: MdOptions = field(default_factory=MdOptions)
     post: PostOptions = field(default_factory=PostOptions)
+    #: computed after the SCF or relaxation, as a workflow (empty: the calculation alone)
+    properties: tuple[Property, ...] = ()
     kpoints: KPoints | None = None  # explicit k-points; win over kspacing
     #: Expert settings, {namelist: {variable: value}} in QE units; they win over everything.
     #: None removes the variable (it is not written, so pw.x uses its default).

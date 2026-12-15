@@ -11,8 +11,9 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from pwgui.config import Config
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.core.run.export import export_deck
+from pwgui.core.run.export import export_deck, export_workflow_deck
 from pwgui.core.run.local import RunSpec
+from pwgui.core.workflow.model import Workflow
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.gui")
@@ -40,7 +41,7 @@ def ask_export_directory(parent: QWidget) -> tuple[Path, bool] | None:
 
 def export_in_background(
     parent: QWidget,
-    calc: PwCalculation,
+    calc: PwCalculation | Workflow,
     dest: Path,
     spec: RunSpec,
     config: Config,
@@ -49,7 +50,8 @@ def export_in_background(
     report: bool = True,
     on_finished: Callable[[], None] | None = None,
 ) -> None:
-    """Write the deck off the GUI thread. On success ``on_written(deck)`` runs and, with
+    """Write the deck (of a calculation or a workflow) off the GUI thread. On success
+    ``on_written(deck)`` runs and, with
     ``report``, a message box says how to run it; a failure is shown. ``on_finished`` runs
     first in both cases (e.g. to re-enable a button)."""
 
@@ -72,8 +74,15 @@ def export_in_background(
             on_finished()
         QMessageBox.warning(parent, "Export failed", str(exc))
 
+    def write() -> Path:
+        if isinstance(calc, Workflow):
+            return export_workflow_deck(
+                calc, dest, run_spec=spec, config=config, overwrite=overwrite
+            )
+        return export_deck(calc, dest, run_spec=spec, config=config, overwrite=overwrite)
+
     run_in_background(
-        lambda: export_deck(calc, dest, run_spec=spec, config=config, overwrite=overwrite),
+        write,
         done,
         failed,
         owner=parent,

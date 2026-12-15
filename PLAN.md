@@ -501,6 +501,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       between atomic layers, with max − min there as its uncertainty.
     - **Cube data stays in pp.x's file.** Copying it into `results.json.gz` would double the
       bulkiest output for nothing.
+25. **M2 WP6 as built (2026-12-15),** properties in the setup dialog:
+    - **One model:** properties are `CalcOptions.properties`, and the Band structure and DOS
+      calculation types only tick them on an SCF.
+    - **No DOS energy window in the inputs:** dos.x's window is absolute and the Fermi energy is
+      unknown before the run, so the viewers crop around E_F instead.
+    - **The GUI follows workflows from WP6 on** (state, current step, recording as steps finish,
+      resuming with the project). Without that, Run would start something nobody watches. The
+      monitor and the tree remain WP7.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

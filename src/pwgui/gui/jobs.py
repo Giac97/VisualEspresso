@@ -7,6 +7,11 @@ to ``run.max_parallel`` jobs at once (several MPI runs would otherwise oversubsc
 and polls the running ones every :data:`POLL_MS` in one short background task: new pw.out lines,
 state, and, once a job is final, its results and diagnoses (:func:`~pwgui.core.run.local.collect`).
 Jobs found again when a project opens are adopted (:meth:`JobManager.adopt`).
+
+A workflow (:meth:`JobManager.submit_workflow`) is one job: its supervisor runs the steps in
+order. The poll reads the steps' states; when steps finish, it checks them
+(:func:`~pwgui.core.run.workflow.check_workflow`, which also analyzes them) and leaves the new
+outcomes in ``Job.check`` for the main window to record.
 """
 
 from __future__ import annotations
@@ -30,6 +35,14 @@ from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.qe.results import PwResults
 from pwgui.core.run.jobfile import FINAL_STATES
 from pwgui.core.run.local import LocalJob, RunOutcome, RunResult, RunSpec, collect, submit
+from pwgui.core.run.workflow import (
+    STEP_FINAL_STATES,
+    WorkflowCheck,
+    WorkflowJob,
+    check_workflow,
+    submit_workflow,
+)
+from pwgui.core.workflow.model import Workflow
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.jobs")
@@ -75,6 +88,17 @@ class Job:
     progress: PwProgress | None = None
     #: fed by the poll task only (one at a time); the GUI reads ``progress``
     parser: PwOutParser = field(default_factory=PwOutParser, repr=False)
+    #: a workflow job: its supervisor runs the workflow's steps (None when adopted)
+    workflow: Workflow | None = None
+    #: (project root, workflow id) when the workflow belongs to a project
+    project_workflow: tuple[Path, str] | None = None
+    is_workflow: bool = False
+    steps: dict[str, str] = field(default_factory=dict)  # each step's state, in run order
+    step: str | None = None  # the step running now
+    #: outcomes of steps that finished since the last time the main window recorded them
+    check: WorkflowCheck | None = None
+    #: steps whose outcome was checked already (the poll does not read them again)
+    known_steps: set[str] = field(default_factory=set)
 
     @property
     def finished(self) -> bool:
@@ -104,6 +128,49 @@ class _Update:
     outcome: RunOutcome | None
     progress: PwProgress | None = None  # None: nothing new
     targets: RunTargets | None = None
+    steps: dict[str, str] | None = None  # workflows: each step's state
+    current: str | None = None  # workflows: the running step
+    message: str = ""  # workflows: what the jobs panel says
+    check: WorkflowCheck | None = None  # workflows: steps that finished since the last poll
+
+
+def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
+    local = job.local
+    assert isinstance(local, WorkflowJob)
+    state = local.status()
+    info = local.info()
+    steps = local.step_states()
+    current = local.current_step()
+    final = state in FINAL_STATES
+    finished = {n for n, s in steps.items() if s in STEP_FINAL_STATES | {"interrupted"}}
+    check = None
+    if final or finished - known:
+        _, check = check_workflow(job.workdir, job.pbc, known)
+    entries = info.get("steps", {})
+    order = list(steps)
+    if final:
+        message = _workflow_outcome(state, steps, check)
+    elif current in steps:
+        program = entries.get(current, {}).get("program", "")
+        message = f"step {order.index(current) + 1} of {len(order)}: {current} ({program})"
+    else:
+        message = f"{len(order)} steps"
+    started = info.get("started") if job.started is None else None
+    return _Update(
+        job, [], state, started, None, steps=steps, current=current, message=message, check=check
+    )
+
+
+def _workflow_outcome(state: str, steps: dict[str, str], check: WorkflowCheck | None) -> str:
+    done = sum(1 for s in steps.values() if s == "done")
+    if state == "done":
+        return f"{done} of {len(steps)} steps finished"
+    failed = next((n for n, s in steps.items() if s in ("failed", "timeout")), None)
+    if failed is not None:
+        outcome = check.outcomes.get(failed) if check is not None else None
+        reason = outcome.run.summary() if outcome is not None else "failed"
+        return f"step {failed}: {reason}"
+    return f"{state} after {done} of {len(steps)} steps"
 
 
 def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
@@ -111,6 +178,9 @@ def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
     job."""
     updates = []
     for job in jobs:
+        if job.is_workflow:
+            updates.append(_poll_workflow(job, frozenset(job.known_steps)))
+            continue
         local = job.local
         assert local is not None
         state = local.status()
@@ -187,6 +257,49 @@ class JobManager(QObject):
         self._timer.start()
         return job
 
+    def submit_workflow(
+        self,
+        workflow: Workflow,
+        spec: RunSpec,
+        name: str,
+        workdir: Path | None = None,
+        project_workflow: tuple[Path, str] | None = None,
+    ) -> Job:
+        """Queue a workflow; it counts as one running job while its steps run."""
+        job_id = next(self._ids)
+        job = Job(job_id, name, None, spec, workdir or work_directory(name, job_id))
+        job.workflow, job.is_workflow = workflow, True
+        job.project_workflow = project_workflow
+        job.pbc = workflow.root.structure.pbc
+        job.steps = {s.name: "pending" for s in workflow.steps}
+        job.message = f"{len(workflow.steps)} steps"
+        self.jobs.append(job)
+        log.info("Workflow job %d (%s) queued in %s", job.id, name, job.workdir)
+        self.job_added.emit(job)
+        self._start_next()
+        return job
+
+    def adopt_workflow(
+        self,
+        local: WorkflowJob,
+        name: str,
+        pbc: tuple[bool, bool, bool] = (True, True, True),
+        project_workflow: tuple[Path, str] | None = None,
+        spec: RunSpec | None = None,
+        known: set[str] | None = None,
+    ) -> Job:
+        """Follow a workflow started earlier; ``known`` steps are recorded already."""
+        job = Job(next(self._ids), name, None, spec or RunSpec(), local.workdir)
+        job.local, job.pbc, job.is_workflow = local, pbc, True
+        job.project_workflow = project_workflow
+        job.known_steps = set(known or ())
+        job.status = "running"
+        self.jobs.append(job)
+        log.info("Workflow job %d (%s) attached in %s", job.id, name, job.workdir)
+        self.job_added.emit(job)
+        self._timer.start()
+        return job
+
     def running(self) -> list[Job]:
         return [j for j in self.jobs if j.status == "running"]
 
@@ -229,8 +342,8 @@ class JobManager(QObject):
             self._start(job)
 
     def _start(self, job: Job) -> None:
-        calc = job.calc
-        assert calc is not None
+        calc, workflow = job.calc, job.workflow
+        assert calc is not None or workflow is not None
         job.status = "running"
         job.started = _dt.datetime.now()
         job.start_monotonic = time.monotonic()
@@ -243,8 +356,14 @@ class JobManager(QObject):
                 local.cancel()
             self._timer.start()
 
+        def start() -> LocalJob:
+            if workflow is not None:
+                return submit_workflow(workflow, workdir, config, spec, name=name)
+            assert calc is not None
+            return submit(calc, workdir, config, spec, name=name)
+
         run_in_background(
-            lambda: submit(calc, workdir, config, spec, name=name),
+            start,
             started,
             lambda exc: self._error(job, exc),
             self,
@@ -284,7 +403,32 @@ class JobManager(QObject):
                 self.job_changed.emit(u.job)
             if u.outcome is not None:
                 self._finished(u.job, u.outcome)
+            if u.steps is not None:
+                self._workflow_update(u)
         self._start_next()
+
+    def _workflow_update(self, u: _Update) -> None:
+        job = u.job
+        assert u.steps is not None
+        changed = (u.steps, u.current, u.message) != (job.steps, job.step, job.message)
+        job.steps, job.step, job.message = u.steps, u.current, u.message
+        if u.check is not None:
+            job.known_steps |= set(u.check.outcomes)
+            job.check = u.check
+            changed = True
+        if u.state in FINAL_STATES:
+            job.status = u.state  # type: ignore[assignment]  # a final job state
+            job.elapsed_s = job.elapsed()
+            level = logging.INFO if u.state in ("done", "cancelled") else logging.ERROR
+            log.log(level, "Workflow job %d (%s): %s", job.id, job.name, job.message)
+            for name, outcome in (u.check.outcomes if u.check else {}).items():
+                for d in outcome.diagnoses:
+                    log.warning(
+                        "Job %d, step %s: %s Fix: %s", job.id, name, d.message, d.suggestion
+                    )
+            changed = True
+        if changed:
+            self.job_changed.emit(job)
 
     def _finished(self, job: Job, outcome: RunOutcome) -> None:
         result, results = outcome.run, outcome.results

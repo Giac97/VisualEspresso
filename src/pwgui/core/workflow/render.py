@@ -23,6 +23,7 @@ from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
 from pwgui.errors import WorkflowError
+from pwgui.units import RY_EV
 
 #: the band path of a bands step (KPath.to_dict), next to its input: plots use its distances and
 #: labels instead of reading the points back from QE
@@ -41,6 +42,9 @@ class RenderedStep:
     copy_from: str | None  # the step whose outdir is copied into this step's directory first
     calculation: PwCalculation | None = None  # for pw.x steps
     kpath: KPath | None = None  # for bands steps: written next to the input as KPATH_FILE
+    #: rendered before a relaxation's final structure exists: at run time the input is
+    #: written again on that structure
+    provisional: bool = False
 
     @property
     def ok(self) -> bool:
@@ -96,9 +100,10 @@ class _Renderer:
 
     def render(self, name: str) -> RenderedStep:
         step = self.workflow.step(name)
-        if step.program == "pw.x":
-            return self._render_pw(step)
-        return self._render_post(step)
+        rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
+        chain = [step, *self.workflow.ancestors(name)]
+        waiting = any(s.kind == "scf" and s.parent not in self.structures for s in chain)
+        return dataclasses.replace(rendered, provisional=waiting) if waiting else rendered
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []
@@ -127,6 +132,12 @@ class _Renderer:
         if step.kind in ("dos", "projwfc") and system.get("occupations") == "smearing":
             # the parent's broadening (Ry); with tetrahedra the programs integrate as pw.x did
             params[step.kind] = {"degauss": system.get("degauss", 0.01)}
+        broadening = step.options.get("dos_broadening_ev")
+        if step.kind in ("dos", "projwfc") and broadening is not None:
+            params[step.kind] = {"degauss": float(broadening) / RY_EV}  # Ry, as the .def says
+        step_ev = step.options.get("dos_step_ev")
+        if step.kind in ("dos", "projwfc") and step_ev is not None:
+            params.setdefault(step.kind, {})["DeltaE"] = float(step_ev)  # eV
         if step.kind == "pp":
             params["inputpp"] = {"plot_num": step.options.get("plot_num")}
         for namelist, values in (step.options.get("parameters") or {}).items():

@@ -78,6 +78,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   in the issues list. `set_options()` is the inverse of `options()`. `set_calculation()` starts from an existing
   calculation through core `options_from`/`with_leftovers`, so values no field can show end up as Expert
   overrides, never silently changed.
+- The dialog's Properties section is a view of `CalcOptions.properties` and `PostOptions`. With
+  properties ticked, `workflow()` is core `plan_from_options`, and the preview gets one tab per step
+  from `render_all`. Step issues are keyed `property.<name>` (`post.path` for the band path), and
+  core `unavailable_properties` disables what the calculation cannot have. "Band structure" and
+  "DOS/PDOS" calculation types tick their properties on an SCF; they are never a calculation of
+  their own.
 - Design: Fusion style, tokens in `theme.py` (light/dark, one accent, semantic colors ≥ 4.5:1). Use the label
   `role` property (`issue-error`, `muted`, `heading`, …) instead of hard-coded colors. Issue text always carries
   a prefix ("Error:"), so meaning never depends on color alone. Form pages are at most 720 px wide.
@@ -104,6 +110,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `MainWindow.project` is the open `Project` (or `None`: session mode). Project calls go through
   `_project_call()`, which reports errors in a dialog. They are small SQLite writes and run on the GUI thread.
   Jobs carry `project_calc=(root, id)`, and `_record_job` keeps the database in step with the job's status.
+  A workflow is one `Job` (`submit_workflow`, `project_workflow=(root, id)`): the poll task checks steps
+  as they finish (`check_workflow`, off the GUI thread) and leaves them in `job.check`, which
+  `_record_workflow_job` records with `record_workflow`.
 - Project tree (`widgets/project_explorer.py`): context-menu actions are signals that `MainWindow`
   carries out through core (`rename_*`, `plan_deletion`/`delete`). Deletion always goes through a
   `DeletionPlan` shown in `ask_delete`, and it never removes anything but `calcs/<uuid>` and
