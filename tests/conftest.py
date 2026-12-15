@@ -50,7 +50,9 @@ def _script(path: Path, body: str) -> Path:
 def fake_qe(tmp_path) -> Path:
     """A bin directory with fake ``pw.x`` and ``mpirun`` scripts (POSIX). ``PWGUI_FAKE`` selects
     the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep`` (``PWGUI_FAKE_SLEEP``
-    seconds, default 30, then success), ``nodone``."""
+    seconds, default 30, then success), ``nodone``, or ``replay:<pw.out>``: writes that file in
+    chunks of 40 lines (``PWGUI_FAKE_DELAY`` s apart, default 0.02), holding 30 s after line
+    ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -60,6 +62,18 @@ def fake_qe(tmp_path) -> Path:
         f"""echo "args: $*" > args.txt
 echo "omp: $OMP_NUM_THREADS" >> args.txt
 test -f pw.in || {{ echo "no pw.in" >&2; exit 3; }}
+case "$PWGUI_FAKE" in
+  replay:*)
+    n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      printf '%s\n' "$line"
+      n=$((n + 1))
+      if [ "$n" = "${{PWGUI_FAKE_PAUSE_AT:-0}}" ]; then sleep 30; fi
+      if [ $((n % 40)) -eq 0 ]; then sleep "${{PWGUI_FAKE_DELAY:-0.02}}"; fi
+    done < "${{PWGUI_FAKE#replay:}}"
+    mkdir -p out/pwgui.save && cp {xml} out/pwgui.save/data-file-schema.xml
+    exit 0 ;;
+esac
 echo "     Program PWSCF v.7.5 starts on"
 case "$PWGUI_FAKE" in
   crash) cat > CRASH <<'END'

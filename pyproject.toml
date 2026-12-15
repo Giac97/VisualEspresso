@@ -104,7 +104,7 @@ module = ["pwgui.core.*", "pwgui.units", "pwgui.config", "pwgui.errors", "pwgui.
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["ase.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*"]
+module = ["ase.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*", "pyqtgraph.*"]
 ignore_missing_imports = true
 
 # --------------------------------------------------------------------------- pytest

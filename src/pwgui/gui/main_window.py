@@ -71,6 +71,7 @@ from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
+from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.jobs import Job, JobManager
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
@@ -152,6 +153,7 @@ class MainWindow(QMainWindow):
         self.job_manager = JobManager(self.config, self)
         self.job_manager.job_changed.connect(self._record_job)
         self.jobs = JobsPanel(self, self.job_manager)
+        self.jobs.monitor_requested.connect(self.open_monitor)
         self.explorer_dock = self._dock(
             "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -527,12 +529,31 @@ class MainWindow(QMainWindow):
                 self.documents.setCurrentWidget(doc)
                 return
 
+    def monitor_documents(self) -> list[MonitorDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), MonitorDocument)
+        ]
+
+    def open_monitor(self, job: Job) -> MonitorDocument:
+        """The job's monitor tab (created on first use)."""
+        for doc in self.monitor_documents():
+            if doc.job is job:
+                self.documents.setCurrentWidget(doc)
+                return doc
+        doc = MonitorDocument(job, self.job_manager, self)
+        index = self.documents.addTab(doc, f"Monitor: {job.name}")
+        self.documents.setTabToolTip(index, str(job.workdir))
+        self.documents.setCurrentIndex(index)
+        return doc
+
     def close_tab(self, index: int) -> None:
         widget = self.documents.widget(index)
         self.documents.removeTab(index)
-        if isinstance(widget, StructureDocument):
-            if self.project is None:
-                self.explorer.remove_structure(widget.doc_id)
+        if isinstance(widget, StructureDocument) and self.project is None:
+            self.explorer.remove_structure(widget.doc_id)
+        if isinstance(widget, (StructureDocument, MonitorDocument)):
             widget.dispose()
         if widget is not None:
             widget.deleteLater()
@@ -821,7 +842,14 @@ class MainWindow(QMainWindow):
         )
 
     def open_project_calculation(self, calc_id: str) -> None:
-        """Show a calculation: its final structure (or its input structure) and its outcome."""
+        """Show a calculation: the monitor while its job runs; otherwise its final structure (or
+        its input structure) and its outcome."""
+        if self.project is not None:
+            key = (self.project.root, calc_id)
+            job = next((j for j in self.job_manager.active() if j.project_calc == key), None)
+            if job is not None and job.status == "running":
+                self.open_monitor(job)
+                return
         record = self._project_call(lambda p: p.get_calculation(calc_id))
         if record is None:
             return
@@ -899,6 +927,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if isinstance(app, QApplication):
             apply_theme(app, mode)
+        for monitor in self.monitor_documents():
+            monitor.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -972,5 +1002,7 @@ class MainWindow(QMainWindow):
         self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
         for doc in self.structure_documents():
             doc.dispose()
+        for monitor in self.monitor_documents():
+            monitor.dispose()
         self.log_panel.uninstall()
         super().closeEvent(event)

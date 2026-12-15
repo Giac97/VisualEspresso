@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pwgui.config import Config
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.run.jobfile import (
     CANCEL_FILE,
     ERROR_NAME,
@@ -208,6 +209,7 @@ def submit(
             "serial_fallback": serial_fallback,
             "submitted": now(),
             "host": host_name(),
+            "targets": run_targets(calc.params()).to_dict(),
         },
     )
     env = run_environment(cfg, spec)
@@ -246,6 +248,11 @@ class LocalJob:
     def info(self) -> dict[str, Any]:
         """The job file (an empty dict if it disappeared)."""
         return read_job(self.workdir) or {}
+
+    def targets(self) -> RunTargets | None:
+        """The run's thresholds (None for a job file written before they were recorded)."""
+        data = self.info().get("targets")
+        return RunTargets.from_dict(data) if isinstance(data, dict) else None
 
     @property
     def stdout_path(self) -> Path:

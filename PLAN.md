@@ -391,6 +391,15 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - A job whose supervisor disappeared is `interrupted` (recorded as failed, diagnosis
       `run.interrupted`), never silently resumed.
 
+15. **M1 WP4 as built (2026-12-15),** live job monitor:
+    - The monitor's thresholds come from core (`pw_rules.RunTargets`, stored in `job.json`), never from
+      the GUI. pw.x defaults without a numeric `.def` default (`press_conv_thr`, `nstep`) are pinned
+      against the schema text by a test.
+    - Max force is plotted as the per-atom |F|. pw.x tests each component, so the plot is conservative,
+      and its tooltip says so.
+    - Live plots use pyqtgraph without SI prefixes (units are in the axis labels). Energies are shown as
+      E − E₀ in meV.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

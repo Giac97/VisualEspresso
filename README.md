@@ -72,7 +72,9 @@ pwgui-gui            # or: python -m pwgui.gui
 - **Calculation → New pw.x Calculation** opens the setup dialog, with a live `pw.in` preview and inline
   issues.
 - From the setup dialog, **Run** (F5) or **Export Deck…** (Ctrl+E).
-- The Jobs panel streams pw.x output and shows the energy when the run is done.
+- The Jobs panel streams pw.x output and shows the energy when the run is done. **Monitor** (or a
+  double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
+  their thresholds, the current geometry, and the same data as tables.
 - Runs are detached: quitting can leave them running. Reopening the project picks them up again (or
   records them, if they finished meanwhile). **Preferences → Parallel jobs** sets how many run at once.
 

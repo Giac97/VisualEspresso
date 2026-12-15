@@ -87,6 +87,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `MainWindow.project` is the open `Project` (or `None`: session mode). Project calls go through
   `_project_call()`, which reports errors in a dialog. They are small SQLite writes and run on the GUI thread.
   Jobs carry `project_calc=(root, id)`, and `_record_job` keeps the database in step with the job's status.
+- Job monitor (`gui/documents/monitor.py`) and plots (`gui/plots.py` `SeriesPlot`): thresholds come from
+  core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
+  the frozen `Job.progress`. Every plotted series also appears in a table. Tests assert on `series()`
+  and `thresholds()`, not pixels. Disable pyqtgraph's SI prefixes: the axis label carries the unit.
 - Never block the GUI thread on subprocesses or I/O. Use `gui/workers.run_in_background(fn, on_done,
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
@@ -156,7 +160,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Tests never touch the user's config, cache or run directories: `tests/conftest.py` points `PWGUI_CONFIG`,
   `PWGUI_CACHE_DIR` and `PWGUI_RUNS_DIR` at temporary paths.
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
-  crash, sleep or no JOB DONE; `PWGUI_FAKE_SLEEP` sets the sleep) instead of QE. Real pw.x tests are
+  crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
+  `PWGUI_FAKE_PAUSE_AT` tune them) instead of QE. Real pw.x tests are
   `@pytest.mark.qe` under `tests/integration/`.
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any

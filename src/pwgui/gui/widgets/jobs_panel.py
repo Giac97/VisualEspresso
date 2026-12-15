@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Jobs dock: the local job queue, live pw.x output of the selected job, Stop and Open Folder."""
+"""Jobs dock: the local job queue, live pw.x output of the selected job, Stop, Monitor and Open
+Folder. The monitor (a document tab with plots) opens with Monitor or a double-click."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, Qt, QTimer, QUrl
+from PySide6.QtCore import QModelIndex, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -34,7 +35,7 @@ STATUS_TEXT = {
 }
 
 
-def _elapsed(seconds: float | None) -> str:
+def elapsed_text(seconds: float | None) -> str:
     if seconds is None:
         return ""
     minutes, secs = divmod(int(seconds), 60)
@@ -43,6 +44,8 @@ def _elapsed(seconds: float | None) -> str:
 
 
 class JobsPanel(QWidget):
+    monitor_requested = Signal(object)  # Job
+
     def __init__(self, parent: QWidget | None = None, manager: JobManager | None = None) -> None:
         super().__init__(parent)
         self.manager: JobManager | None = None
@@ -62,6 +65,8 @@ class JobsPanel(QWidget):
 
         self.stop_button = QPushButton("Stop", self)
         self.stop_button.setToolTip("Stop the selected job (terminates pw.x and its MPI ranks)")
+        self.monitor_button = QPushButton("Monitor", self)
+        self.monitor_button.setToolTip("Open the selected job's live monitor: plots and tables")
         self.open_button = QPushButton("Open Folder", self)
         self.open_button.setToolTip("Open the selected job's work directory")
         self.output = QPlainTextEdit(self)
@@ -79,6 +84,7 @@ class JobsPanel(QWidget):
         left_layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.monitor_button)
         buttons.addWidget(self.open_button)
         buttons.addStretch(1)
         left_layout.addLayout(buttons)
@@ -98,6 +104,8 @@ class JobsPanel(QWidget):
         self._timer.timeout.connect(self._tick)
         self.stop_button.clicked.connect(self.stop_selected)
         self.open_button.clicked.connect(self.open_selected)
+        self.monitor_button.clicked.connect(self.monitor_selected)
+        self.table.doubleClicked.connect(lambda _index: self.monitor_selected())
         self.table.selectionModel().currentRowChanged.connect(self._on_selection)
         self._update_buttons()
         if manager is not None:
@@ -146,7 +154,7 @@ class JobsPanel(QWidget):
             STATUS_TEXT[job.status],
             job.message,
             job.started.strftime("%H:%M:%S") if job.started else "",
-            _elapsed(job.elapsed()),
+            elapsed_text(job.elapsed()),
             str(job.workdir),
         ]
         for col, text in enumerate(values):
@@ -157,7 +165,7 @@ class JobsPanel(QWidget):
     def _tick(self) -> None:
         for job in self._jobs.values():
             if job.status == "running":
-                self.model.item(self._rows[job.id], 4).setText(_elapsed(job.elapsed()))
+                self.model.item(self._rows[job.id], 4).setText(elapsed_text(job.elapsed()))
 
     # ------------------------------------------------------------------ selection / actions
     def selected_job(self) -> Job | None:
@@ -183,6 +191,7 @@ class JobsPanel(QWidget):
     def _update_buttons(self) -> None:
         job = self.selected_job()
         self.stop_button.setEnabled(job is not None and not job.finished)
+        self.monitor_button.setEnabled(job is not None and job.status != "queued")
         self.open_button.setEnabled(job is not None and job.workdir.exists())
 
     def stop_selected(self) -> None:
@@ -190,10 +199,15 @@ class JobsPanel(QWidget):
         if job is not None and self.manager is not None:
             self.manager.stop(job)
 
+    def monitor_selected(self) -> None:
+        job = self.selected_job()
+        if job is not None and job.status != "queued":
+            self.monitor_requested.emit(job)
+
     def open_selected(self) -> None:
         job = self.selected_job()
         if job is not None and job.workdir.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(job.workdir)))
 
 
-__all__ = ["JobsPanel"]
+__all__ = ["STATUS_TEXT", "JobsPanel", "elapsed_text"]

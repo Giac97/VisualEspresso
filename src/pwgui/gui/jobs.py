@@ -25,7 +25,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from pwgui.config import Config, default_runs_dir
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.core.qe.pw_out import Diagnosis
+from pwgui.core.qe.pw_out import Diagnosis, PwOutParser, PwProgress
+from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.qe.results import PwResults
 from pwgui.core.run.jobfile import FINAL_STATES
 from pwgui.core.run.local import LocalJob, RunOutcome, RunResult, RunSpec, collect, submit
@@ -68,6 +69,12 @@ class Job:
     local: LocalJob | None = None
     pbc: tuple[bool, bool, bool] = (True, True, True)
     stop_requested: bool = False
+    #: what the run is checked against (from the calculation, or from job.json when adopted)
+    targets: RunTargets | None = None
+    #: live state parsed from pw.out (a frozen snapshot, replaced at each poll that brings news)
+    progress: PwProgress | None = None
+    #: fed by the poll task only (one at a time); the GUI reads ``progress``
+    parser: PwOutParser = field(default_factory=PwOutParser, repr=False)
 
     @property
     def finished(self) -> bool:
@@ -95,10 +102,13 @@ class _Update:
     state: str
     started: float | None
     outcome: RunOutcome | None
+    progress: PwProgress | None = None  # None: nothing new
+    targets: RunTargets | None = None
 
 
 def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
-    """Background task: new output, state and (when final) the outcome of each job."""
+    """Background task: new output, parsed progress, state and (when final) the outcome of each
+    job."""
     updates = []
     for job in jobs:
         local = job.local
@@ -106,11 +116,18 @@ def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
         state = local.status()
         lines = local.read_output()
         outcome = None
-        if state in FINAL_STATES:
+        final = state in FINAL_STATES
+        if final:
             lines += local.read_output() + local.flush_output()
+        for line in lines:
+            job.parser.feed(line + "\n")
+        if final:
+            job.parser.finish()
             outcome = collect(local.result(), pbc=job.pbc)
+        progress = job.parser.progress if lines or final else None
         started = local.info().get("started") if job.started is None else None
-        updates.append(_Update(job, lines[-MAX_LINES:], state, started, outcome))
+        targets = local.targets() if job.targets is None else None
+        updates.append(_Update(job, lines[-MAX_LINES:], state, started, outcome, progress, targets))
     return updates
 
 
@@ -118,6 +135,7 @@ class JobManager(QObject):
     job_added = Signal(object)  # Job
     job_changed = Signal(object)  # Job
     job_output = Signal(object, str)  # Job, line
+    job_progress = Signal(object)  # Job: its ``progress`` changed
 
     def __init__(self, config: Config, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -144,6 +162,7 @@ class JobManager(QObject):
         job = Job(job_id, name, calc, spec, workdir or work_directory(name, job_id))
         job.project_calc = project_calc
         job.pbc = calc.structure.pbc
+        job.targets = run_targets(calc.params())
         self.jobs.append(job)
         log.info("Job %d (%s) queued in %s", job.id, name, job.workdir)
         self.job_added.emit(job)
@@ -254,6 +273,11 @@ class JobManager(QObject):
         for u in updates:
             for line in u.lines:
                 self.job_output.emit(u.job, line)
+            if u.targets is not None and u.job.targets is None:
+                u.job.targets = u.targets
+            if u.progress is not None:
+                u.job.progress = u.progress
+                self.job_progress.emit(u.job)
             if u.started is not None and u.job.started is None:
                 u.job.started = _dt.datetime.fromtimestamp(float(u.started))
                 u.job.start_monotonic = time.monotonic() - (time.time() - float(u.started))

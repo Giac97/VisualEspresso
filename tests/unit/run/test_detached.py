@@ -69,6 +69,8 @@ def test_submit_returns_at_once_and_finishes(calc, cfg, tmp_path, monkeypatch) -
     assert info["host"]
     assert process_alive(info["supervisor_pid"], info["supervisor_start"])
     assert "env" not in info  # the environment is not written into the work directory
+    assert job.targets() is not None
+    assert job.targets().calculation == "scf"
     assert job.wait(timeout_s=10) == "done"
     result = job.result()
     assert result.ok
@@ -217,3 +219,21 @@ def test_resubmit_clears_the_old_job(calc, cfg, tmp_path, monkeypatch) -> None:
     result = run_pw(calc, workdir, cfg)
     assert result.status == "failed"
     assert json.loads((workdir / JOB_FILE).read_text())["state"] == "failed"
+
+
+def test_fake_replay_mode(tmp_path, calc, cfg, monkeypatch) -> None:
+    """The fake pw.x replays a recorded pw.out (for monitor tests), optionally pausing."""
+    recorded = DATA / "qe" / "out" / "si-relax.out"
+    monkeypatch.setenv("PWGUI_FAKE", f"replay:{recorded}")
+    monkeypatch.setenv("PWGUI_FAKE_DELAY", "0")
+    job = submit(calc, tmp_path / "w", cfg)
+    assert job.wait(timeout_s=20) == "done"
+    assert (tmp_path / "w" / "pw.out").read_bytes() == recorded.read_bytes()
+    monkeypatch.setenv("PWGUI_FAKE_PAUSE_AT", "100")
+    job = submit(calc, tmp_path / "p", cfg)
+    out = tmp_path / "p" / "pw.out"
+    wait_for(lambda: out.exists() and len(out.read_text().splitlines()) >= 100)
+    time.sleep(0.3)
+    assert len(out.read_text().splitlines()) == 100
+    job.cancel()
+    assert job.wait(timeout_s=15) == "cancelled"

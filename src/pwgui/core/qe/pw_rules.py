@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from typing import Any
+
+from pwgui.units import KBAR_TO_GPA, RY_BOHR_TO_EV_ANG, RY_EV
 
 #: Variables the writer computes (lower case). Users must not set them: PWGui writes cells with
 #: ``ibrav=0`` + ``CELL_PARAMETERS``, so the ibrav-based cell descriptions are excluded too.
@@ -75,3 +78,86 @@ def namelists_read(parameters: Mapping[str, Mapping[str, Any]]) -> tuple[str, ..
     if control.get("trism") is True:
         names.append("RISM")
     return tuple(names)
+
+
+#: pw.x defaults (QE 7.5 INPUT_PW) of the variables a run is checked against. ``press_conv_thr``
+#: and ``nstep`` have no numeric default in the .def files (text only), hence this table.
+PW_DEFAULTS: Mapping[str, Any] = {
+    "conv_thr": 1e-6,  # Ry
+    "electron_maxstep": 100,
+    "etot_conv_thr": 1e-4,  # Ry
+    "forc_conv_thr": 1e-3,  # Ry/bohr
+    "press": 0.0,  # kbar
+    "press_conv_thr": 0.5,  # kbar
+}
+#: ``nstep`` is 1 for these calculations and 50 for the others
+SINGLE_STEP_CALCULATIONS = frozenset({"scf", "nscf", "bands"})
+
+
+@dataclass(frozen=True)
+class RunTargets:
+    """What a run is checked against, in eV / Å / GPa: the thresholds a monitor draws.
+
+    ``conv_thr_ev`` is pw.x's starting SCF threshold (on its "estimated scf accuracy"); during a
+    relaxation pw.x tightens it as the forces drop (``ions.upscale``). ``forc_conv_thr_ev_ang``
+    applies to every force component (BFGS), so a per-atom |F| below it is sufficient, not
+    necessary."""
+
+    calculation: str
+    conv_thr_ev: float
+    electron_maxstep: int
+    nstep: int
+    etot_conv_thr_ev: float | None = None  # relaxations only
+    forc_conv_thr_ev_ang: float | None = None
+    press_gpa: float | None = None  # variable-cell only
+    press_conv_thr_gpa: float | None = None
+
+    @property
+    def relaxes(self) -> bool:
+        return self.calculation in ("relax", "vc-relax")
+
+    @property
+    def moves_ions(self) -> bool:
+        return self.calculation in IONS_CALCULATIONS
+
+    @property
+    def variable_cell(self) -> bool:
+        return self.calculation in CELL_CALCULATIONS
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunTargets:
+        known = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def run_targets(parameters: Mapping[str, Mapping[str, Any]]) -> RunTargets:
+    """The thresholds of a run with these parameters (pw.x defaults for what is not set)."""
+    values: dict[str, Any] = {}
+    for namelist in ("control", "electrons", "ions", "cell"):
+        for key, section in parameters.items():
+            if key.lower().lstrip("&") == namelist:
+                values.update({k.lower(): v for k, v in section.items()})
+
+    def get(name: str) -> Any:
+        value = values.get(name)
+        return PW_DEFAULTS[name] if value is None else value
+
+    calculation = str(values.get("calculation", "scf")).strip("'\"").lower()
+    nstep = values.get("nstep")
+    if nstep is None:
+        nstep = 1 if calculation in SINGLE_STEP_CALCULATIONS else 50
+    relaxes = calculation in ("relax", "vc-relax")
+    cell = calculation in CELL_CALCULATIONS
+    return RunTargets(
+        calculation=calculation,
+        conv_thr_ev=float(get("conv_thr")) * RY_EV,
+        electron_maxstep=int(get("electron_maxstep")),
+        nstep=int(nstep),
+        etot_conv_thr_ev=float(get("etot_conv_thr")) * RY_EV if relaxes else None,
+        forc_conv_thr_ev_ang=(float(get("forc_conv_thr")) * RY_BOHR_TO_EV_ANG if relaxes else None),
+        press_gpa=float(get("press")) * KBAR_TO_GPA if cell else None,
+        press_conv_thr_gpa=float(get("press_conv_thr")) * KBAR_TO_GPA if cell else None,
+    )

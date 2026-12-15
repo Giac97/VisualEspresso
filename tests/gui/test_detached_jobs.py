@@ -68,6 +68,10 @@ def test_quit_leaves_job_running_and_reopen_attaches_it(
     qtbot.waitUntil(lambda: attached.finished, timeout=15000)
     assert attached.status == "done"
     assert attached.results is not None
+    assert attached.targets is not None  # read back from job.json, for the monitor
+    assert attached.targets.calculation == "scf"
+    assert attached.progress is not None
+    assert attached.progress.job_done
     assert "JOB DONE." in "\n".join(attached.output)
     record = second.project.get_calculation(record.id)
     assert record.status == "finished"
