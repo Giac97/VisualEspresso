@@ -99,6 +99,14 @@ class PreferencesDialog(QDialog):
         self.nprocs.setRange(1, max(1, os.cpu_count() or 1) * 64)
         self.nprocs.setValue(config.default_nprocs)
         form.addRow("Default MPI processes", self.nprocs)
+        self.max_parallel = QSpinBox()
+        self.max_parallel.setRange(1, max(1, os.cpu_count() or 1))
+        self.max_parallel.setValue(min(config.max_parallel, self.max_parallel.maximum()))
+        self.max_parallel.setToolTip(
+            "How many local jobs run at the same time; the others wait in the queue. Each job "
+            "uses its own MPI processes, so keep jobs × processes within the CPU cores."
+        )
+        form.addRow("Parallel jobs", self.max_parallel)
         check_row = QWidget()
         row = QHBoxLayout(check_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -176,6 +184,7 @@ class PreferencesDialog(QDialog):
         cfg = cfg.with_value("qe.mpirun", self.mpirun.text())
         cfg = cfg.with_value("qe.mpirun_args", self.mpirun_args.text())
         cfg = cfg.with_value("qe.default_nprocs", str(self.nprocs.value()))
+        cfg = cfg.with_value("run.max_parallel", str(self.max_parallel.value()))
         dirs = [self.dirs.item(i).text() for i in range(self.dirs.count())]
         return cfg.with_value("pseudos.dirs", os.pathsep.join(dirs))
 

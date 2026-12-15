@@ -31,3 +31,14 @@ def isolated_settings(tmp_path, monkeypatch):
     empty_bin.mkdir()
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(empty_bin))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def no_modal_message_boxes(monkeypatch):
+    """A message box nobody patched would wait forever offscreen: fail the test instead."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def refuse(box, *args, **kwargs):
+        raise AssertionError(f"unexpected modal message box: {box.text()!r}")
+
+    monkeypatch.setattr(QMessageBox, "exec", refuse)

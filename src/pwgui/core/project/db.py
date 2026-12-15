@@ -45,6 +45,34 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX calculations_structure ON calculations(structure_id);
     """,
+    # 1 → 2: detached runs (M1 WP3): status 'queued', submitted_at, job_json (the run spec).
+    # SQLite cannot change a CHECK constraint in place: rebuild the table.
+    """
+    CREATE TABLE calculations_v2 (
+        id TEXT PRIMARY KEY,
+        structure_id TEXT NOT NULL REFERENCES structures(id),
+        program TEXT,
+        label TEXT,
+        status TEXT CHECK (status IN
+            ('draft', 'queued', 'running', 'finished', 'failed', 'cancelled')),
+        input_json TEXT,
+        results_json TEXT,
+        workdir TEXT,
+        qe_version TEXT,
+        created_at TEXT,
+        finished_at TEXT,
+        submitted_at TEXT,
+        job_json TEXT
+    );
+    INSERT INTO calculations_v2 (id, structure_id, program, label, status, input_json,
+        results_json, workdir, qe_version, created_at, finished_at)
+        SELECT id, structure_id, program, label, status, input_json, results_json, workdir,
+            qe_version, created_at, finished_at
+        FROM calculations ORDER BY rowid;
+    DROP TABLE calculations;
+    ALTER TABLE calculations_v2 RENAME TO calculations;
+    CREATE INDEX calculations_structure ON calculations(structure_id);
+    """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

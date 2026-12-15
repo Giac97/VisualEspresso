@@ -21,7 +21,7 @@ import sqlite3
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QThreadPool, QUrl
 from PySide6.QtGui import (
@@ -50,11 +50,18 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
-from pwgui.core.project.store import Project
+from pwgui.core.project.store import CalculationRecord, Project
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
-from pwgui.core.run.local import RunSpec
+from pwgui.core.run.local import (
+    KILL_GRACE_S,
+    LocalJob,
+    RunOutcome,
+    RunSpec,
+    check_job,
+    spec_from_dict,
+)
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
@@ -604,9 +611,13 @@ class MainWindow(QMainWindow):
         project = self.project
         if project is not None:
             library = self._pseudo_library
-            calc_id = self._project_call(
-                lambda p: p.add_calculation(calc, name, md5=library.md5 if library else None)
-            )
+
+            def add(p: Project) -> str:
+                new_id = p.add_calculation(calc, name, md5=library.md5 if library else None)
+                p.mark_submitted(new_id, spec, "queued")
+                return new_id
+
+            calc_id = self._project_call(add)
             if calc_id is not None:
                 job = self.job_manager.submit(
                     calc, spec, name, project.calc_dir(calc_id), (project.root, calc_id)
@@ -674,6 +685,81 @@ class MainWindow(QMainWindow):
         self.refresh_project()
         self.act_close_project.setEnabled(True)
         log.info("Project %s opened (%s)", project.name, project.root)
+        self._resume_project_jobs()
+
+    def _resume_project_jobs(self) -> None:
+        """Pick up the project's runs: running ones are attached (or recorded if they finished
+        while PWGui was closed) and queued ones go back into the queue."""
+        project = self.project
+        if project is None:
+            return
+        root = project.root
+        followed = {j.project_calc for j in self.job_manager.active() if j.project_calc}
+        active = self._project_call(lambda p: p.active_calculations()) or []
+        active = [r for r in active if (root, r.id) not in followed]
+        if not active:
+            return
+        pbcs = self._project_call(
+            lambda p: {r.id: p.get_structure(r.structure_id).pbc for r in active}
+        )
+        if pbcs is None:
+            return
+        running = [r for r in active if r.status == "running"]
+        for record in (r for r in active if r.status == "queued"):
+            self._requeue(project, record)
+
+        def check() -> list[tuple[CalculationRecord, LocalJob | None, RunOutcome | None]]:
+            return [(r, *check_job(r.workdir, pbcs[r.id])) for r in running]
+
+        def done(found: list[tuple[CalculationRecord, LocalJob | None, RunOutcome | None]]) -> None:
+            current = self.project if self.project and self.project.root == root else None
+            try:
+                target = current or Project.open(root)
+            except PwguiError as exc:
+                log.error("Cannot update project %s: %s", root, exc)
+                return
+            try:
+                for record, local, outcome in found:
+                    if local is None:
+                        target.record_lost(record.id)
+                        log.warning("Calculation %s: its run was lost", record.label)
+                    elif outcome is not None:
+                        target.record_result(
+                            record.id, outcome.run, outcome.results, outcome.diagnoses
+                        )
+                        log.info("Calculation %s finished while PWGui was closed", record.label)
+                    else:
+                        spec = spec_from_dict((record.job or {}).get("spec", {}))
+                        self.job_manager.adopt(
+                            local, record.label, pbcs[record.id], (root, record.id), spec
+                        )
+            except (PwguiError, OSError, sqlite3.Error) as exc:
+                log.error("Cannot update project %s: %s", root, exc)
+            finally:
+                if current is None:
+                    target.close()
+            if current is not None:
+                self.refresh_project()
+            if any(local is not None and outcome is None for _, local, outcome in found):
+                self.jobs_dock.show()
+
+        if running:
+            run_in_background(
+                check, done, lambda exc: log.error("Cannot check jobs: %s", exc), self
+            )
+
+    def _requeue(self, project: Project, record: CalculationRecord) -> None:
+        library = self.pseudo_library()
+        try:
+            calc = project.load_calculation(record.id, library)
+        except (PwguiError, OSError) as exc:
+            log.error("Queued calculation %s cannot be restarted: %s", record.label, exc)
+            self._project_call(lambda p: p.set_status(record.id, "failed"))
+            return
+        spec = spec_from_dict((record.job or {}).get("spec", {}))
+        self.job_manager.config = self.config
+        self.job_manager.submit(calc, spec, record.label, record.workdir, (project.root, record.id))
+        self.jobs_dock.show()
 
     def close_project(self) -> None:
         if self.project is None:
@@ -759,7 +845,7 @@ class MainWindow(QMainWindow):
             return
         try:
             if job.status == "running":
-                project.set_status(calc_id, "running")
+                project.mark_submitted(calc_id, job.spec, "running")
             elif job.run is not None:
                 project.record_result(calc_id, job.run, job.results, job.diagnoses)
             else:  # removed from the queue, or the run could not start
@@ -804,6 +890,7 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self.set_theme(self.settings.theme)
             self.config = self._load_config()
+            self.job_manager.set_config(self.config)
             self._update_qe_status()
 
     def set_theme(self, mode: ThemeMode) -> None:
@@ -826,25 +913,60 @@ class MainWindow(QMainWindow):
                 self.import_structure(url.toLocalFile())
         event.acceptProposedAction()
 
+    def ask_quit_with_jobs(self, active: list[Job]) -> Literal["leave", "stop", "cancel"]:
+        """Ask what to do with unfinished jobs on quit (default: leave them running)."""
+        running = [j for j in active if j.status == "running"]
+        queued = [j for j in active if j.status == "queued"]
+        lines = []
+        if running:
+            n = len(running)
+            lines.append(
+                f"{n} job{'s are' if n > 1 else ' is'} running. Left running, "
+                f"{'they continue' if n > 1 else 'it continues'} after PWGui closes; reopen the "
+                "project to see the results (jobs outside a project write to their folder in the "
+                "runs directory)."
+            )
+        if queued:
+            lines.append(
+                "Queued jobs of a project start again when the project is reopened; other queued "
+                "jobs are dropped."
+            )
+        box = QMessageBox(QMessageBox.Icon.Question, "Jobs still running", "\n\n".join(lines))
+        box.setParent(self, box.windowFlags())
+        n = len(running) or len(queued)
+        leave = box.addButton(
+            f"Leave {n} Job{'s' if n > 1 else ''} Running" if running else "Quit",
+            QMessageBox.ButtonRole.AcceptRole,
+        )
+        stop = box.addButton("Stop Jobs and Quit", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(leave)
+        box.exec()
+        clicked = box.clickedButton()
+        return "leave" if clicked is leave else "stop" if clicked is stop else "cancel"
+
     def closeEvent(self, event: QCloseEvent) -> None:
         active = self.job_manager.active()
         if active:
-            answer = QMessageBox.question(
-                self,
-                "Jobs still running",
-                f"{len(active)} job(s) are queued or running. Stop them and quit?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+            choice = self.ask_quit_with_jobs(active)
+            if choice == "cancel":
                 event.ignore()
                 return
-            self.job_manager.stop_all()
-            QThreadPool.globalInstance().waitForDone(15000)
-            for job in active:  # their "finished" signals would arrive after the window is gone
-                if job.project_calc is not None and not job.finished:
-                    job.status = "cancelled"
-                    self._record_job(job)
+            self.job_manager.shutdown()
+            if choice == "stop":
+                self.job_manager.stop_all()
+                QThreadPool.globalInstance().waitForDone(15000)  # submissions in flight
+                for job in active:  # their final state would arrive after the window is gone
+                    if job.local is not None:
+                        job.local.cancel()
+                        job.local.wait(timeout_s=KILL_GRACE_S + 2)
+                    if not job.finished:  # nothing polls any more: settle it here
+                        job.status = "cancelled"
+                        job.message = "stopped on quit"
+                        if job.project_calc is not None:
+                            self._record_job(job)
+            else:  # leave: running jobs go on; a project's queued jobs stay queued in it
+                QThreadPool.globalInstance().waitForDone(15000)
         self.close_project()
         self.settings.q.setValue("window/geometry", self.saveGeometry())
         self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))

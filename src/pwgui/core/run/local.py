@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Local pw.x runs: build the command line, run it in a work directory, report the outcome.
+"""Local pw.x runs: build the command line, run it detached in a work directory, report the
+outcome.
 
-Blocking (call it from a worker thread in the GUI). Output streams to ``pw.out`` and, line by
-line, to an optional callback. A run can be cancelled through a :class:`threading.Event` or a
-timeout; the whole process group (launcher and ranks) is terminated.
+:func:`submit` starts pw.x under a supervisor (:mod:`pwgui.core.run.supervisor`) that outlives the
+caller; :class:`LocalJob` polls, tails and cancels it through ``job.json``, and :func:`attach`
+finds it again later (e.g. after the GUI restarted). :func:`run_pw` is submit plus wait.
+Stopping a run terminates its whole process group (launcher and ranks).
 """
 
 from __future__ import annotations
@@ -18,19 +20,38 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pwgui.config import Config
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.errors import RunError
+from pwgui.core.run.jobfile import (
+    CANCEL_FILE,
+    ERROR_NAME,
+    FINAL_STATES,
+    FORMAT,
+    INPUT_NAME,
+    JOB_FILE,
+    KILL_GRACE_S,
+    OUTPUT_NAME,
+    SUPERVISOR_LOG,
+    JobState,
+    host_name,
+    now,
+    process_alive,
+    read_job,
+    signal_group,
+    supervisor_command,
+    write_job,
+)
+from pwgui.errors import PwguiError, RunError
 
-INPUT_NAME = "pw.in"
-OUTPUT_NAME = "pw.out"
-ERROR_NAME = "pw.err"
-#: seconds between SIGTERM and SIGKILL when stopping a run
-KILL_GRACE_S = 5.0
+if TYPE_CHECKING:
+    from pwgui.core.qe.pw_out import Diagnosis
+    from pwgui.core.qe.results import PwResults
 
-Status = Literal["done", "failed", "cancelled", "timeout"]
+Status = Literal["done", "failed", "cancelled", "timeout", "interrupted"]
+#: a submitted job whose supervisor never recorded itself after this long is interrupted
+STARTUP_GRACE_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -84,6 +105,8 @@ class RunResult:
             return "stopped by the user"
         if self.status == "timeout":
             return f"stopped after the {self.elapsed_s:.0f} s time limit"
+        if self.status == "interrupted":
+            return "interrupted: its supervisor stopped before pw.x finished"
         reason = self.crash_message or self.stderr_message
         if reason is None:
             reason = f"exit code {self.returncode}, no 'JOB DONE' in {OUTPUT_NAME}"
@@ -147,6 +170,259 @@ def xml_path_for(calc: PwCalculation, workdir: Path) -> Path:
     return base / f"{prefix}.save" / "data-file-schema.xml"
 
 
+def submit(
+    calc: PwCalculation,
+    workdir: Path,
+    cfg: Config,
+    spec: RunSpec | None = None,
+    force: bool = False,
+    name: str = "",
+) -> LocalJob:
+    """Write ``pw.in`` into ``workdir`` and start pw.x there under a detached supervisor.
+
+    Returns at once; the run survives the calling process. Raises ValidationError if the input has
+    errors (unless ``force``) and RunError if pw.x is not found or the supervisor cannot start.
+    """
+    spec = spec or RunSpec()
+    text = calc.to_text(force=force)  # validates first
+    command = build_command(cfg, spec=spec)
+    workdir = Path(workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    for stale in ("CRASH", OUTPUT_NAME, ERROR_NAME, CANCEL_FILE, JOB_FILE, SUPERVISOR_LOG):
+        (workdir / stale).unlink(missing_ok=True)
+    (workdir / INPUT_NAME).write_text(text)
+    serial_fallback = spec.nprocs > 1 and not cfg.mpirun
+    xml = xml_path_for(calc, workdir)
+    write_job(
+        workdir,
+        {
+            "format": FORMAT,
+            "state": "submitted",
+            "name": name or calc.structure.label or calc.structure.formula,
+            "command": [str(c) for c in command],
+            "nprocs": spec.nprocs,
+            "npool": spec.npool,
+            "omp_threads": spec.omp_threads,
+            "timeout_s": spec.timeout_s,
+            "xml": os.path.relpath(xml, workdir),
+            "serial_fallback": serial_fallback,
+            "submitted": now(),
+            "host": host_name(),
+        },
+    )
+    env = run_environment(cfg, spec)
+    try:
+        with (workdir / SUPERVISOR_LOG).open("wb") as log:
+            proc = subprocess.Popen(
+                supervisor_command(workdir),
+                cwd=workdir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,  # outlives us; not stopped by the terminal's Ctrl+C
+                close_fds=True,
+            )
+    except OSError as exc:
+        raise RunError(f"Cannot start the job supervisor: {exc.strerror or exc}.") from exc
+    return LocalJob(workdir, proc)
+
+
+class LocalJob:
+    """A detached pw.x run, known by its work directory (``job.json``).
+
+    Cheap to create and to poll: every query reads the job file. Get one from :func:`submit` or
+    :func:`attach`."""
+
+    def __init__(self, workdir: Path, proc: subprocess.Popen[bytes] | None = None) -> None:
+        self.workdir = Path(workdir)
+        self._proc = proc  # the supervisor, when we started it (reaped by status())
+        self._out_pos = 0
+        self._partial = b""
+
+    def __repr__(self) -> str:
+        return f"LocalJob({str(self.workdir)!r})"
+
+    def info(self) -> dict[str, Any]:
+        """The job file (an empty dict if it disappeared)."""
+        return read_job(self.workdir) or {}
+
+    @property
+    def stdout_path(self) -> Path:
+        return self.workdir / OUTPUT_NAME
+
+    def status(self) -> JobState:
+        """``submitted``, ``running`` or a final state. A supervisor that is gone without
+        recording a final state makes the job ``interrupted``."""
+        info = self.info()
+        state: JobState = info.get("state", "interrupted")
+        if state in FINAL_STATES:
+            return state
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                return state
+            again = self.info().get("state", "interrupted")  # it may have just finished
+            return again if again in FINAL_STATES else "interrupted"
+        if info.get("host") not in (None, host_name()):
+            return state  # another machine: only its own supervisor knows
+        sup = info.get("supervisor_pid")
+        if sup is None:
+            started_late = now() - float(info.get("submitted", 0)) > STARTUP_GRACE_S
+            return "interrupted" if started_late else state
+        if process_alive(sup, info.get("supervisor_start")):
+            return state
+        again = self.info().get("state", "interrupted")
+        return again if again in FINAL_STATES else "interrupted"
+
+    @property
+    def finished(self) -> bool:
+        return self.status() in FINAL_STATES
+
+    def cancel(self) -> None:
+        """Ask the supervisor to stop the run (it terminates the whole process group). If the
+        supervisor is gone but pw.x is still running, its process group gets SIGTERM directly."""
+        info = self.info()
+        if info.get("state") in FINAL_STATES:
+            return
+        (self.workdir / CANCEL_FILE).touch()
+        sup = info.get("supervisor_pid")
+        if sup is not None and process_alive(sup, info.get("supervisor_start")):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(int(sup), signal.SIGTERM)
+        elif process_alive(info.get("pid"), info.get("pw_start")):
+            signal_group(int(info["pgid"]), signal.SIGTERM)  # orphaned pw.x
+
+    def read_output(self) -> list[str]:
+        """Complete lines of pw.out written since the last call (incremental tail)."""
+        try:
+            with self.stdout_path.open("rb") as f:
+                f.seek(self._out_pos)
+                data = f.read()
+        except OSError:
+            return []
+        self._out_pos += len(data)
+        data = self._partial + data
+        *lines, self._partial = data.split(b"\n")
+        return [ln.decode(errors="replace").rstrip("\r") for ln in lines]
+
+    def flush_output(self) -> list[str]:
+        """The last line if pw.out does not end with a newline (call once the job finished)."""
+        rest, self._partial = self._partial, b""
+        return [rest.decode(errors="replace")] if rest else []
+
+    def wait(
+        self,
+        on_line: Callable[[str], None] | None = None,
+        cancel: threading.Event | None = None,
+        timeout_s: float | None = None,
+        poll_s: float = 0.1,
+    ) -> JobState:
+        """Block until the job reaches a final state (or ``timeout_s``), streaming new pw.out
+        lines to ``on_line``. Setting ``cancel`` stops the run."""
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        cancelled = False
+        while True:
+            state = self.status()
+            lines = self.read_output()
+            if state in FINAL_STATES:
+                lines += self.read_output() + self.flush_output()
+            if on_line is not None:
+                for line in lines:
+                    on_line(line)
+            if state in FINAL_STATES:
+                return state
+            if cancel is not None and cancel.is_set() and not cancelled:
+                self.cancel()
+                cancelled = True
+            if deadline is not None and time.monotonic() > deadline:
+                return state
+            time.sleep(poll_s)
+
+    def result(self) -> RunResult:
+        """The outcome, once the job is final (RunError otherwise)."""
+        state = self.status()
+        if state not in FINAL_STATES:
+            raise RunError(f"The job in {self.workdir} is still {state}.")
+        info = self.info()
+        workdir = self.workdir
+        started, finished = info.get("started"), info.get("finished")
+        elapsed = float(finished) - float(started) if started and finished else 0.0
+        crash = workdir / "CRASH"
+        crash_message = (
+            _crash_message(crash.read_text(errors="replace")) if crash.exists() else None
+        )
+        stderr_path = workdir / ERROR_NAME
+        stderr_text = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
+        stderr_message = _first_error_line(stderr_text) or info.get("error")
+        xml = workdir / str(info.get("xml", ""))
+        notes: list[str] = []
+        if info.get("serial_fallback"):
+            notes.append(
+                f"No MPI launcher is configured: ran serially instead of on {info.get('nprocs')} "
+                "processes."
+            )
+        if state == "interrupted":
+            notes.append(
+                "The job's supervisor stopped before the run ended (computer restarted or process "
+                "killed); pw.out has the output up to that point."
+            )
+        status: Status = state  # type: ignore[assignment]
+        return RunResult(
+            status=status,
+            returncode=info.get("returncode"),
+            workdir=workdir,
+            command=tuple(info.get("command", ())),
+            elapsed_s=elapsed,
+            stdout_path=workdir / OUTPUT_NAME,
+            stderr_path=stderr_path,
+            xml_path=xml if info.get("xml") and xml.is_file() else None,
+            crash_message=crash_message,
+            stderr_message=stderr_message if state in ("failed", "interrupted") else None,
+            serial_fallback=bool(info.get("serial_fallback")),
+            notes=tuple(notes),
+        )
+
+
+def spec_to_dict(spec: RunSpec) -> dict[str, Any]:
+    """JSON form of a run spec (stored with queued project calculations)."""
+    return {
+        "nprocs": spec.nprocs,
+        "npool": spec.npool,
+        "omp_threads": spec.omp_threads,
+        "extra_args": list(spec.extra_args),
+        "timeout_s": spec.timeout_s,
+    }
+
+
+def spec_from_dict(data: Mapping[str, Any]) -> RunSpec:
+    return RunSpec(
+        nprocs=int(data.get("nprocs", 1)),
+        npool=data.get("npool"),
+        omp_threads=int(data.get("omp_threads", 1)),
+        extra_args=tuple(data.get("extra_args", ())),
+        timeout_s=data.get("timeout_s"),
+    )
+
+
+def check_job(
+    workdir: Path, pbc: Sequence[bool] | None = None
+) -> tuple[LocalJob | None, RunOutcome | None]:
+    """The job in ``workdir`` and, if it is final, its outcome (file I/O: off the GUI thread).
+    ``(None, None)`` if the directory has no job."""
+    job = attach(workdir)
+    if job is None:
+        return None, None
+    if job.finished:
+        return job, collect(job.result(), pbc)
+    return job, None
+
+
+def attach(workdir: Path) -> LocalJob | None:
+    """The job in ``workdir``, if it has a job file (running or finished)."""
+    workdir = Path(workdir)
+    return LocalJob(workdir) if read_job(workdir) is not None else None
+
+
 def run_pw(
     calc: PwCalculation,
     workdir: Path,
@@ -156,117 +432,48 @@ def run_pw(
     cancel: threading.Event | None = None,
     force: bool = False,
 ) -> RunResult:
-    """Write ``pw.in`` into ``workdir`` and run pw.x there (blocking).
+    """:func:`submit` and wait (blocking): pw.out lines stream to ``on_line``; ``cancel`` stops
+    the run. Ctrl+C (KeyboardInterrupt) stops it too, then propagates.
 
     Raises ValidationError if the input has errors (unless ``force``) and RunError if pw.x
     cannot be started. A failed calculation is not an exception: see ``RunResult.status``.
     """
-    spec = spec or RunSpec()
-    text = calc.to_text(force=force)  # validates first
-    command = build_command(cfg, spec=spec)
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    for stale in ("CRASH", OUTPUT_NAME, ERROR_NAME):
-        (workdir / stale).unlink(missing_ok=True)
-    (workdir / INPUT_NAME).write_text(text)
-    env = run_environment(cfg, spec)
-    stdout_path, stderr_path = workdir / OUTPUT_NAME, workdir / ERROR_NAME
-    serial_fallback = spec.nprocs > 1 and not cfg.mpirun
-
-    start = time.monotonic()
-    stopped: list[Status] = []
-    with stdout_path.open("w") as out, stderr_path.open("w") as err:
-        try:
-            proc = subprocess.Popen(
-                command,
-                cwd=workdir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                text=True,
-                bufsize=1,
-                start_new_session=True,  # own process group: stop launcher and ranks together
-            )
-        except OSError as exc:
-            raise RunError(f"Cannot start {command[0]}: {exc.strerror or exc}.") from exc
-        finished = threading.Event()
-        watcher = threading.Thread(
-            target=_watch, args=(proc, spec.timeout_s, cancel, finished, stopped), daemon=True
-        )
-        watcher.start()
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            out.write(line)
-            if on_line is not None:
-                on_line(line.rstrip("\n"))
-        returncode = proc.wait()
-        finished.set()
-        watcher.join()
-    elapsed = time.monotonic() - start
-
-    crash = workdir / "CRASH"
-    crash_message = _crash_message(crash.read_text(errors="replace")) if crash.exists() else None
-    job_done = "JOB DONE" in stdout_path.read_text(errors="replace")
-    stderr_message = _first_error_line(stderr_path.read_text(errors="replace"))
-    status: Status
-    if stopped:
-        status = stopped[0]
-    elif returncode == 0 and job_done and crash_message is None:
-        status = "done"
-    else:
-        status = "failed"
-    xml = xml_path_for(calc, workdir)
-    notes = (
-        (f"No MPI launcher is configured: ran serially instead of on {spec.nprocs} processes.",)
-        if serial_fallback
-        else ()
-    )
-    return RunResult(
-        status=status,
-        returncode=returncode,
-        workdir=workdir,
-        command=tuple(command),
-        elapsed_s=elapsed,
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
-        xml_path=xml if xml.is_file() else None,
-        crash_message=crash_message,
-        stderr_message=stderr_message if status == "failed" else None,
-        serial_fallback=serial_fallback,
-        notes=notes,
-    )
-
-
-def _watch(
-    proc: subprocess.Popen[str],
-    timeout_s: float | None,
-    cancel: threading.Event | None,
-    finished: threading.Event,
-    stopped: list[Status],
-) -> None:
-    deadline = None if timeout_s is None else time.monotonic() + timeout_s
-    while not finished.wait(0.1):
-        if cancel is not None and cancel.is_set():
-            stopped.append("cancelled")
-        elif deadline is not None and time.monotonic() > deadline:
-            stopped.append("timeout")
-        else:
-            continue
-        _terminate(proc)
-        return
-
-
-def _terminate(proc: subprocess.Popen[str]) -> None:
-    def send(sig: int) -> None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, sig)
-
-    send(signal.SIGTERM)
+    job = submit(calc, workdir, cfg, spec, force=force)
     try:
-        proc.wait(KILL_GRACE_S)
-    except subprocess.TimeoutExpired:
-        send(signal.SIGKILL)
+        job.wait(on_line=on_line, cancel=cancel)
+    except KeyboardInterrupt:
+        job.cancel()
+        job.wait()
+        raise
+    error = job.info().get("error")
+    if error:  # the supervisor could not start pw.x (or the launcher)
+        raise RunError(str(error))
+    return job.result()
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """A finished run with what PWGui reads from it: results (XML + pw.out steps) and
+    diagnoses."""
+
+    run: RunResult
+    results: PwResults | None
+    results_error: str | None  # the XML exists but cannot be read
+    diagnoses: tuple[Diagnosis, ...]
+
+
+def collect(run: RunResult, pbc: Sequence[bool] | None = None) -> RunOutcome:
+    """Read the results and diagnose a finished run (file I/O: call it off the GUI thread)."""
+    from pwgui.core.qe.pw_out import diagnose_run
+    from pwgui.core.qe.results import read_pw_xml
+
+    results = error = None
+    if run.xml_path is not None and run.status == "done":
+        try:
+            results = read_pw_xml(run.xml_path, pbc=pbc, pw_out=run.stdout_path)
+        except PwguiError as exc:
+            error = str(exc)
+    return RunOutcome(run, results, error, tuple(diagnose_run(run)))
 
 
 def _first_error_line(text: str) -> str | None:
@@ -287,4 +494,20 @@ def _crash_message(text: str) -> str:
     return " ".join(lines[:2]) or "pw.x stopped with an error (empty CRASH file)"
 
 
-__all__ = ["RunResult", "RunSpec", "build_command", "run_environment", "run_pw", "xml_path_for"]
+__all__ = [
+    "KILL_GRACE_S",
+    "LocalJob",
+    "RunOutcome",
+    "RunResult",
+    "RunSpec",
+    "attach",
+    "build_command",
+    "check_job",
+    "collect",
+    "run_environment",
+    "run_pw",
+    "spec_from_dict",
+    "spec_to_dict",
+    "submit",
+    "xml_path_for",
+]

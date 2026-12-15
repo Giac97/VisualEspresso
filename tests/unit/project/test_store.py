@@ -216,3 +216,84 @@ def test_record_result_keeps_diagnoses_and_steps(tmp_path, calc) -> None:
         other = p.add_calculation(calc)
         p.record_result(other, _run_result(p.calc_dir(other)), None, diagnoses=[])
         assert p.get_calculation(other).results["diagnoses"] == []
+
+
+# ------------------------------------------------------------------ detached jobs (M1 WP3)
+def test_migration_1_to_2_keeps_data(tmp_path) -> None:
+    from pwgui.core.project.db import MIGRATIONS
+
+    db = tmp_path / "v1.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript(MIGRATIONS[0])
+    conn.execute("INSERT INTO meta VALUES ('schema_version', '1')")
+    conn.execute("INSERT INTO structures (id, label) VALUES ('s', 'Si')")
+    for i, status in enumerate(["finished", "failed", "draft"]):
+        conn.execute(
+            "INSERT INTO calculations (id, structure_id, status, results_json, created_at) "
+            "VALUES (?, 's', ?, '{\"energy_ev\": -1.0}', '2026-01-01')",
+            (f"c{i}", status),
+        )
+    conn.commit()
+    conn.close()
+    conn = connect(db)
+    assert schema_version(conn) == SCHEMA_VERSION == 2
+    rows = conn.execute("SELECT id, status, results_json, job_json FROM calculations").fetchall()
+    assert [(r["id"], r["status"]) for r in rows] == [
+        ("c0", "finished"),
+        ("c1", "failed"),
+        ("c2", "draft"),
+    ]
+    assert rows[0]["results_json"] == '{"energy_ev": -1.0}'
+    assert rows[0]["job_json"] is None
+    conn.execute("UPDATE calculations SET status = 'queued' WHERE id = 'c2'")  # now allowed
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE calculations SET status = 'bogus' WHERE id = 'c2'")
+    indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "calculations_structure" in indexes
+
+
+def test_mark_submitted_and_active(tmp_path, calc) -> None:
+    from pwgui.core.run.local import RunSpec, spec_from_dict
+
+    with Project.create(tmp_path / "p") as p:
+        a, b, c = (p.add_calculation(calc) for _ in range(3))
+        p.mark_submitted(a, RunSpec(nprocs=2, npool=2), "queued")
+        p.mark_submitted(b, RunSpec(), "running")
+        active = p.active_calculations()
+        assert [(r.id, r.status) for r in active] == [(a, "queued"), (b, "running")]
+        assert spec_from_dict(active[0].job["spec"]) == RunSpec(nprocs=2, npool=2)
+        assert active[0].submitted_at
+        assert p.get_calculation(c).job is None
+        with pytest.raises(ProjectError, match="No calculation"):
+            p.mark_submitted("nope", RunSpec(), "queued")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake pw.x is a POSIX script")
+def test_sync_jobs_records_finished_runs(tmp_path, calc, fake_qe, monkeypatch) -> None:
+    """A detached run that finished while nobody watched is recorded when the project syncs."""
+    from pwgui.core.run.local import RunSpec, submit
+
+    cfg = Config(qe_bin_dir=fake_qe)
+    with Project.create(tmp_path / "p") as p:
+        done, running, queued, lost = (p.add_calculation(calc) for _ in range(4))
+        submit(calc, p.calc_dir(done), cfg).wait(timeout_s=10)
+        p.mark_submitted(done, RunSpec(), "running")
+        monkeypatch.setenv("PWGUI_FAKE", "sleep")
+        job = submit(calc, p.calc_dir(running), cfg)
+        p.mark_submitted(running, RunSpec(), "running")
+        p.mark_submitted(queued, RunSpec(), "queued")
+        p.mark_submitted(lost, RunSpec(), "running")  # no job in its directory
+        sync = p.sync_jobs()
+        assert sync.recorded == [done]
+        assert [(r.id, j.workdir) for r, j in sync.running] == [(running, p.calc_dir(running))]
+        assert [r.id for r in sync.queued] == [queued]
+        assert sync.lost == [lost]
+        record = p.get_calculation(done)
+        assert record.status == "finished"
+        assert record.energy_ev is not None
+        assert p.get_calculation(lost).status == "failed"
+        assert "lost" in p.get_calculation(lost).results["summary"]
+        job.cancel()
+        job.wait(timeout_s=10)
+        assert p.sync_jobs().recorded == [running]
+        assert p.get_calculation(running).status == "cancelled"

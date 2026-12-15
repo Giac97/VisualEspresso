@@ -20,6 +20,7 @@ def test_round_trip_through_toml(isolated_config) -> None:
         mpirun="/usr/lib64/openmpi/bin/mpirun",
         mpirun_args=("--bind-to", "core"),
         default_nprocs=8,
+        max_parallel=3,
         pseudo_dirs=(Path("/data/sssp"), Path("/data/dojo dir")),
     )
     written = cfg.save()
@@ -109,3 +110,16 @@ def test_launcher(tmp_path) -> None:
     assert Config(mpirun=str(fake), mpirun_args=("-x", "A")).launcher() == [str(fake), "-x", "A"]
     with pytest.raises(ConfigError, match="not found"):
         Config(mpirun="/nonexistent/mpirun").launcher()
+
+
+def test_max_parallel(isolated_config) -> None:
+    assert Config().max_parallel == 1
+    cfg = Config.load_file().with_value("run.max_parallel", "4")
+    assert cfg.max_parallel == 4
+    assert cfg.get("run.max_parallel") == "4"
+    for bad in ("0", "two"):
+        with pytest.raises(ConfigError):
+            cfg.with_value("run.max_parallel", bad)
+    isolated_config.write_text("[run]\nmax_parallel = 0\n")
+    with pytest.raises(ConfigError):
+        Config.load_file()

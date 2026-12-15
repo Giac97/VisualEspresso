@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pwgui import __version__
-from pwgui.config import KEYS, Config, default_config_path
+from pwgui.config import KEYS, Config, default_config_path, default_runs_dir
 from pwgui.core.qe.kpoints import effective_spacing, mesh_from_spacing
 from pwgui.core.qe.schema.registry import PROGRAMS, lookup
 from pwgui.core.qe.version import detect_qe_version
@@ -24,7 +24,7 @@ from pwgui.errors import PwguiError
 if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
     from pwgui.core.project.store import Project
     from pwgui.core.qe.pw_input import PwCalculation
-    from pwgui.core.run.local import RunSpec
+    from pwgui.core.run.local import LocalJob, RunSpec
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -177,6 +177,27 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--threads", type=int, default=1, help="OpenMP threads per process (1)")
     run.add_argument("--timeout", type=float, help="stop pw.x after this many seconds")
     run.add_argument("-q", "--quiet", action="store_true", help="don't echo pw.x output")
+    run.add_argument(
+        "--detach",
+        action="store_true",
+        help="start the run and return; it goes on after the shell exits (see `pwgui jobs`)",
+    )
+
+    jobs = sub.add_parser(
+        "jobs", help="list or cancel detached runs (GUI runs, `run --detach`, project runs)"
+    )
+    jsub = jobs.add_subparsers(dest="action", metavar="ACTION")
+    jlist = jsub.add_parser(
+        "list",
+        help="list jobs (default: those in the runs directory) and record finished project runs",
+    )
+    jlist.add_argument("workdirs", nargs="*", type=Path, help="job directories to show")
+    jlist.add_argument("--project", type=Path, help="the project's runs (finished ones recorded)")
+    jcancel = jsub.add_parser("cancel", help="stop a running job")
+    jcancel.add_argument(
+        "target", help="job directory, or with --project a calculation id (prefix)"
+    )
+    jcancel.add_argument("--project", type=Path, help="project of the calculation")
 
     proj = sub.add_parser("project", help="create or inspect a project (.pwgui directory)")
     prsub = proj.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -460,15 +481,27 @@ def _run_and_report(
 ) -> int:
     from pwgui.core.qe.pw_out import diagnose_run
     from pwgui.core.qe.results import read_pw_xml
-    from pwgui.core.run.local import run_pw
+    from pwgui.core.run.local import run_pw, submit
 
     calc_id = None
     workdir = args.workdir
     if project is not None:
         calc_id = project.add_calculation(calc, args.label)
         workdir = project.calc_dir(calc_id)
-        project.set_status(calc_id, "running")
+        project.mark_submitted(calc_id, spec, "running")
         print(f"project {project.name}: calculation {calc_id}", file=sys.stderr)
+    if args.detach:
+        try:
+            job = submit(calc, workdir, cfg, spec, name=args.label or calc.structure.label)
+        except BaseException:
+            if project is not None and calc_id is not None:
+                project.set_status(calc_id, "failed")
+            raise
+        print(f"started in {job.workdir}")
+        how = f"--project {args.project}" if project is not None else str(job.workdir)
+        print(f"  follow: tail -f {job.stdout_path}", file=sys.stderr)
+        print(f"  status: pwgui jobs list {how}", file=sys.stderr)
+        return 0
     print(f"running in {workdir}", file=sys.stderr)
     try:
         result = run_pw(calc, workdir, cfg, spec, on_line=echo)
@@ -498,6 +531,75 @@ def _run_and_report(
     for line in results.summary_lines():
         print(f"  {line}")
     return 0 if results.converged else 2
+
+
+def _job_line(job: LocalJob, name: str = "") -> str:
+    import time
+
+    info = job.info()
+    state = job.status()
+    start = info.get("started") or info.get("submitted")
+    end = info.get("finished") or (time.time() if start is not None else None)
+    took = f"{float(end) - float(start):8.1f} s" if start is not None and end else " " * 10
+    return f"  {state:<11} {took}  {name or info.get('name') or '-':<24} {job.workdir}"
+
+
+def _cmd_jobs(args: argparse.Namespace) -> int:
+    from pwgui.core.project.store import Project
+    from pwgui.core.run.local import attach
+
+    action = args.action or "list"
+    project_path = getattr(args, "project", None)
+    if action == "cancel":
+        if project_path is not None:
+            with Project.open(project_path) as p:
+                matches = [c for c in p.list_calculations() if c.id.startswith(args.target)]
+                if len(matches) != 1:
+                    what = "No" if not matches else "More than one"
+                    print(
+                        f"error: {what} calculation in {p.name} starts with {args.target!r} "
+                        "(see `pwgui jobs list --project`).",
+                        file=sys.stderr,
+                    )
+                    return 1
+                workdir = matches[0].workdir
+        else:
+            workdir = Path(args.target)
+        job = attach(workdir)
+        if job is None:
+            print(f"error: no job in {workdir}.", file=sys.stderr)
+            return 1
+        if job.finished:
+            print(f"{workdir}: already {job.status()}")
+            return 0
+        job.cancel()
+        print(f"{workdir}: {job.wait(timeout_s=30)}")
+        return 0
+    if project_path is not None:
+        with Project.open(project_path) as p:
+            sync = p.sync_jobs()
+            for calc_id in sync.recorded:
+                c = p.get_calculation(calc_id)
+                energy = f"  E = {c.energy_ev:.6f} eV" if c.energy_ev is not None else ""
+                print(f"recorded {c.id[:8]} {c.label}: {c.status}{energy}")
+            for calc_id in sync.lost:
+                print(f"lost     {calc_id[:8]}: no job in its directory (marked failed)")
+            for record, job in sync.running:
+                print(f"{record.id[:8]}{_job_line(job, record.label)}")
+            for record in sync.queued:
+                print(f"{record.id[:8]}  queued (starts when the project is opened in the GUI)")
+            if not (sync.running or sync.queued):
+                print(f"{p.name}: no queued or running calculations")
+        return 0
+    dirs = getattr(args, "workdirs", None) or sorted(
+        (d.parent for d in default_runs_dir().glob("*/job.json")), key=lambda d: d.name
+    )
+    found = [(d, attach(d)) for d in dirs]
+    for d, job in found:
+        print(_job_line(job) if job is not None else f"  {'no job':<11} {'':10}  {'-':<24} {d}")
+    if not found:
+        print(f"no jobs in {default_runs_dir()}")
+    return 0
 
 
 def _cmd_project(args: argparse.Namespace) -> int:
@@ -585,6 +687,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_run(args)
         if args.command == "project":
             return _cmd_project(args)
+        if args.command == "jobs":
+            return _cmd_jobs(args)
         if args.command == "pseudo":
             return _cmd_pseudo(args)
         if args.command == "doc":

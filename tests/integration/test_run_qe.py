@@ -115,3 +115,44 @@ def test_scf_recorded_in_project(tmp_path) -> None:
         assert record.results["final_structure_id"] == s.id
         assert len(p.list_structures()) == 1
         assert p.load_calculation(cid, lib).to_text() == calc.to_text()
+
+
+def test_detached_scf_attached_from_reopened_project(tmp_path) -> None:
+    """M1 WP3: a detached SCF on 2 ranks (if configured) goes on after its submitter forgets it;
+    reopening the project attaches it, and the finished run is recorded by sync_jobs()."""
+    from pwgui.core.project.store import Project
+    from pwgui.core.run.local import submit
+
+    pw = shutil.which("pw.x")
+    pseudo_dir = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    if pw is None or not pseudo_dir:
+        pytest.skip("needs pw.x on PATH and PWGUI_TEST_PSEUDO_DIR")
+    lib = PseudoLibrary([Path(pseudo_dir)])
+    lib.refresh()
+    si_pseudo = lib.choose("Si")
+    if si_pseudo is None:
+        pytest.skip("no Si pseudopotential in PWGUI_TEST_PSEUDO_DIR")
+    mpirun = os.environ.get("PWGUI_TEST_MPIRUN")
+    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=mpirun)
+    spec = RunSpec(nprocs=2 if mpirun else 1)
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = apply_settings(
+        PwCalculation.default_scf(s, {"Si": si_pseudo}, kspacing=0.5), ["ecutwfc=25", "ecutrho=200"]
+    )
+    with Project.create(tmp_path / "P") as p:
+        cid = p.add_calculation(calc, "detached")
+        submit(calc, p.calc_dir(cid), cfg, spec)  # the handle is dropped: only the files remain
+        p.mark_submitted(cid, spec, "running")
+    with Project.open(tmp_path / "P.pwgui") as p:
+        sync = p.sync_jobs()
+        if sync.running:  # still going: attach and follow it like the GUI does
+            ((record, job),) = sync.running
+            assert record.id == cid
+            assert job.wait(timeout_s=120) == "done"
+            sync = p.sync_jobs()
+        assert sync.recorded == [cid]
+        record = p.get_calculation(cid)
+        assert record.status == "finished", record.results
+        assert record.results["diagnoses"] == []
+        run = run_pw(calc, tmp_path / "attached", cfg, spec)  # the same run, followed directly
+        assert record.energy_ev == pytest.approx(read_pw_xml(run.xml_path).energy_ev, abs=1e-6)

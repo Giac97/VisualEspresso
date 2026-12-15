@@ -51,6 +51,8 @@ pwgui input si.cif --calc vc-relax --precision high --fmax 0.01 --press 0 -o pw.
 pwgui input si.cif --xc pbe0 --insulator -o pw.in    # hybrid: PBE pseudopotentials, NC preferred
 pwgui run si.cif work/ --np 2        # run pw.x locally and summarize the results
 pwgui run si.cif --project Study     # …or keep it in a project (Study.pwgui/)
+pwgui run si.cif --project Study --detach   # start it and return; it outlives the shell
+pwgui jobs list --project Study.pwgui        # see it (finished runs are recorded); `jobs cancel ID`
 pwgui project show Study.pwgui       # structures and calculations, with status and energy
 pwgui export si.cif deck/            # portable deck: pw.in, pseudo/, run.sh, job.slurm, README.txt
 ```
@@ -71,6 +73,8 @@ pwgui-gui            # or: python -m pwgui.gui
   issues.
 - From the setup dialog, **Run** (F5) or **Export Deck…** (Ctrl+E).
 - The Jobs panel streams pw.x output and shows the energy when the run is done.
+- Runs are detached: quitting can leave them running. Reopening the project picks them up again (or
+  records them, if they finished meanwhile). **Preferences → Parallel jobs** sets how many run at once.
 
 Set `PWGUI_NO_3D=1` to run without the OpenGL 3D view, for example over remote X or in CI.
 

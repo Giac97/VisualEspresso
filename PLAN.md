@@ -199,8 +199,9 @@ Other defaults:
 
 ### 3.7 Job execution backends
 A single interface: `submit(job) → id`, `status(id)`, `cancel(id)`, `fetch(job)`, `logs(job)`.
-- **Local:** detached process (`mpirun -np N pw.x -nk K -in …`) with a PID file. Jobs survive closing the GUI, and
-  the GUI reattaches on start.
+- **Local:** a detached supervisor process per job (`python -m pwgui.core.run.supervisor WORKDIR`) runs
+  `mpirun -np N pw.x -nk K -in …` in its own process group and is the only writer of the job's `job.json`.
+  Jobs survive closing the GUI, and opening the project reattaches to them (decision 14).
 - **SSH plus scheduler:** Slurm first, PBS/LSF later. Job script templates are Jinja files per cluster profile
   (modules, partitions, account, MPI launcher). Stage files with rsync over the multiplexed SSH connection.
   Poll `squeue`/`sacct`, and fetch outputs selectively (skip wavefunctions unless they're needed).
@@ -379,6 +380,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - `build_pw` writes `nosym` for MD. pw.x aborts in `checkallsym` once thermostat velocities break the
       symmetry.
     - The dialog's `mixing_beta` default changes from 0.4 to pw.x's 0.7, so the dialog and the CLI agree.
+
+14. **M1 WP3 as built (2026-12-15),** detached local runs:
+    - One supervisor process per job, which is the only writer of `job.json` (atomic replace). Processes
+      are identified by PID plus start time, so a reused PID is never taken for the job's.
+    - `job.json` doesn't store the environment: it would copy the user's whole shell environment into the
+      project. The supervisor inherits it instead.
+    - The GUI runs up to `run.max_parallel` jobs at once (default 1; this replaces decision 10's one at a
+      time). On quit it asks, and its default is to leave jobs running.
+    - A job whose supervisor disappeared is `interrupted` (recorded as failed, diagnosis
+      `run.interrupted`), never silently resumed.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

@@ -775,6 +775,22 @@ def diagnose(
             )
         )
 
+    if not found and run is not None and run.status == "interrupted":
+        found.append(
+            Diagnosis(
+                "run.interrupted",
+                "PWGui lost the run: its supervisor stopped before pw.x finished (the computer "
+                "restarted, or the processes were killed).",
+                "Run the calculation again"
+                + (
+                    ", or continue the relaxation from its last geometry."
+                    if progress.relax is not None and progress.steps
+                    else "."
+                ),
+                continue_from_last=progress.relax is not None and bool(progress.steps),
+            )
+        )
+
     if not found and failed_run:
         detail = (run.stderr_message if run is not None else None) or "no error message"
         found.append(

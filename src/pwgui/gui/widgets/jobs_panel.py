@@ -29,6 +29,7 @@ STATUS_TEXT = {
     "failed": "Failed",
     "cancelled": "Stopped",
     "timeout": "Timed out",
+    "interrupted": "Interrupted",
     "error": "Error",
 }
 

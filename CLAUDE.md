@@ -20,6 +20,7 @@ conda env create -f environment.yml && conda activate pwgui   # dev env (conda-f
 pip install -e ".[dev,gui]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
+pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
@@ -112,6 +113,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **`data-file-schema.xml` is in Hartree atomic units** (Ha, Ha/bohr, Ha/bohr³), while `pw.out` prints Ry. Don't mix them.
 - **QE's stress sign is the opposite of ASE's** (QE: positive = compressive, P = trace/3). `PwResults.stress_gpa`
   uses ASE's convention; `pressure_gpa` is QE's P.
+- **Runs are detached** (`core/run/`): `submit()` starts a supervisor process, which is the only writer of
+  `job.json` once it runs. Read the job only through `LocalJob` and `attach()`. Identify processes by PID
+  plus start time (`jobfile.process_alive`), never by PID alone. Don't put the environment in `job.json`.
+  Cancel by writing the `cancel` file or signalling the supervisor, which stops pw.x's group.
 - Stop a run by signalling its **process group** (the runner starts pw.x in a new session). Killing only
   `mpirun` can leave ranks running.
 - **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.
@@ -151,7 +156,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Tests never touch the user's config, cache or run directories: `tests/conftest.py` points `PWGUI_CONFIG`,
   `PWGUI_CACHE_DIR` and `PWGUI_RUNS_DIR` at temporary paths.
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
-  crash, sleep or no JOB DONE) instead of QE. Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
+  crash, sleep or no JOB DONE; `PWGUI_FAKE_SLEEP` sets the sleep) instead of QE. Real pw.x tests are
+  `@pytest.mark.qe` under `tests/integration/`.
+- Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
+  cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any
+  `QMessageBox` they open (an unpatched `exec()` fails the test; offscreen it would hang).
 - Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
   **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos

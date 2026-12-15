@@ -9,14 +9,30 @@ DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture(autouse=True)
-def isolated_config(tmp_path_factory, monkeypatch):
+def isolated_config(tmp_path_factory, monkeypatch, request):
     path = tmp_path_factory.mktemp("config") / "config.toml"
+    runs = tmp_path_factory.mktemp("runs")
     monkeypatch.setenv("PWGUI_CONFIG", str(path))
     monkeypatch.setenv("PWGUI_CACHE_DIR", str(tmp_path_factory.mktemp("cache")))
-    monkeypatch.setenv("PWGUI_RUNS_DIR", str(tmp_path_factory.mktemp("runs")))
+    monkeypatch.setenv("PWGUI_RUNS_DIR", str(runs))
     for var in ("PWGUI_QE_BIN_DIR", "PWGUI_MPIRUN", "PWGUI_PSEUDO_DIRS"):
         monkeypatch.delenv(var, raising=False)
-    return path
+    # Runs are detached (they outlive the test): stop any a test left running.
+    roots = [runs]
+    if "tmp_path" in request.fixturenames:
+        roots.append(request.getfixturevalue("tmp_path"))  # set up now: torn down after us
+    yield path
+    _stop_detached_jobs(roots)
+
+
+def _stop_detached_jobs(roots: list[Path]) -> None:
+    from pwgui.core.run.local import attach
+
+    for root in roots:
+        for job_file in root.rglob("job.json"):
+            job = attach(job_file.parent)
+            if job is not None and not job.finished:
+                job.cancel()
 
 
 @pytest.fixture
@@ -33,7 +49,8 @@ def _script(path: Path, body: str) -> Path:
 @pytest.fixture
 def fake_qe(tmp_path) -> Path:
     """A bin directory with fake ``pw.x`` and ``mpirun`` scripts (POSIX). ``PWGUI_FAKE`` selects
-    the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep``, ``nodone``."""
+    the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep`` (``PWGUI_FAKE_SLEEP``
+    seconds, default 30, then success), ``nodone``."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -52,7 +69,7 @@ case "$PWGUI_FAKE" in
  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 END
     exit 1 ;;
-  sleep) sleep 30 ;;
+  sleep) sleep "${{PWGUI_FAKE_SLEEP:-30}}" ;;
   nodone) exit 0 ;;
 esac
 mkdir -p out/pwgui.save && cp {xml} out/pwgui.save/data-file-schema.xml

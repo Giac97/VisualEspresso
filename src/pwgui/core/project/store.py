@@ -27,14 +27,15 @@ from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import Diagnosis, diagnose_run
 from pwgui.core.qe.results import PwResults
-from pwgui.core.run.local import RunResult
+from pwgui.core.run.local import LocalJob, RunResult, RunSpec, check_job, spec_to_dict
 from pwgui.core.structure.model import Structure
 
 PROJECT_SUFFIX = ".pwgui"
 #: geometry changes below this (Å) are numerical noise, not a new structure
 GEOMETRY_TOL_ANG = 1e-6
 DB_NAME = "project.sqlite"
-CalcStatus = Literal["draft", "running", "finished", "failed", "cancelled"]
+CalcStatus = Literal["draft", "queued", "running", "finished", "failed", "cancelled"]
+ACTIVE: tuple[CalcStatus, ...] = ("queued", "running")
 
 
 def _now() -> str:
@@ -67,6 +68,8 @@ class CalculationRecord:
     created_at: str
     finished_at: str | None
     results: dict[str, Any] | None
+    submitted_at: str | None = None
+    job: dict[str, Any] | None = None  # {"spec": RunSpec as JSON} for queued/submitted runs
 
     @property
     def energy_ev(self) -> float | None:
@@ -121,6 +124,16 @@ def results_to_dict(
             ],
         )
     return data
+
+
+@dataclass(frozen=True)
+class JobSync:
+    """What :meth:`Project.sync_jobs` found."""
+
+    recorded: list[str]  # finished while nobody watched: results stored now
+    running: list[tuple[CalculationRecord, LocalJob]]
+    queued: list[CalculationRecord]  # waiting for a GUI queue (start them again)
+    lost: list[str]  # marked running, but no job in the work directory
 
 
 class Project:
@@ -296,6 +309,62 @@ class Project:
         if cur.rowcount == 0:
             raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
 
+    def mark_submitted(
+        self, calc_id: str, spec: RunSpec, status: Literal["queued", "running"]
+    ) -> None:
+        """A run of the calculation is queued (waiting in the GUI's queue) or running (handed
+        to a supervisor in :meth:`calc_dir`). The run spec is kept, so a queued run can be
+        started again after a restart."""
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE calculations SET status = ?, submitted_at = COALESCE(submitted_at, ?), "
+                "job_json = ? WHERE id = ?",
+                (status, _now(), json.dumps({"spec": spec_to_dict(spec)}), calc_id),
+            )
+        if cur.rowcount == 0:
+            raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
+
+    def active_calculations(self) -> list[CalculationRecord]:
+        """Calculations whose run is queued or running (in creation order)."""
+        rows = self._conn.execute(
+            "SELECT * FROM calculations WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at, rowid"
+        )
+        return [self._record(r) for r in rows]
+
+    def record_lost(self, calc_id: str) -> None:
+        """A calculation marked running whose work directory has no job (e.g. a run of an older
+        PWGui that did not survive): failed, with a note."""
+        data = {"run_status": "failed", "summary": "the run was lost (no job in its directory)"}
+        with self._conn:
+            self._conn.execute(
+                "UPDATE calculations SET status = 'failed', results_json = ?, finished_at = ? "
+                "WHERE id = ?",
+                (json.dumps(data), _now(), calc_id),
+            )
+
+    def sync_jobs(self) -> JobSync:
+        """Bring running calculations up to date with their detached jobs: finished ones are
+        recorded (results, diagnoses, final structure), lost ones fail. Blocking file I/O."""
+        recorded, lost = [], []
+        running: list[tuple[CalculationRecord, LocalJob]] = []
+        queued: list[CalculationRecord] = []
+        for record in self.active_calculations():
+            if record.status == "queued":
+                queued.append(record)
+                continue
+            pbc = self.get_structure(record.structure_id).pbc
+            job, outcome = check_job(record.workdir, pbc)
+            if job is None:
+                self.record_lost(record.id)
+                lost.append(record.id)
+            elif outcome is not None:
+                self.record_result(record.id, outcome.run, outcome.results, outcome.diagnoses)
+                recorded.append(record.id)
+            else:
+                running.append((record, job))
+        return JobSync(recorded, running, queued, lost)
+
     def record_result(
         self,
         calc_id: str,
@@ -358,6 +427,8 @@ class Project:
             created_at=row["created_at"],
             finished_at=row["finished_at"],
             results=json.loads(row["results_json"]) if row["results_json"] else None,
+            submitted_at=row["submitted_at"],
+            job=json.loads(row["job_json"]) if row["job_json"] else None,
         )
 
     def get_calculation(self, calc_id: str) -> CalculationRecord:
@@ -388,8 +459,10 @@ class Project:
 
 
 __all__ = [
+    "ACTIVE",
     "PROJECT_SUFFIX",
     "CalculationRecord",
+    "JobSync",
     "Project",
     "ProjectError",
     "StructureRecord",

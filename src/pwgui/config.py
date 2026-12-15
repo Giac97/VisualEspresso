@@ -162,6 +162,9 @@ KEYS: dict[str, _Key] = {
         _Key("qe", "default_nprocs", "default_nprocs",
              "Default number of MPI processes for new calculations.",
              _int_min1, str, _t_int, int),
+        _Key("run", "max_parallel", "max_parallel",
+             "Local jobs the GUI runs at the same time (each with its own MPI processes).",
+             _int_min1, str, _t_int, int),
         _Key("pseudos", "dirs", "pseudo_dirs",
              f"Pseudopotential directories ('{os.pathsep}'-separated on the command line). "
              "Empty: $ESPRESSO_PSEUDO or ~/espresso/pseudo.",
@@ -177,6 +180,7 @@ class Config:
     mpirun: str | None = None
     mpirun_args: tuple[str, ...] = ()
     default_nprocs: int = 1
+    max_parallel: int = 1
     pseudo_dirs: tuple[Path, ...] = ()
     #: File the configuration was read from (None for defaults). Not part of equality.
     source: Path | None = field(default=None, compare=False)

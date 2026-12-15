@@ -379,3 +379,52 @@ def test_input_hybrid_prefers_nc(capsys, data_dir, monkeypatch, tmp_path) -> Non
     assert "input_dft = 'pbe0'" in out.read_text()
     code, _, err = run(capsys, "input", str(cif), "--insulator", "-o", str(out))
     assert "occupations = 'fixed'" in out.read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake pw.x is a POSIX script")
+def test_run_detach_and_jobs(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    from pwgui.core.project.store import Project
+    from pwgui.core.run.local import attach
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    monkeypatch.setenv("PWGUI_FAKE", "sleep")
+    cif = str(data_dir / "structures" / "si-diamond.cif")
+    proj = tmp_path / "Study"
+    code, out, err = run(capsys, "run", cif, "--project", str(proj), "--label", "bg", "--detach")
+    assert code == 0, err
+    assert out.startswith("started in ")
+    assert "pwgui jobs list --project" in err
+    with Project.open(tmp_path / "Study.pwgui") as p:
+        (record,) = p.list_calculations()
+        assert record.status == "running"
+        assert record.job["spec"]["nprocs"] == 1
+    code, out, _ = run(capsys, "jobs", "list", "--project", str(proj.with_suffix(".pwgui")))
+    assert code == 0
+    assert record.id[:8] in out
+    assert "bg" in out
+    code, _, err = run(capsys, "jobs", "cancel", "zzz", "--project", str(tmp_path / "Study.pwgui"))
+    assert code == 1
+    assert "No calculation" in err
+    code, out, _ = run(
+        capsys, "jobs", "cancel", record.id[:8], "--project", str(tmp_path / "Study.pwgui")
+    )
+    assert code == 0
+    assert out.strip().endswith("cancelled")
+    code, out, _ = run(capsys, "jobs", "list", "--project", str(tmp_path / "Study.pwgui"))
+    assert f"recorded {record.id[:8]} bg: cancelled" in out
+    with Project.open(tmp_path / "Study.pwgui") as p:
+        assert p.get_calculation(record.id).status == "cancelled"
+
+    # without a project: a work directory; `jobs` alone lists the runs directory
+    monkeypatch.setenv("PWGUI_FAKE_SLEEP", "0.2")
+    code, out, err = run(capsys, "run", cif, str(tmp_path / "w"), "--detach")
+    assert code == 0, err
+    assert attach(tmp_path / "w").wait(timeout_s=10) == "done"
+    code, out, _ = run(capsys, "jobs", "list", str(tmp_path / "w"), str(tmp_path))
+    assert "done" in out
+    assert "no job" in out
+    code, out, _ = run(capsys, "jobs", "cancel", str(tmp_path / "w"))
+    assert "already done" in out
+    code, out, _ = run(capsys, "jobs")
+    assert "no jobs in" in out

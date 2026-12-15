@@ -339,3 +339,20 @@ def test_not_converged_event() -> None:
     parser = PwOutParser()
     events = parser.feed((OUT / "si-scf-maxstep.out").read_text())
     assert ScfNotConverged(3) in events
+
+
+def test_interrupted_run(tmp_path) -> None:
+    """The supervisor of a detached run stopped before pw.x finished (M1 WP3)."""
+    started = PwProgress(started=True)
+    assert codes(started, run=_run(tmp_path, status="interrupted", returncode=None)) == [
+        "run.interrupted"
+    ]
+    assert codes(started, run=_run(tmp_path)) == ["run.incomplete"]  # failed, not interrupted
+    text = (OUT / "si-relax.out").read_text()
+    half = text[: text.index("End of BFGS Geometry Optimization")]
+    half = half[: half.rindex("number of bfgs steps")]
+    (diag,) = diagnose(parse_pw_out(half), _run(tmp_path, status="interrupted", returncode=None))
+    assert diag.code == "run.interrupted"
+    assert diag.continue_from_last
+    (diag,) = diagnose(started, _run(tmp_path, status="interrupted", returncode=None))
+    assert not diag.continue_from_last

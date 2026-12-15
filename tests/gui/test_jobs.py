@@ -183,13 +183,14 @@ def test_close_with_running_job_asks(qtbot, fake_env, monkeypatch) -> None:
     dialog = CalculationSetupDialog(si(), window.config)
     qtbot.addWidget(dialog)
     job = window.submit_job(dialog.calculation(), dialog.run_spec(), "Si")
-    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: next(answers))
+    qtbot.waitUntil(lambda: job.local is not None, timeout=5000)
+    answers = iter(["cancel", "stop"])
+    monkeypatch.setattr(MainWindow, "ask_quit_with_jobs", lambda self, active: next(answers))
     assert not window.close()
     assert job.status == "running"
     assert window.close()
-    qtbot.waitUntil(lambda: job.finished, timeout=15000)
     assert job.status == "cancelled"
+    assert job.local.status() == "cancelled"
 
 
 # ------------------------------------------------------------------ export (WP8)

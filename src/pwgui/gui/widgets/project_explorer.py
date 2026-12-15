@@ -22,6 +22,7 @@ CALC_ID_ROLE = Qt.ItemDataRole.UserRole + 3
 
 STATUS_TEXT = {
     "draft": "not run",
+    "queued": "queued",
     "running": "running",
     "finished": "done",
     "failed": "failed",

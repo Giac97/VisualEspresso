@@ -145,11 +145,13 @@ def test_preferences_save_config(qtbot, isolated_config) -> None:
     qtbot.addWidget(dialog)
     dialog.mpirun.setText("/opt/mpi/bin/mpirun")
     dialog.nprocs.setValue(6)
+    dialog.max_parallel.setValue(dialog.max_parallel.maximum())
     dialog.dirs.addItem("/data/pseudos")
     dialog.accept()
     saved = Config.load_file()
     assert saved.mpirun == "/opt/mpi/bin/mpirun"
     assert saved.default_nprocs == 6
+    assert saved.max_parallel == dialog.max_parallel.maximum()
     assert [str(p) for p in saved.pseudo_dirs] == ["/data/pseudos"]
 
 
