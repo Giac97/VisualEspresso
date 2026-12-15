@@ -9,16 +9,30 @@ Converted values are rounded to 3 significant figures: 0.136 eV of smearing is w
 
 The precision level (MedeA style) scales cutoffs, k-spacing and convergence thresholds together;
 explicit fields win over it, and ``overrides`` (the Expert section, ``--set``) win over everything.
+
+:func:`options_from` is the inverse: the options that rebuild an existing calculation (a project
+calculation, a deck, an imported pw.x input), with whatever they cannot express as overrides.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pwgui.core.qe.kpoints import KGamma, KMesh, KPoints, mesh_from_spacing
+import numpy as np
+
+from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.kpoints import (
+    KGamma,
+    KList,
+    KMesh,
+    KPoints,
+    mesh_from_spacing,
+    reciprocal_lengths,
+)
 from pwgui.core.qe.pseudos import PseudoInfo, suggested_cutoffs
 from pwgui.core.qe.pw_input import (
     DEFAULT_OUTDIR,
@@ -28,7 +42,7 @@ from pwgui.core.qe.pw_input import (
     pseudos_by_kind,
     starting_magnetization,
 )
-from pwgui.core.qe.pw_rules import CELL_CALCULATIONS, hybrid_parent
+from pwgui.core.qe.pw_rules import CELL_CALCULATIONS, hybrid_parent, is_managed
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
@@ -138,8 +152,13 @@ class CalcOptions:
     scf: ScfOptions = field(default_factory=ScfOptions)
     relax: RelaxOptions = field(default_factory=RelaxOptions)
     md: MdOptions = field(default_factory=MdOptions)
-    #: Expert settings, {namelist: {variable: value}} in QE units; they win over everything
+    kpoints: KPoints | None = None  # explicit k-points; win over kspacing
+    #: Expert settings, {namelist: {variable: value}} in QE units; they win over everything.
+    #: None removes the variable (it is not written, so pw.x uses its default).
     overrides: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: Expert per-kind arrays, {variable: {kind: value}} in QE units; each replaces the array
+    #: derived from the structure (``starting_magnetization`` from the moments); {} removes it
+    per_kind: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
     @property
     def level(self) -> PrecisionLevel:
@@ -205,6 +224,8 @@ def cutoffs(
 
 
 def kpoints_for(structure: Structure, options: CalcOptions) -> KPoints:
+    if options.kpoints is not None:
+        return options.kpoints
     spacing = options.kspacing if options.kspacing is not None else options.level.kspacing
     mesh = mesh_from_spacing(structure.cell, spacing, structure.pbc)
     if mesh == (1, 1, 1) and not any(structure.pbc):
@@ -266,6 +287,9 @@ def build_pw(
         system["vdw_corr"] = options.vdw
     if options.charge:
         system["tot_charge"] = options.charge
+    for var, values in options.per_kind.items():
+        per_kind[var] = dict(values)
+    per_kind = {var: values for var, values in per_kind.items() if values}
 
     scf = options.scf
     conv = (
@@ -325,7 +349,9 @@ def build_pw(
         for name, value in values.items():
             for key in [k for k in section if k.lower() == name.lower()]:
                 del section[key]
-            section[name] = value
+            if value is not None:
+                section[name] = value
+    params = {namelist: values for namelist, values in params.items() if values}
     return PwCalculation(
         structure,
         by_kind,
@@ -335,6 +361,256 @@ def build_pw(
         hubbard=options.hubbard,
         qe_version=qe_version,
     )
+
+
+def same_kpoints(a: KPoints, b: KPoints) -> bool:
+    """Equal k-point specifications (KList compares by value here)."""
+    if isinstance(a, KList) and isinstance(b, KList):
+        return (
+            a.units == b.units
+            and np.array_equal(a.kpts, b.kpts)
+            and np.array_equal(a.weights, b.weights)
+        )
+    return a == b
+
+
+def spacing_for_mesh(structure: Structure, mesh: tuple[int, int, int]) -> float | None:
+    """A k-spacing (Å⁻¹, 3 decimals) that gives exactly ``mesh`` for this structure, or None.
+
+    Each periodic direction allows spacings in [2π|b|/n, 2π|b|/(n−1)); a hand-made anisotropic
+    mesh may have no common value. Non-periodic directions must be 1.
+    """
+    lengths = 2 * math.pi * reciprocal_lengths(structure.cell)
+    lo, hi = 0.0, math.inf
+    for length, n, periodic in zip(lengths, mesh, structure.pbc, strict=True):
+        if not periodic:
+            if n != 1:
+                return None
+            continue
+        lo = max(lo, float(length) / n)
+        if n > 1:
+            hi = min(hi, float(length) / (n - 1))
+    if lo == 0.0:  # nothing periodic
+        return None
+    for scale in (10, 20, 100, 1000):  # the roundest value that works: 0.3 before 0.291
+        candidate = math.ceil(lo * scale - 1e-9) / scale
+        for value in (candidate, candidate + 1 / scale):
+            if value < hi and mesh_from_spacing(structure.cell, value, structure.pbc) == mesh:
+                return round(value, 3)
+    return None
+
+
+def _from_qe(written: Any, to_qe: float) -> float | None:
+    """The roundest value in PWGui units that ``build_pw`` writes as ``written`` (QE units):
+    dt = 41.3 (Ry time) is 2 fs, not 1.998 fs. None if none does (an override keeps it)."""
+    if isinstance(written, bool) or not isinstance(written, int | float) or written == 0:
+        return None
+    exact = float(written) * to_qe
+    for digits in range(1, 8):
+        value = float(f"{exact:.{digits}g}")
+        if _sig3(value / to_qe) == float(written):
+            return value
+    return None
+
+
+def _explicit_value(written: Any, level_value: float, to_qe: float) -> float | None:
+    """A threshold in PWGui units, or None when it is the level's (or cannot round-trip)."""
+    if written == _sig3(level_value / to_qe):
+        return None
+    return _from_qe(written, to_qe)
+
+
+def _literal(value: Any, allowed: Any, default: Any) -> Any:
+    return value if value in get_args(allowed) else default
+
+
+def _same_value(a: Any, b: Any, type_: str | None) -> bool:
+    """Equal as written to pw.in (40 and 40.0 are the same REAL)."""
+    if a is None or b is None:
+        return a is b
+    try:
+        return format_value(a, type_) == format_value(b, type_)
+    except TypeError:
+        return bool(a == b)
+
+
+def _guess(calc: PwCalculation, precision: PrecisionName) -> CalcOptions:
+    """Structured options for ``calc`` at one precision level; values the level already gives
+    stay None. Whatever this misses, :func:`options_from` turns into overrides."""
+    p = calc.params()
+    control, system, electrons = p.get("control", {}), p.get("system", {}), p.get("electrons", {})
+    ions, cell = p.get("ions", {}), p.get("cell", {})
+    structure = calc.structure
+    base = CalcOptions(precision=precision)
+    level = base.level
+    by_kind = pseudos_by_kind(structure, calc.pseudos)
+    present = {k: by_kind[k] for k in structure.species if k in by_kind}
+
+    calculation = _literal(control.get("calculation", "scf"), Calculation, "scf")
+    options = dataclasses.replace(
+        base,
+        calculation=calculation,
+        title=str(control.get("title", "")),
+        prefix=str(control.get("prefix", DEFAULT_PREFIX)),
+        functional=system.get("input_dft") or None,
+        occupations=_literal(system.get("occupations", "fixed"), Occupations, "smearing"),
+        smearing=_literal(
+            system.get("smearing", "gaussian"), Literal["mv", "gaussian", "mp", "fd"], "mv"
+        ),
+        vdw=system.get("vdw_corr") or None,
+        charge=float(system.get("tot_charge", 0.0) or 0.0),
+        hubbard=calc.hubbard,
+    )
+    degauss = _from_qe(system.get("degauss"), RY_EV)
+    if degauss is not None:
+        options = dataclasses.replace(options, degauss_ev=degauss)
+
+    # cutoffs: None while the level gives the same numbers
+    wfc, rho = system.get("ecutwfc"), system.get("ecutrho")
+    level_wfc, _level_rho, _ = cutoffs(present, options)
+    if isinstance(wfc, int | float) and float(wfc) != level_wfc:
+        options = dataclasses.replace(options, ecutwfc_ry=float(wfc))
+    if isinstance(rho, int | float) and float(rho) != cutoffs(present, options)[1]:
+        options = dataclasses.replace(options, ecutrho_ry=float(rho))
+
+    if not same_kpoints(kpoints_for(structure, options), calc.kpoints):
+        spacing = None
+        if isinstance(calc.kpoints, KMesh) and calc.kpoints.shift == (0, 0, 0):
+            spacing = spacing_for_mesh(structure, calc.kpoints.mesh)
+        if spacing is not None:
+            options = dataclasses.replace(options, kspacing=spacing)
+        else:
+            options = dataclasses.replace(options, kpoints=calc.kpoints)
+
+    if system.get("noncolin"):
+        spin: Spin = "soc" if system.get("lspinorb") else "noncollinear"
+    else:
+        spin = "collinear" if system.get("nspin") == 2 else "none"
+    moments = bool(starting_magnetization(structure, by_kind))
+    if spin == ("collinear" if moments else "none"):
+        spin = "auto"
+    options = dataclasses.replace(options, spin=spin)
+
+    scf = ScfOptions(
+        mixing_beta=float(electrons.get("mixing_beta", QE_DEFAULTS["mixing_beta"])),
+        mixing_mode=_literal(
+            electrons.get("mixing_mode", "plain"), Literal["plain", "TF", "local-TF"], "plain"
+        ),
+        max_steps=int(electrons.get("electron_maxstep", QE_DEFAULTS["electron_maxstep"])),
+        diagonalization=_literal(
+            electrons.get("diagonalization", "david"),
+            Literal["david", "ppcg", "paro", "cg", "rmm-davidson"],
+            "david",
+        ),
+    )
+    conv = electrons.get("conv_thr")
+    level_conv = float(f"{level.conv_thr_ry_per_atom * structure.nat:.1g}")
+    if conv != level_conv:
+        scf = dataclasses.replace(scf, conv_thr_ev=_from_qe(conv, RY_EV))
+    options = dataclasses.replace(options, scf=scf)
+
+    if calculation in RELAX_CALCULATIONS:
+        relax = RelaxOptions(
+            algorithm=_literal(
+                ions.get("ion_dynamics", "bfgs"), Literal["bfgs", "fire", "damp"], "bfgs"
+            ),
+            cell=_literal(cell.get("cell_dofree", "all"), CellFreedom, "all"),
+            max_steps=int(control.get("nstep", QE_DEFAULTS["nstep_relax"])),
+        )
+        press = _from_qe(cell.get("press"), 0.1)  # kbar → GPa
+        if press is not None:
+            relax = dataclasses.replace(relax, press_gpa=press)
+        fmax = _explicit_value(control.get("forc_conv_thr"), level.fmax_ev_ang, RY_BOHR_TO_EV_ANG)
+        energy = _explicit_value(
+            control.get("etot_conv_thr"), level.energy_ev_per_atom * structure.nat, RY_EV
+        )
+        relax = dataclasses.replace(relax, fmax_ev_ang=fmax, energy_ev=energy)
+        options = dataclasses.replace(options, relax=relax)
+    elif calculation in MD_CALCULATIONS:
+        md = MdOptions(
+            steps=int(control.get("nstep", MdOptions().steps)),
+            thermostat=_literal(
+                ions.get("ion_temperature", "not_controlled"),
+                Literal["not_controlled", "svr", "berendsen", "andersen"],
+                "not_controlled",
+            ),
+            temperature_k=float(ions.get("tempw", MdOptions().temperature_k)),
+        )
+        dt = _from_qe(control.get("dt"), RY_TIME_FS)
+        if dt is not None:
+            md = dataclasses.replace(md, dt_fs=dt)
+        options = dataclasses.replace(options, md=md)
+        if calculation in CELL_CALCULATIONS:
+            cell_free = _literal(cell.get("cell_dofree", "all"), CellFreedom, "all")
+            options = dataclasses.replace(options, relax=RelaxOptions(cell=cell_free))
+    return options
+
+
+def with_leftovers(calc: PwCalculation, options: CalcOptions) -> CalcOptions:
+    """``options`` plus the overrides and per-kind arrays that make ``build_pw`` give ``calc``'s
+    parameters (added to the ones ``options`` already has). The setup dialog uses it when its
+    fields cannot show a value exactly."""
+    built = build_pw(calc.structure, calc.pseudos, options, qe_version=calc.qe_version)
+    want, got = calc.params(), built.params()
+    schema = calc.schema
+    overrides: dict[str, dict[str, Any]] = {
+        namelist.lower(): {name.lower(): value for name, value in values.items()}
+        for namelist, values in options.overrides.items()
+    }
+    for namelist in sorted(set(want) | set(got)):
+        w, g = want.get(namelist, {}), got.get(namelist, {})
+        for name in sorted(set(w) | set(g)):
+            if is_managed(name):
+                continue
+            var = schema.find(name.split("(", 1)[0], namelist)
+            if not _same_value(w.get(name), g.get(name), var.type if var else None):
+                overrides.setdefault(namelist, {})[name] = w.get(name)
+    per_kind = {array: dict(values) for array, values in options.per_kind.items()}
+    for array in sorted(set(calc.per_kind) | set(built.per_kind)):
+        w_values = dict(calc.per_kind.get(array, {}))
+        if w_values != dict(built.per_kind.get(array, {})):
+            per_kind[array] = w_values
+    return dataclasses.replace(options, overrides=overrides, per_kind=per_kind)
+
+
+def _explicit(options: CalcOptions) -> int:
+    """How much of ``options`` is not the precision level's (to pick the closest level)."""
+    fields = (
+        options.ecutwfc_ry,
+        options.ecutrho_ry,
+        options.kspacing,
+        options.kpoints,
+        options.scf.conv_thr_ev,
+        options.relax.fmax_ev_ang,
+        options.relax.energy_ev,
+    )
+    n_overrides = sum(len(v) for v in options.overrides.values()) + len(options.per_kind)
+    return sum(f is not None for f in fields) + 2 * n_overrides
+
+
+def options_from(calc: PwCalculation) -> tuple[CalcOptions, list[str]]:
+    """The options that rebuild ``calc``, and notes on what they cannot carry over.
+
+    ``build_pw(calc.structure, calc.pseudos, options, qe_version=calc.qe_version)`` writes the
+    same pw.in as ``calc`` (``pseudo_dir`` aside, which is a run setting) when the notes are
+    empty. The precision level is the one that leaves the fewest explicit values; settings the
+    options have no field for become ``overrides`` (Expert) and ``per_kind`` arrays.
+    """
+    best: CalcOptions | None = None
+    for precision in ("normal", "high", "low", "accurate"):
+        candidate = with_leftovers(calc, _guess(calc, precision))
+        if best is None or _explicit(candidate) < _explicit(best):
+            best = candidate
+    assert best is not None
+    rebuilt = build_pw(calc.structure, calc.pseudos, best, qe_version=calc.qe_version)
+    notes: list[str] = []
+    if not same_kpoints(rebuilt.kpoints, calc.kpoints):
+        notes.append("The k-points could not be carried over.")
+    if rebuilt.hubbard != calc.hubbard:
+        notes.append("The Hubbard corrections could not be carried over.")
+    if dict(rebuilt.pseudos) != dict(calc.pseudos):
+        notes.append("Some pseudopotentials could not be carried over.")
+    return best, notes
 
 
 def irreducible_kpoints(calc: PwCalculation) -> int:
@@ -381,7 +657,11 @@ __all__ = [
     "cutoffs",
     "irreducible_kpoints",
     "kpoints_for",
+    "options_from",
     "prefer_norm_conserving",
     "pseudo_functional",
+    "same_kpoints",
+    "spacing_for_mesh",
     "suggest_resources",
+    "with_leftovers",
 ]

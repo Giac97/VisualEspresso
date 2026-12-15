@@ -93,3 +93,11 @@ def test_run_targets_round_trip() -> None:
 
     t = run_targets({"control": {"calculation": "vc-relax"}})
     assert RunTargets.from_dict({**t.to_dict(), "future_field": 1}) == t
+
+
+def test_hubbard_manifold_suggestions() -> None:
+    from pwgui.core.qe.pw_rules import hubbard_manifold
+
+    assert [
+        hubbard_manifold(e) for e in ("Fe", "Ni", "Mo", "W", "Ce", "U", "O", "N", "Si", "Na")
+    ] == ["3d", "3d", "4d", "5d", "4f", "5f", "2p", "2p", "3p", "3s"]

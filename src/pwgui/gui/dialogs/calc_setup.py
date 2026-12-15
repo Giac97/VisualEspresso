@@ -27,7 +27,7 @@ import dataclasses
 import logging
 import os
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +60,7 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config
 from pwgui.core.qe.fortran import format_value
-from pwgui.core.qe.kpoints import mesh_from_spacing
+from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.options import (
     DEFAULT_DEGAUSS_EV,
     PRECISION_LEVELS,
@@ -70,8 +70,10 @@ from pwgui.core.qe.options import (
     ScfOptions,
     build_pw,
     cutoffs,
+    options_from,
     prefer_norm_conserving,
     pseudo_functional,
+    with_leftovers,
 )
 from pwgui.core.qe.pseudos import (
     PseudoInfo,
@@ -79,8 +81,8 @@ from pwgui.core.qe.pseudos import (
     default_cache_path,
     suggested_cutoffs,
 )
-from pwgui.core.qe.pw_input import DEFAULT_PREFIX, PwCalculation, pseudos_by_kind
-from pwgui.core.qe.pw_rules import is_managed
+from pwgui.core.qe.pw_input import DEFAULT_PREFIX, HubbardSpec, PwCalculation, pseudos_by_kind
+from pwgui.core.qe.pw_rules import hubbard_manifold, is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
@@ -168,6 +170,20 @@ def _ispin(lo: int, hi: int, val: int, parent: QWidget) -> QSpinBox:
 _SEVERITY = {"info": 0, "warning": 1, "error": 2}
 
 
+def kpoints_text(kpoints: KPoints) -> str:
+    if isinstance(kpoints, KMesh):
+        m = kpoints.mesh
+        offset = (
+            "Γ-centered"
+            if kpoints.shift == (0, 0, 0)
+            else "offset " + " ".join(map(str, kpoints.shift))
+        )
+        return f"{m[0]} × {m[1]} × {m[2]}  ({offset})"
+    if isinstance(kpoints, KGamma):
+        return "Γ point only"
+    return f"{len(kpoints.weights)} listed points ({kpoints.units})"
+
+
 class CalculationSetupDialog(QDialog):
     def __init__(
         self,
@@ -186,8 +202,13 @@ class CalculationSetupDialog(QDialog):
             self.schema = load_schema("pw", qe_version)
         except SchemaError:
             self.schema = None
-        #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections
+        #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections.
+        #: None: the variable is not written (pw.x's default applies).
         self.overrides: dict[tuple[str, str], Any] = {}
+        #: Expert per-kind arrays (variable → kind → value) carried over from a calculation
+        self.per_kind: dict[str, dict[str, float]] = {}
+        #: an explicit k-point list carried over from a calculation (k-point mode "list")
+        self._klist: KList | None = None
         #: text a precision level last put in a number field (left to core until edited)
         self._level_text: dict[QLineEdit, str] = {}
         #: elements whose pseudopotential the user picked (functional changes keep them)
@@ -260,7 +281,15 @@ class CalculationSetupDialog(QDialog):
         self.buttons.addButton(QDialogButtonBox.StandardButton.Close)
         self.buttons.rejected.connect(self.reject)
 
+        #: where the settings came from (Clone Settings, Import, …) and what was left out
+        self.origin = QLabel(self)
+        self.origin.setWordWrap(True)
+        self.origin.setProperty("role", "muted")
+        self.origin.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.origin.hide()
+
         layout = QVBoxLayout(self)
+        layout.addWidget(self.origin)
         layout.addWidget(splitter, 1)
         layout.addWidget(self.buttons)
 
@@ -272,6 +301,7 @@ class CalculationSetupDialog(QDialog):
         self._apply_precision_level()
         self._on_calc_type_changed()
         self._on_occupations_changed()
+        self._on_kmode_changed()
         self.refresh()
 
     # ================================================================== helpers
@@ -358,10 +388,110 @@ class CalculationSetupDialog(QDialog):
         self._field(form, "van der Waals correction", self.vdw)
         self.charge = _dspin(-20, 20, 0, 1, 2, self)
         self._field(form, "Total charge (e)", self.charge)
-        self.hubbard = QCheckBox("DFT+U (Hubbard corrections)")
-        self.hubbard.setEnabled(False)
-        self.hubbard.setToolTip("HUBBARD card editor and hp.x linear response arrive with M1/M5.")
-        return self._page(form, self.hubbard)
+        return self._page(form, self._hubbard_box())
+
+    def _hubbard_box(self) -> QGroupBox:
+        self.hubbard_box = QGroupBox("DFT+U (HUBBARD card)", self)
+        self.hubbard_box.setCheckable(True)
+        self.hubbard_box.setChecked(False)
+        form = QFormLayout()
+        projectors = [
+            ("ortho-atomic", "Löwdin-orthogonalized atomic (recommended)"),
+            ("atomic", "Atomic"),
+            ("norm-atomic", "Löwdin-normalized atomic"),
+            ("wf", "Wannier functions (pmw.x)"),
+            ("pseudo", "Pseudopotential projectors"),
+        ]
+        self.hubbard_projector = _combo(projectors, self)
+        self._field(form, "Projectors", self.hubbard_projector)
+        self.hubbard_table = QTableWidget(0, 3, self)
+        self.hubbard_table.setHorizontalHeaderLabels(["Kind", "Manifold", "U (eV)"])
+        self.hubbard_table.verticalHeader().hide()
+        self.hubbard_table.horizontalHeader().setStretchLastSection(True)
+        self.hubbard_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.hubbard_table.setAccessibleName("Hubbard U")
+        self.hubbard_table.setMaximumHeight(160)
+        self._field(form, "U per kind", self.hubbard_table, "hubbard")
+        buttons = QHBoxLayout()
+        add = QPushButton("Add", self)
+        add.setToolTip("Add a U for a kind (no value is filled in)")
+        add.clicked.connect(lambda: self.add_hubbard_row())
+        remove = QPushButton("Remove", self)
+        remove.clicked.connect(self._remove_hubbard_row)
+        buttons.addWidget(add)
+        buttons.addWidget(remove)
+        buttons.addStretch(1)
+        column = QVBoxLayout(self.hubbard_box)
+        column.addLayout(form)
+        column.addLayout(buttons)
+        column.addWidget(
+            self._note(
+                "No default U values: U depends on the projectors, the pseudopotentials and the "
+                "code, so values from other studies or codes are not transferable. Use a value "
+                "computed for this setup (hp.x linear response arrives in M5)."
+            )
+        )
+        self.hubbard_box.toggled.connect(lambda _on: self._timer.start())
+        return self.hubbard_box
+
+    def add_hubbard_row(
+        self, kind: str | None = None, manifold: str | None = None, u: float = 0.0
+    ) -> None:
+        """A U row: kind, manifold (the element's usual one by default) and U in eV."""
+        kinds = self.structure.species
+        kind = kind or kinds[0]
+        table = self.hubbard_table
+        row = table.rowCount()
+        table.insertRow(row)
+        kind_combo = QComboBox(table)
+        kind_combo.addItems(kinds)
+        if kind not in kinds:
+            kind_combo.addItem(kind)  # from another structure: validation reports it
+        kind_combo.setCurrentText(kind)
+        kind_combo.setAccessibleName("Hubbard kind")
+        element = self.structure.kind_table().get(kind, kind)
+        manifold_edit = QLineEdit(manifold or hubbard_manifold(element), table)
+        manifold_edit.setAccessibleName("Hubbard manifold")
+        manifold_edit.setPlaceholderText("e.g. 3d")
+        value = _dspin(-20.0, 20.0, u, 0.1, 3, table)
+        value.setAccessibleName("U (eV)")
+
+        def kind_changed(text: str) -> None:
+            manifold_edit.setText(hubbard_manifold(self.structure.kind_table().get(text, text)))
+
+        kind_combo.currentTextChanged.connect(kind_changed)
+        for signal in (
+            kind_combo.currentIndexChanged,
+            manifold_edit.textChanged,
+            value.valueChanged,
+        ):
+            signal.connect(lambda *_: self._timer.start())
+        table.setCellWidget(row, 0, kind_combo)
+        table.setCellWidget(row, 1, manifold_edit)
+        table.setCellWidget(row, 2, value)
+        self._timer.start()
+
+    def _remove_hubbard_row(self) -> None:
+        row = self.hubbard_table.currentRow()
+        if row < 0:
+            row = self.hubbard_table.rowCount() - 1
+        if row >= 0:
+            self.hubbard_table.removeRow(row)
+            self._timer.start()
+
+    def hubbard_spec(self) -> HubbardSpec | None:
+        """The HUBBARD card as edited (None when DFT+U is off or no U is listed)."""
+        if not self.hubbard_box.isChecked():
+            return None
+        u: dict[tuple[str, str], float] = {}
+        table = self.hubbard_table
+        for row in range(table.rowCount()):
+            kind, manifold, value = (table.cellWidget(row, c) for c in range(3))
+            assert isinstance(kind, QComboBox)
+            assert isinstance(manifold, QLineEdit)
+            assert isinstance(value, QDoubleSpinBox)
+            u[(kind.currentText(), manifold.text().strip())] = value.value()
+        return HubbardSpec(self.hubbard_projector.currentData(), u) if u else None
 
     def _tab_precision(self) -> QWidget:
         form = QFormLayout()
@@ -378,10 +508,32 @@ class CalculationSetupDialog(QDialog):
         self.cutoff_source.setProperty("role", "muted")
         self.cutoff_source.setWordWrap(True)
         self._field(form, "", self.cutoff_source)
+        self.kmode = _combo(
+            [
+                ("spacing", "From the k-point spacing"),
+                ("mesh", "Mesh"),
+                ("gamma", "Γ point only (Γ tricks)"),
+            ],
+            self,
+        )
+        self._field(form, "k-points", self.kmode)
         self.kspacing = _dspin(0.03, 1.5, 0.20, 0.01, 3, self)
         self._field(form, "k-point spacing (1/Å, incl. 2π)", self.kspacing)
+        mesh_row = QWidget(self)
+        mesh_layout = QHBoxLayout(mesh_row)
+        mesh_layout.setContentsMargins(0, 0, 0, 0)
+        self.kmesh_spins = [_ispin(1, 200, 1, mesh_row) for _ in range(3)]
+        for axis, spin in zip("abc", self.kmesh_spins, strict=True):
+            spin.setAccessibleName(f"k-points along {axis}")
+            mesh_layout.addWidget(spin)
+        self.kshift = _combo([("000", "No offset"), ("111", "Offset by ½ (1 1 1)")], mesh_row)
+        self.kshift.setAccessibleName("Mesh offset")
+        mesh_layout.addWidget(self.kshift)
+        mesh_layout.addStretch(1)
+        self._field(form, "Mesh", mesh_row)
+        self.kmesh_row = mesh_row
         self.kmesh_label = QLabel()
-        self._field(form, "k-point mesh", self.kmesh_label, "kpoints")
+        self._field(form, "k-points used", self.kmesh_label, "kpoints")
 
         occ = QFormLayout()
         self.occupations = _combo(
@@ -403,7 +555,7 @@ class CalculationSetupDialog(QDialog):
             self,
         )
         self._field(occ, "Smearing", self.smearing)
-        self.degauss = _dspin(0, 3.0, round(DEFAULT_DEGAUSS_EV, 3), 0.01, 3, self)
+        self.degauss = _dspin(0, 3.0, round(DEFAULT_DEGAUSS_EV, 3), 0.01, 4, self)
         self._field(occ, "Width (eV)", self.degauss, "system.degauss")
         box = QGroupBox("Occupations")
         box.setLayout(occ)
@@ -425,7 +577,7 @@ class CalculationSetupDialog(QDialog):
         self._field(
             form, "Convergence threshold (eV, whole cell)", self.conv_thr, "electrons.conv_thr"
         )
-        self.mixing_beta = _dspin(0.01, 1.0, defaults.mixing_beta, 0.05, 2, self)
+        self.mixing_beta = _dspin(0.01, 1.0, defaults.mixing_beta, 0.05, 3, self)
         self._field(form, "Mixing factor, mixing_beta", self.mixing_beta)
         self.mixing_mode = _combo(
             [
@@ -454,7 +606,7 @@ class CalculationSetupDialog(QDialog):
     def _tab_dynamics(self) -> QWidget:
         relax = QFormLayout()
         relax_defaults, md_defaults = RelaxOptions(), MdOptions()
-        self.fmax = _dspin(1e-4, 5.0, CalcOptions().level.fmax_ev_ang, 0.005, 4, self)
+        self.fmax = _dspin(1e-4, 5.0, CalcOptions().level.fmax_ev_ang, 0.005, 5, self)
         self._field(relax, "Force threshold (eV/Å)", self.fmax, "control.forc_conv_thr")
         self.energy_thr = self._number_edit()
         self._field(
@@ -483,7 +635,7 @@ class CalculationSetupDialog(QDialog):
         self.relax_box.setLayout(relax)
 
         md = QFormLayout()
-        self.dt = _dspin(0.01, 20, md_defaults.dt_fs, 0.1, 2, self)
+        self.dt = _dspin(0.01, 20, md_defaults.dt_fs, 0.1, 3, self)
         self._field(md, "Time step (fs)", self.dt, "control.dt")
         self.nstep = _ispin(1, 1_000_000, md_defaults.steps, self)
         self._field(md, "Number of steps", self.nstep)
@@ -704,6 +856,7 @@ class CalculationSetupDialog(QDialog):
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
         self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
+        self.kmode.currentIndexChanged.connect(self._on_kmode_changed)
 
     def _apply_precision_level(self) -> None:
         """Set the fields a precision level controls (core values; the user may edit them)."""
@@ -783,8 +936,30 @@ class CalculationSetupDialog(QDialog):
         self.smearing.setEnabled(smearing)
         self.degauss.setEnabled(smearing)
 
+    def _on_kmode_changed(self) -> None:
+        mode = self.kmode.currentData()
+        if mode == "mesh" and self.kspacing.isEnabled():  # start from the spacing's mesh
+            for spin, n in zip(self.kmesh_spins, self.kmesh(), strict=True):
+                spin.setValue(n)
+        self.kspacing.setEnabled(mode == "spacing")
+        self.kmesh_row.setEnabled(mode == "mesh")
+
     def kmesh(self) -> tuple[int, int, int]:
+        """The mesh of the k-point spacing (what "From the k-point spacing" uses)."""
         return mesh_from_spacing(self.structure.cell, self.kspacing.value(), self.structure.pbc)
+
+    def kpoints(self) -> KPoints | None:
+        """Explicit k-points for the mode, or None (from the spacing)."""
+        mode = self.kmode.currentData()
+        if mode == "mesh":
+            n = tuple(spin.value() for spin in self.kmesh_spins)
+            shift = tuple(int(c) for c in self.kshift.currentData())
+            return KMesh((n[0], n[1], n[2]), (shift[0], shift[1], shift[2]))
+        if mode == "gamma":
+            return KGamma()
+        if mode == "list":
+            return self._klist
+        return None
 
     def selected_pseudos(self) -> dict[str, PseudoInfo | None]:
         """Element → selected pseudopotential (None if none is available)."""
@@ -803,6 +978,9 @@ class CalculationSetupDialog(QDialog):
         for (namelist, name), value in self.overrides.items():
             overrides.setdefault(namelist, {})[name] = value
         return CalcOptions(
+            kpoints=self.kpoints(),
+            hubbard=self.hubbard_spec(),
+            per_kind={var: dict(values) for var, values in self.per_kind.items()},
             calculation=self.calc_type.currentData(),
             precision=self.precision.currentData(),
             title=self.title_edit.text(),
@@ -840,6 +1018,161 @@ class CalculationSetupDialog(QDialog):
             ),
             overrides=overrides,
         )
+
+    # ------------------------------------------------------------------ the inverse: show options
+    @staticmethod
+    def _select(combo: QComboBox, value: Any) -> None:
+        """Select ``value`` by item data (case-insensitive for text); unknown text is added."""
+        index = combo.findData(value)
+        if index < 0 and isinstance(value, str):
+            matches = [
+                i for i in range(combo.count()) if str(combo.itemData(i)).lower() == value.lower()
+            ]
+            index = matches[0] if matches else -1
+            if index < 0:
+                combo.addItem(value, value)
+                index = combo.count() - 1
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    @staticmethod
+    def _number_text(value: float) -> str:
+        text = f"{value:g}"
+        return text if float(text) == value else repr(value)
+
+    def set_options(self, options: CalcOptions) -> None:
+        """Show ``options``: the inverse of :meth:`options` (``set_options(options())`` keeps
+        the dialog as it is). Pseudopotentials are set separately (:meth:`set_calculation`)."""
+        self._select(self.calc_type, options.calculation)
+        self._select(self.precision, options.precision)  # applies the level's values
+        self.title_edit.setText(options.title)
+        self.prefix_edit.setText(options.prefix)
+        self._select(self.functional, options.functional or "")
+        self._apply_precision_level()  # level values for every field ``options`` leaves to it
+        selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
+        ecutwfc, ecutrho, _ = cutoffs(selected, options)
+        self.ecutwfc.setValue(ecutwfc)
+        self.ecutrho.setValue(ecutrho)
+        self.kspacing.setValue(
+            options.kspacing if options.kspacing is not None else options.level.kspacing
+        )
+        self._set_kpoints(options.kpoints)
+        self._select(self.spin, options.spin)
+        self._select(self.occupations, options.occupations)
+        self._select(self.smearing, options.smearing)
+        self.degauss.setValue(options.degauss_ev)
+        self._select(self.vdw, options.vdw or "")
+        self.charge.setValue(options.charge)
+        scf = options.scf
+        if scf.conv_thr_ev is not None:
+            self.conv_thr.setText(self._number_text(scf.conv_thr_ev))
+        self.mixing_beta.setValue(scf.mixing_beta)
+        self._select(self.mixing_mode, scf.mixing_mode)
+        self.maxstep.setValue(scf.max_steps)
+        self._select(self.diago, scf.diagonalization)
+        relax = options.relax
+        if relax.fmax_ev_ang is not None:
+            self.fmax.setValue(relax.fmax_ev_ang)
+        if relax.energy_ev is not None:
+            self.energy_thr.setText(self._number_text(relax.energy_ev))
+        self._select(self.ion_dynamics, relax.algorithm)
+        self.relax_steps.setValue(relax.max_steps)
+        self._select(self.cell_dofree, relax.cell)
+        self.press.setValue(relax.press_gpa)
+        md = options.md
+        self.dt.setValue(md.dt_fs)
+        self.nstep.setValue(md.steps)
+        self._select(self.thermostat, md.thermostat)
+        self.tempw.setValue(md.temperature_k)
+        self._set_hubbard(options.hubbard)
+        self.overrides = {}
+        for namelist, values in options.overrides.items():
+            for name, value in values.items():
+                var = self.schema.find(name.split("(", 1)[0], namelist) if self.schema else None
+                base = var.name if var is not None else name
+                key_name = base + name[len(base) :] if "(" in name else base
+                self.overrides[(namelist.lower(), key_name)] = value
+        self.per_kind = {var: dict(values) for var, values in options.per_kind.items()}
+        self._fill_overrides_table()
+        self.refresh()
+
+    def _set_kpoints(self, kpoints: KPoints | None) -> None:
+        list_index = self.kmode.findData("list")
+        if isinstance(kpoints, KList):
+            self._klist = kpoints
+            if list_index < 0:
+                self.kmode.addItem("", "list")
+                list_index = self.kmode.count() - 1
+            self.kmode.setItemText(
+                list_index, f"As in the original input ({len(kpoints.weights)} points)"
+            )
+            self.kmode.setCurrentIndex(list_index)
+            return
+        if isinstance(kpoints, KGamma):
+            self._select(self.kmode, "gamma")
+        elif isinstance(kpoints, KMesh):
+            self._select(self.kmode, "mesh")  # first: switching fills the spins from the spacing
+            for spin, n in zip(self.kmesh_spins, kpoints.mesh, strict=True):
+                spin.setValue(n)
+            shift = "".join(str(v) for v in kpoints.shift)
+            if self.kshift.findData(shift) < 0:
+                self.kshift.addItem(f"Offset {' '.join(shift)}", shift)
+            self._select(self.kshift, shift)
+        else:
+            self._select(self.kmode, "spacing")
+        self._on_kmode_changed()
+
+    def _set_hubbard(self, hubbard: HubbardSpec | None) -> None:
+        self.hubbard_table.setRowCount(0)
+        self.hubbard_box.setChecked(hubbard is not None and bool(hubbard.u))
+        if hubbard is None:
+            return
+        self._select(self.hubbard_projector, hubbard.projector)
+        for (kind, manifold), u in sorted(hubbard.u.items()):
+            self.add_hubbard_row(kind, manifold, float(u))
+
+    def set_calculation(
+        self, calc: PwCalculation, source: str = "", notes: Sequence[str] = ()
+    ) -> list[str]:
+        """Start from an existing calculation's settings: its pseudopotentials (by element)
+        and :func:`~pwgui.core.qe.options.options_from` its parameters. The structure stays the
+        dialog's own (e.g. a relaxed one). Returns the notes shown above the sections."""
+        kinds = calc.structure.kind_table()
+        for kind, info in calc.pseudos.items():
+            combo = self.pseudo_combos.get(kinds.get(kind, info.element))
+            if combo is None:
+                continue
+            index = next(
+                (
+                    i
+                    for i in range(combo.count())
+                    if isinstance(d := combo.itemData(i), PseudoInfo)
+                    and (d.path == info.path or (d.filename == info.filename and d.md5 == info.md5))
+                ),
+                -1,
+            )
+            if index < 0:  # e.g. a deck's own pseudo/ directory: offer it as it is
+                combo.addItem(info.filename, info)
+                combo.setItemData(combo.count() - 1, str(info.path), Qt.ItemDataRole.ToolTipRole)
+                index = combo.count() - 1
+            combo.setCurrentIndex(index)  # counts as chosen by hand: a functional change keeps it
+        options, option_notes = options_from(calc)
+        self.set_options(options)
+        shown = self.options()
+        complete = with_leftovers(calc, shown)  # what the fields cannot show exactly
+        if complete.overrides != shown.overrides or complete.per_kind != shown.per_kind:
+            self.set_options(complete)
+        all_notes = [*notes, *option_notes]
+        lines = [f"Settings from {source}." if source else "Settings from an existing calculation."]
+        lines += [f"Note: {n}" for n in all_notes]
+        self.origin.setText("\n".join(lines))
+        self.origin.show()
+        return all_notes
+
+    def set_run_spec(self, spec: RunSpec) -> None:
+        self.nprocs.setValue(spec.nprocs)
+        self.npool.setValue(spec.npool or 1)
+        self.threads.setValue(spec.omp_threads or 1)
 
     def calculation(self) -> PwCalculation:
         """The core calculation for the current settings (validated by ``validate()``)."""
@@ -955,13 +1288,20 @@ class CalculationSetupDialog(QDialog):
     def _fill_overrides_table(self) -> None:
         table = self.overrides_table
         table.setRowCount(0)
+        rows: list[tuple[str, tuple[str, str], str]] = []
         for (namelist, name), value in sorted(self.overrides.items()):
+            text = "(not written: pw.x default)" if value is None else format_value(value)
+            rows.append((f"&{namelist.upper()} {name}", (namelist, name), text))
+        for var, values in sorted(self.per_kind.items()):
+            text = ", ".join(f"{k}: {format_value(float(v), 'REAL')}" for k, v in values.items())
+            rows.append((f"{var} (per kind)", ("per_kind", var), text or "(not written)"))
+        for label, key_data, text in rows:
             row = table.rowCount()
             table.insertRow(row)
-            key = QTableWidgetItem(f"&{namelist.upper()} {name}")
-            key.setData(Qt.ItemDataRole.UserRole, (namelist, name))
+            key = QTableWidgetItem(label)
+            key.setData(Qt.ItemDataRole.UserRole, key_data)
             table.setItem(row, 0, key)
-            table.setItem(row, 1, QTableWidgetItem(format_value(value)))
+            table.setItem(row, 1, QTableWidgetItem(text))
         table.resizeColumnToContents(0)
 
     def _selected_override(self) -> tuple[str, str] | None:
@@ -973,13 +1313,16 @@ class CalculationSetupDialog(QDialog):
     def _remove_override(self) -> None:
         key = self._selected_override()
         if key is not None:
-            self.overrides.pop(key, None)
+            if key[0] == "per_kind":
+                self.per_kind.pop(key[1], None)
+            else:
+                self.overrides.pop(key, None)
             self._fill_overrides_table()
             self._timer.start()
 
     def _edit_override(self, _row: int, _column: int) -> None:
         key = self._selected_override()
-        if key is not None:
+        if key is not None and key[0] != "per_kind":
             self.expert_browser.select(key[1], key[0])
             self.expert_value.setFocus()
 
@@ -997,10 +1340,9 @@ class CalculationSetupDialog(QDialog):
         return f"{launcher}{shlex.quote(program)}{pools} -in pw.in > pw.out"
 
     def refresh(self) -> None:
-        mesh = self.kmesh()
-        self.kmesh_label.setText(f"{mesh[0]} × {mesh[1]} × {mesh[2]}  (Γ-centered)")
         self.command_label.setText(self.command())
         calc = self.calculation()
+        self.kmesh_label.setText(kpoints_text(calc.kpoints))
         self.preview.setPlainText(calc.to_text(force=True))
         issues = self._bad_numbers() + calc.validate()
         for k, issue in enumerate(issues):

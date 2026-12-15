@@ -158,6 +158,18 @@ CASES: list[tuple[str, Mutation, Mutation]] = [
         lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Si", "3p"): 1.0})),
     ),
     (
+        "hubbard.manifold",
+        lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Si", "3x"): 1.0})),
+        lambda c: dataclasses.replace(
+            c, hubbard=HubbardSpec(u={("Si", "3p"): 1.0, ("Si", "3p-3s"): 0.5})
+        ),
+    ),
+    (
+        "hubbard.manifold",  # two manifolds only on a second U line of the kind
+        lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Si", "3p-3s"): 1.0})),
+        lambda c: dataclasses.replace(c, hubbard=HubbardSpec(u={("Si", "3s"): 1.0})),
+    ),
+    (
         "cutoff.ecutwfc_missing",
         lambda c: without(c, "system", "ecutwfc"),
         lambda c: without(c, "system", "ecutrho"),

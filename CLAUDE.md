@@ -73,7 +73,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `dialogs/calc_setup.py` produces `parameters()` as a `{namelist: {var: value}}` mapping, and `calculation()`
   wraps it in a core `PwCalculation`. The preview is `to_text(force=True)` and the issues are `validate()`, plus
   run-setting checks. Issues are shown inline under the field (keyed by `"namelist.var"`, most severe wins) and
-  in the issues list.
+  in the issues list. `set_options()` is the inverse of `options()`. `set_calculation()` starts from an existing
+  calculation through core `options_from`/`with_leftovers`, so values no field can show end up as Expert
+  overrides, never silently changed.
 - Design: Fusion style, tokens in `theme.py` (light/dark, one accent, semantic colors ≥ 4.5:1). Use the label
   `role` property (`issue-error`, `muted`, `heading`, …) instead of hard-coded colors. Issue text always carries
   a prefix ("Error:"), so meaning never depends on color alone. Form pages are at most 720 px wide.

@@ -18,7 +18,7 @@ from __future__ import annotations
 import itertools
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -53,8 +53,10 @@ from pwgui.config import Config, default_config_path
 from pwgui.core.project.store import CalculationRecord, Project, results_to_dict
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_read import read_pw_input
 from pwgui.core.qe.pw_setup import continue_relaxation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
+from pwgui.core.run.export import load_deck
 from pwgui.core.run.local import (
     KILL_GRACE_S,
     LocalJob,
@@ -150,6 +152,7 @@ class MainWindow(QMainWindow):
         self.explorer.structure_activated.connect(self.focus_document)
         self.explorer.project_structure_activated.connect(self.open_project_structure)
         self.explorer.calculation_activated.connect(self.open_project_calculation)
+        self.explorer.clone_requested.connect(self.clone_calculation)
         self.project: Project | None = None
         self.properties = PropertiesPanel(self)
         self.log_panel = LogPanel(self)
@@ -259,6 +262,16 @@ class MainWindow(QMainWindow):
             "Import a structure from CIF, POSCAR, XYZ, QE input, …",
             self._icon("document-open", SP.SP_DialogOpenButton),
         )
+        self.act_import_pw = self._action(
+            "Import pw.x &Input…",
+            self.import_pw_input,
+            tip="Read a pw.x input file: its structure, and its settings in the setup dialog",
+        )
+        self.act_import_deck = self._action(
+            "Import Input &Deck…",
+            self.import_deck,
+            tip="Open a deck written by Export Input Deck: structure, settings and run setup",
+        )
         self.example_actions = [
             self._action(name, partial(self.open_example, name), tip=f"Open the {name} example")
             for name in EXAMPLES
@@ -341,6 +354,7 @@ class MainWindow(QMainWindow):
         file.addActions([self.act_new_project, self.act_open_project, self.act_close_project])
         file.addSeparator()
         file.addAction(self.act_import)
+        file.addActions([self.act_import_pw, self.act_import_deck])
         examples = file.addMenu("Open &Example")
         examples.addActions(self.example_actions)
         file.addSeparator()
@@ -569,7 +583,9 @@ class MainWindow(QMainWindow):
                 return doc
         doc = ResultsDocument(source, self)
         doc.open_structure_requested.connect(self._open_result_structure)
-        doc.new_calculation_requested.connect(self._new_calculation_for)
+        doc.new_calculation_requested.connect(
+            lambda structure, d=doc: self._new_calculation_for(structure, d)
+        )
         doc.continue_requested.connect(self.continue_relaxation)
         doc.export_requested.connect(self.export_results)
         index = self.documents.addTab(doc, f"Results: {source.name}")
@@ -649,10 +665,13 @@ class MainWindow(QMainWindow):
         else:
             self.open_structure(structure, "calculation result")
 
-    def _new_calculation_for(self, structure: Structure) -> None:
+    def _new_calculation_for(self, structure: Structure, doc: ResultsDocument) -> None:
+        """The setup dialog for ``structure`` (usually the relaxed one), with ``doc``'s
+        calculation's settings."""
+        settings = self._calculation_of(doc.source)
         self._open_result_structure(structure)
         if self.current_structure() is not None:
-            self.new_calculation()
+            self.new_calculation(settings=settings, source=doc.source.name, spec=doc.source.spec)
 
     def continue_relaxation(self, doc: ResultsDocument) -> Job | None:
         """Run the relaxation again from its last geometry, as a new calculation."""
@@ -742,12 +761,88 @@ class MainWindow(QMainWindow):
             return None
         return self.open_structure(structure, str(path))
 
+    def import_pw_input(self, path: str | Path | None = None) -> None:
+        """Read a pw.x input in the background, then open its structure and the setup dialog
+        with its settings."""
+        if path is None:
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Import pw.x input", "", "pw.x inputs (*.in *.pwi *.inp);;All files (*)"
+            )
+            if not chosen:
+                return
+            path = chosen
+        path = Path(path)
+        library = self.pseudo_library()
+        self.statusBar().showMessage(f"Reading {path.name}…")
+        run_in_background(
+            lambda: read_pw_input(path, library),
+            lambda result: self._open_imported(result[0], path.name, result[1], None),
+            lambda exc: self._import_failed(path, exc),
+            self,
+        )
+
+    def import_deck(self, path: str | Path | None = None) -> None:
+        """Open a deck written by Export Input Deck (its own pseudopotentials, checked by md5)."""
+        if path is None:
+            chosen = QFileDialog.getExistingDirectory(self, "Import input deck")
+            if not chosen:
+                return
+            path = chosen
+        deck = Path(path)
+        self.statusBar().showMessage(f"Reading the deck {deck.name}…")
+        run_in_background(
+            lambda: load_deck(deck),
+            lambda result: self._open_imported(result[0], f"the deck {deck.name}", [], result[1]),
+            lambda exc: self._import_failed(deck, exc),
+            self,
+        )
+
+    def _open_imported(
+        self, calc: PwCalculation, source: str, notes: Sequence[str], spec: RunSpec | None
+    ) -> None:
+        self.statusBar().clearMessage()
+        self.open_structure(calc.structure, source)
+        self.new_calculation(settings=calc, source=source, notes=notes, spec=spec)
+
+    def _import_failed(self, path: Path, exc: BaseException) -> None:
+        self.statusBar().clearMessage()
+        log.error("Could not import %s: %s", path, exc)
+        if not isinstance(exc, PwguiError):
+            raise exc
+        QMessageBox.warning(self, "Import failed", str(exc))
+
+    def clone_calculation(self, calc_id: str) -> None:
+        """A new calculation of the same structure, set up like ``calc_id`` (Clone Settings)."""
+        record = self._project_call(lambda p: p.get_calculation(calc_id))
+        if record is None:
+            return
+        library = self.pseudo_library()
+        calc = self._project_call(lambda p: p.load_calculation(calc_id, library))
+        if calc is None:
+            return
+        self.open_project_structure(record.structure_id)
+        job_spec = (record.job or {}).get("spec")
+        self.new_calculation(
+            settings=calc,
+            source=record.label,
+            spec=spec_from_dict(job_spec) if job_spec else None,
+        )
+
     def open_example(self, name: str) -> StructureDocument:
         return self.open_structure(example(name), "built-in example")
 
-    def new_calculation(self, run_page: bool = False, export: bool = False) -> None:
-        """Open the calculation setup; ``run_page`` starts on Resources with Run focused (F5),
-        ``export`` with Export Deck focused (Ctrl+E)."""
+    def new_calculation(
+        self,
+        run_page: bool = False,
+        export: bool = False,
+        settings: PwCalculation | None = None,
+        source: str = "",
+        notes: Sequence[str] = (),
+        spec: RunSpec | None = None,
+    ) -> None:
+        """Open the calculation setup for the active structure; ``run_page`` starts on Resources
+        with Run focused (F5), ``export`` with Export Deck focused (Ctrl+E). ``settings`` starts
+        from an existing calculation (named by ``source``; ``notes`` say what was left out)."""
         doc = self.current_structure()
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
@@ -759,6 +854,10 @@ class MainWindow(QMainWindow):
             qe_version=self._qe_version_text(),
             library=self.pseudo_library(),
         )
+        if settings is not None:
+            dialog.set_calculation(settings, source, notes)
+        if spec is not None:
+            dialog.set_run_spec(spec)
         if export:
             dialog.show_export()
         elif run_page:

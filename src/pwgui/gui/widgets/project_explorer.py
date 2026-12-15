@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QModelIndex, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPoint, Qt, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QTreeView, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeView, QVBoxLayout, QWidget
 
 from pwgui.core.project.store import CalculationRecord, StructureRecord
 
@@ -44,6 +44,8 @@ class ProjectExplorer(QWidget):
     project_structure_activated = Signal(str)
     #: Emitted with the calculation id when a project calculation is activated.
     calculation_activated = Signal(str)
+    #: Emitted with the calculation id for "Clone Settings…" (a new calculation like it).
+    clone_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -59,6 +61,8 @@ class ProjectExplorer(QWidget):
         self.tree.setAccessibleName("Project explorer")
         self.tree.expandAll()
         self.tree.activated.connect(self._on_activated)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._context_menu)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.tree)
@@ -128,6 +132,19 @@ class ProjectExplorer(QWidget):
             out.append(child.text())
             out.extend("  " + t for t in self.item_texts(child))
         return out
+
+    def calculation_menu(self, calc_id: str) -> QMenu:
+        """The context menu of a calculation (built on demand; tests trigger its actions)."""
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self.calculation_activated.emit(calc_id))
+        clone = menu.addAction("Clone Settings…", lambda: self.clone_requested.emit(calc_id))
+        clone.setToolTip("Set up a new calculation of the same structure with these settings")
+        return menu
+
+    def _context_menu(self, pos: QPoint) -> None:
+        calc_id = self.tree.indexAt(pos).data(CALC_ID_ROLE)
+        if calc_id:
+            self.calculation_menu(str(calc_id)).exec(self.tree.viewport().mapToGlobal(pos))
 
     def _on_activated(self, index: QModelIndex) -> None:
         doc_id = index.data(DOC_ID_ROLE)

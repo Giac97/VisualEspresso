@@ -1,0 +1,34 @@
+! Hand-written pw.x input (not made by PWGui): comments, upper case, Fortran
+! exponents, an alias spelling and settings PWGui's options have no field for.
+&CONTROL
+  calculation = 'scf', prefix = 'si'   ! two on one line
+  outdir = './tmp'
+  pseudo_dir = '../../pseudos'
+/
+&SYSTEM
+  ibrav = 0
+  nat = 2, ntyp = 1
+  ecutwfc = 30.0
+  nbnd = 12
+  nspin = 2
+  starting_magnetization(1) = 0.1
+  occupations = 'smearing', smearing = 'm-v', degauss = 2.d-2
+/
+&ELECTRONS
+  conv_thr = 1.0D-8
+  mixing_beta = 0.5
+/
+ATOMIC_SPECIES
+  Si  28.086  Si.pbe-n-kjpaw_psl.1.0.0.UPF
+ATOMIC_POSITIONS {crystal}
+  Si 0.00 0.00 0.00
+  Si 0.25 0.25 0.25
+CELL_PARAMETERS {angstrom}
+  -2.7155 0.0000 2.7155
+   0.0000 2.7155 2.7155
+  -2.7155 2.7155 0.0000
+K_POINTS {automatic}
+  4 4 4 1 1 1
+CONSTRAINTS
+  1
+  'distance' 1 2

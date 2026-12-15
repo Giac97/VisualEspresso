@@ -55,6 +55,30 @@ def is_hybrid(input_dft: str) -> bool:
     return hybrid_parent(input_dft) is not None
 
 
+def hubbard_manifold(element: str) -> str:
+    """The usual DFT+U manifold of an element (a suggestion, never a U value): the open d shell
+    of transition metals (3d, 4d, 5d), 4f/5f for lanthanides and actinides, else the valence p
+    (2p for O and N) or s shell."""
+    from ase.data import atomic_numbers
+
+    z = atomic_numbers.get(element, 0)
+    if 21 <= z <= 30:
+        return "3d"
+    if 39 <= z <= 48:
+        return "4d"
+    if 58 <= z <= 71:
+        return "4f"
+    if z == 57 or 72 <= z <= 80:
+        return "5d"
+    if 90 <= z <= 103:
+        return "5f"
+    if z == 89:
+        return "6d"
+    period = next(n for n, last in enumerate((2, 10, 18, 36, 54, 86, 118), start=1) if z <= last)
+    s_block = z in (1, 2, 3, 4, 11, 12, 19, 20, 37, 38, 55, 56, 87, 88)
+    return f"{period}{'s' if s_block else 'p'}"
+
+
 def is_managed(name: str) -> bool:
     """True for variables computed by PWGui (``celldm(1)`` counts as ``celldm``)."""
     return name.split("(", 1)[0].strip().lower() in MANAGED_VARIABLES

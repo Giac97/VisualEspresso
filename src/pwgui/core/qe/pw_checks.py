@@ -545,9 +545,26 @@ def _kpoint_checks(calc: PwCalculation) -> Iterator[Issue]:
             )
 
 
+_SHELL = re.compile(r"\d[spdf]")
+
+
 def _hubbard_checks(calc: PwCalculation) -> Iterator[Issue]:
     if calc.hubbard is None:
         return
+    single = {kind for kind, manifold in calc.hubbard.u if _SHELL.fullmatch(manifold)}
+    for kind, manifold in sorted(calc.hubbard.u):
+        first, _, second = manifold.partition("-")
+        if not (
+            _SHELL.fullmatch(first)
+            and (not second or (_SHELL.fullmatch(second) and kind in single))
+        ):
+            yield Issue(
+                "error",
+                "hubbard.manifold",
+                f"HUBBARD U {kind}-{manifold or '?'}: the manifold must be a shell such as 3d or "
+                "2p (a second U line of the same kind may name two, e.g. 3p-3s); pw.x stops here.",
+                "hubbard",
+            )
     for kind, _manifold in calc.hubbard.u:
         if kind not in calc.species:
             yield Issue(

@@ -21,12 +21,15 @@ from pwgui.core.qe.options import (
     ScfOptions,
     build_pw,
     irreducible_kpoints,
+    options_from,
     prefer_norm_conserving,
     pseudo_functional,
+    spacing_for_mesh,
     suggest_resources,
 )
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.run.export import export_deck, load_deck
 from pwgui.core.structure.model import Structure
 from pwgui.units import RY_BOHR_TO_EV_ANG
 
@@ -254,3 +257,95 @@ def test_md_turns_symmetry_off(lib) -> None:
         assert build(lib, CalcOptions(calculation=calc)).get("system", "nosym") is True
     for calc in ("scf", "relax", "vc-relax"):
         assert build(lib, CalcOptions(calculation=calc)).get("system", "nosym") is None
+
+
+# ---------------------------------------------------------------- options_from (M1 WP6)
+def rebuild(calc: PwCalculation, options: CalcOptions) -> PwCalculation:
+    rebuilt = build_pw(calc.structure, calc.pseudos, options, qe_version=calc.qe_version)
+    return dataclasses.replace(rebuilt, pseudo_dir=calc.pseudo_dir)
+
+
+@pytest.mark.parametrize("name", ["si-relax", "si-vcrelax", "si-md", "si-insulator", "si-pbe0-nc"])
+def test_options_from_rebuilds_golden(lib, name) -> None:
+    calc = cases(lib)[name]
+    options, notes = options_from(calc)
+    assert notes == []
+    assert rebuild(calc, options).to_text() == calc.to_text()
+    assert options.overrides == {}  # all structured fields
+    assert options.per_kind == {}
+    assert options.calculation == calc.get("control", "calculation")
+
+
+def test_options_from_finds_the_level_and_fields(lib) -> None:
+    calcs = cases(lib)
+    vc, _ = options_from(calcs["si-vcrelax"])
+    assert vc.precision == "high"
+    assert (vc.relax.press_gpa, vc.relax.cell, vc.relax.max_steps) == (1.0, "ibrav", 100)
+    assert vc.relax.fmax_ev_ang is None  # the level's: it follows a level change
+    md, _ = options_from(calcs["si-md"])
+    assert (md.precision, md.md.thermostat, md.md.steps) == ("low", "svr", 20)
+    assert md.md.dt_fs == 2.0  # the roundest value that writes the same dt
+    insulator, _ = options_from(calcs["si-insulator"])
+    assert insulator.occupations == "fixed"
+    assert (insulator.scf.mixing_beta, insulator.scf.max_steps) == (0.3, 200)
+    assert options_from(calcs["si-pbe0-nc"])[0].functional == "pbe0"
+
+
+def test_options_from_keeps_what_it_cannot_express(lib) -> None:
+    calc = build(lib, CalcOptions(ecutwfc_ry=33.0))
+    params = calc.params()
+    params["system"]["nbnd"] = 12  # no field: an override
+    del params["control"]["tstress"]  # build_pw always writes it: removed by a None override
+    params["electrons"]["conv_thr"] = 1.234e-9  # 4 digits: not a 3-digit eV value
+    calc = dataclasses.replace(
+        calc,
+        parameters=params,
+        kpoints=KMesh((3, 5, 7), (1, 1, 1)),
+        per_kind={"starting_charge": {"Si": 0.5}},
+    )
+    options, notes = options_from(calc)
+    assert notes == []
+    assert options.ecutwfc_ry == 33.0
+    assert options.kpoints == KMesh((3, 5, 7), (1, 1, 1))
+    assert options.overrides == {
+        "control": {"tstress": None},
+        "electrons": {"conv_thr": 1.234e-9},
+        "system": {"nbnd": 12},
+    }
+    assert options.per_kind == {"starting_charge": {"Si": 0.5}}
+    assert rebuild(calc, options).to_text() == calc.to_text()
+
+
+def test_options_from_uses_a_spacing_when_one_gives_the_mesh(lib) -> None:
+    calc = build(lib, CalcOptions(kspacing=0.3))
+    options, _ = options_from(calc)
+    assert (options.kspacing, options.kpoints) == (0.3, None)
+    assert spacing_for_mesh(si(), (5, 5, 5)) is not None
+    assert spacing_for_mesh(si(), (2, 5, 9)) is None  # anisotropic by hand
+
+
+def test_options_from_deck_round_trip(lib, tmp_path) -> None:
+    for name, calc in cases(lib).items():
+        export_deck(calc, tmp_path / name, scripts=())
+        loaded, _ = load_deck(tmp_path / name)
+        options, notes = options_from(loaded)
+        assert notes == [], name
+        assert rebuild(loaded, options).to_text() == loaded.to_text(), name
+
+
+def test_none_override_and_per_kind_in_build_pw(lib) -> None:
+    calc = build(
+        lib,
+        CalcOptions(
+            overrides={"control": {"tprnfor": None}},
+            per_kind={"starting_magnetization": {"Si": 0.2}},
+        ),
+    )
+    assert calc.get("control", "tprnfor") is None
+    assert "starting_magnetization(1) = 0.2" in calc.to_text()
+
+
+def test_none_overrides_leave_no_empty_namelist(lib) -> None:
+    calc = build(lib, CalcOptions(calculation="relax", overrides={"ions": {"ion_dynamics": None}}))
+    assert "ions" not in calc.params()
+    assert "&IONS\n/" in calc.to_text()  # pw.x still reads the namelist for a relaxation
