@@ -229,8 +229,10 @@ class MainWindow(QMainWindow):
             self._action(name, partial(self.open_example, name), tip=f"Open the {name} example")
             for name in EXAMPLES
         ]
-        self.act_export = self._planned(
-            "&Export Input Deck…", "M0 WP8", "portable inputs + run scripts"
+        self.act_export = self._action(
+            "&Export Input Deck…",
+            partial(self.new_calculation, export=True),
+            tip="Set up a pw.x calculation and write it as a portable deck (pw.in, pseudos, …)",
         )
         self.act_export.setShortcut("Ctrl+E")
         self.act_close_tab = self._action(
@@ -510,6 +512,7 @@ class MainWindow(QMainWindow):
         self.properties.show_structure(doc.structure if doc else None)
         self.act_new_calc.setEnabled(doc is not None)
         self.act_run.setEnabled(doc is not None)
+        self.act_export.setEnabled(doc is not None)
 
     # ================================================================== commands
     def import_structure(self, path: str | Path | None = None) -> StructureDocument | None:
@@ -545,8 +548,9 @@ class MainWindow(QMainWindow):
     def open_example(self, name: str) -> StructureDocument:
         return self.open_structure(example(name), "built-in example")
 
-    def new_calculation(self, run_page: bool = False) -> None:
-        """Open the calculation setup; ``run_page`` starts on Resources with Run focused (F5)."""
+    def new_calculation(self, run_page: bool = False, export: bool = False) -> None:
+        """Open the calculation setup; ``run_page`` starts on Resources with Run focused (F5),
+        ``export`` with Export Deck focused (Ctrl+E)."""
         doc = self.current_structure()
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
@@ -558,7 +562,9 @@ class MainWindow(QMainWindow):
             qe_version=self._qe_version_text(),
             library=self.pseudo_library(),
         )
-        if run_page:
+        if export:
+            dialog.show_export()
+        elif run_page:
             dialog.show_run_page()
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.run_request is not None:
             calc, spec = dialog.run_request

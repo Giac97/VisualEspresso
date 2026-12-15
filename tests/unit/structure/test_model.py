@@ -155,3 +155,35 @@ def test_to_ase_round_trip_keeps_everything() -> None:
     back = Structure.from_ase(s.to_ase())
     assert back == s
     assert back.kinds == ("Fe1", "Fe2")
+
+
+def test_dict_round_trip_is_exact() -> None:
+    import json
+
+    import numpy as np
+    from ase.build import bulk
+
+    from pwgui.core.structure.model import Structure
+    from pwgui.errors import StructureError
+
+    atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms.rattle(1e-3, seed=4)
+    atoms.set_initial_magnetic_moments([2.2, -2.2])
+    s = (
+        Structure.from_ase(atoms, label="Fe AFM")
+        .with_kinds_from_magmoms()
+        .replace(
+            op="fix", fixed=[[True, False, False], [False, False, False]], pbc=(True, True, False)
+        )
+    )
+    data = json.loads(json.dumps(s.to_dict()))
+    t = Structure.from_dict(data)
+    assert t.id == s.id
+    assert np.array_equal(t.positions, s.positions)  # exact, not just within the id rounding
+    assert (t.label, t.kinds, t.pbc) == (s.label, s.kinds, s.pbc)
+    assert dict(t.provenance) == dict(s.provenance)
+    assert Structure.from_dict(Structure.from_ase(bulk("Si")).to_dict()).fixed.any() == False  # noqa: E712
+    with pytest.raises(StructureError, match="newer version"):
+        Structure.from_dict({**data, "format": 99})
+    with pytest.raises(StructureError, match="Malformed"):
+        Structure.from_dict({"format": 1, "cell": []})

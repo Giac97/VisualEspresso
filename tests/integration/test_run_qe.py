@@ -53,3 +53,36 @@ def test_si_reference_energy(tmp_path, data_dir) -> None:
     assert r.gap_ev == pytest.approx(0.7087, abs=1e-3)
     reference = read_pw_xml(data_dir / "qe" / "xml" / "si-fixed.xml")
     assert r.energy_ev == pytest.approx(reference.energy_ev, abs=1e-4)
+
+
+def test_exported_deck_runs_unchanged(tmp_path) -> None:
+    """`bash run.sh` in an exported deck finishes with JOB DONE (M0 acceptance)."""
+    import subprocess
+
+    from pwgui.core.run.export import export_deck
+
+    pw = shutil.which("pw.x")
+    pseudo_dir = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    if pw is None or not pseudo_dir:
+        pytest.skip("needs pw.x on PATH and PWGUI_TEST_PSEUDO_DIR")
+    lib = PseudoLibrary([Path(pseudo_dir)])
+    lib.refresh()
+    si_pseudo = lib.choose("Si")
+    if si_pseudo is None:
+        pytest.skip("no Si pseudopotential in PWGUI_TEST_PSEUDO_DIR")
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = apply_settings(
+        PwCalculation.default_scf(s, {"Si": si_pseudo}, kspacing=0.5), ["ecutwfc=25", "ecutrho=200"]
+    )
+    mpirun = os.environ.get("PWGUI_TEST_MPIRUN")
+    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=mpirun)
+    deck = export_deck(
+        calc, tmp_path / "deck", run_spec=RunSpec(nprocs=2 if mpirun else 1), config=cfg
+    )
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}  # nothing from the developer's shell
+    proc = subprocess.run(
+        ["bash", "run.sh"], cwd=deck, env=env, capture_output=True, text=True, timeout=300
+    )
+    assert proc.returncode == 0, proc.stderr + (deck / "pw.out").read_text()[-2000:]
+    assert "JOB DONE" in (deck / "pw.out").read_text()
+    assert read_pw_xml(deck / "out" / "pwgui.save" / "data-file-schema.xml").converged

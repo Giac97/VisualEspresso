@@ -65,6 +65,22 @@ def check_kind(label: str, element: str) -> None:
         )
 
 
+#: version of :meth:`Structure.to_dict` output
+STRUCTURE_FORMAT = 1
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    return value
+
+
 def _frozen(array: ArrayLike, dtype: Any, shape: tuple[int, ...], what: str) -> NDArray[Any]:
     out = np.array(array, dtype=dtype, copy=True)
     if out.shape != shape:
@@ -161,6 +177,46 @@ class Structure:
         if len(rows):
             atoms.set_constraint([FixCartesian(int(i), self.fixed[i]) for i in rows])
         return atoms
+
+    def to_dict(self) -> dict[str, Any]:
+        """Exact, JSON-compatible form (floats keep all digits; :meth:`from_dict` inverts it)."""
+        assert self.fixed is not None
+        data: dict[str, Any] = {
+            "format": STRUCTURE_FORMAT,
+            "label": self.label,
+            "cell": self.cell.tolist(),
+            "positions": self.positions.tolist(),
+            "numbers": self.numbers.tolist(),
+            "pbc": list(self.pbc),
+            "kinds": list(self.kinds),
+            "fixed": self.fixed.tolist() if self.fixed.any() else None,
+            "magmoms": None if self.magmoms is None else self.magmoms.tolist(),
+            "provenance": _jsonable(dict(self.provenance)),
+        }
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Structure:
+        if data.get("format") != STRUCTURE_FORMAT:
+            raise StructureError(
+                f"Unsupported structure format {data.get('format')!r} (this PWGui reads "
+                f"{STRUCTURE_FORMAT}); it was written by a newer version."
+            )
+        try:
+            pbc = data["pbc"]
+            return cls(
+                cell=np.array(data["cell"], dtype=float),
+                positions=np.array(data["positions"], dtype=float),
+                numbers=np.array(data["numbers"], dtype=np.int64),
+                pbc=(bool(pbc[0]), bool(pbc[1]), bool(pbc[2])),
+                kinds=tuple(data.get("kinds") or ()),
+                fixed=None if data.get("fixed") is None else np.array(data["fixed"], dtype=bool),
+                magmoms=None if data.get("magmoms") is None else np.array(data["magmoms"], float),
+                label=str(data.get("label", "")),
+                provenance=dict(data.get("provenance") or {}),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise StructureError(f"Malformed structure data ({exc}).") from None
 
     # ------------------------------------------------------------------ identity
     @property

@@ -94,6 +94,22 @@ def build_parser() -> argparse.ArgumentParser:
     inp.add_argument("-o", "--output", type=Path, help="write here instead of standard output")
     inp.add_argument("--force", action="store_true", help="write even if there are errors")
 
+    export = sub.add_parser(
+        "export",
+        parents=[calc_options],
+        help="write a portable input deck (pw.in, pseudos, run.sh)",
+    )
+    export.add_argument("dest", type=Path, help="deck directory (new or empty)")
+    export.add_argument("--np", dest="nprocs", type=int, help="MPI processes for run.sh/job.slurm")
+    export.add_argument("--nk", dest="npool", type=int, help="k-point pools (-nk)")
+    export.add_argument("--threads", type=int, default=1, help="OpenMP threads per process (1)")
+    export.add_argument(
+        "--no-copy-pseudos", action="store_true", help="reference the pseudopotentials in place"
+    )
+    export.add_argument("--no-slurm", action="store_true", help="don't write job.slurm")
+    export.add_argument("--overwrite", action="store_true", help="write into a non-empty directory")
+    export.add_argument("--force", action="store_true", help="export even if there are errors")
+
     run = sub.add_parser(
         "run", parents=[calc_options], help="run pw.x locally for a structure and summarize"
     )
@@ -293,6 +309,36 @@ def _cmd_input(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def _cmd_export(args: argparse.Namespace) -> int:
+    from pwgui.core.run.export import export_deck
+    from pwgui.core.run.local import RunSpec
+
+    calc = _build_calculation(args)
+    errors = _report_issues(calc)
+    if errors and not args.force:
+        print(f"error: {errors} error(s); no deck written (use --force).", file=sys.stderr)
+        return 1
+    cfg = Config.load()
+    spec = RunSpec(
+        nprocs=args.nprocs or cfg.default_nprocs, npool=args.npool, omp_threads=args.threads
+    )
+    deck = export_deck(
+        calc,
+        args.dest,
+        copy_pseudos=not args.no_copy_pseudos,
+        scripts=("local",) if args.no_slurm else ("local", "slurm"),
+        run_spec=spec,
+        config=cfg,
+        overwrite=args.overwrite,
+        force=args.force,
+    )
+    print(f"deck written to {deck}")
+    print(f"  run here:   bash {deck / 'run.sh'}")
+    if not args.no_slurm:
+        print(f"  on Slurm:   edit {deck / 'job.slurm'} (lines marked EDIT), then sbatch job.slurm")
+    return 1 if errors else 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from pwgui.core.qe.results import read_pw_xml
     from pwgui.core.run.local import RunSpec, run_pw
@@ -381,6 +427,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_qe_version(args)
         if args.command == "input":
             return _cmd_input(args)
+        if args.command == "export":
+            return _cmd_export(args)
         if args.command == "run":
             return _cmd_run(args)
         if args.command == "pseudo":

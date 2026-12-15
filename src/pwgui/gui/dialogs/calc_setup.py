@@ -24,10 +24,12 @@ issues are its ``validate()`` plus the run settings checked here (MPI processes,
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 import os
 import shlex
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -46,6 +49,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -71,11 +75,13 @@ from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
+from pwgui.core.run.export import export_deck
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
 from pwgui.errors import SchemaError
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
+from pwgui.gui.workers import run_in_background
 
 # (value, label, milestone). A milestone marks an entry that is shown but not available yet.
 CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
@@ -125,6 +131,8 @@ PRECISION_LEVELS = [  # label, cutoff factor, k-spacing (1/Å incl. 2π), conv_t
     ("Accurate", 1.4, 0.10, 1e-11),
 ]
 PAGE_MAX_WIDTH = 720  # px; long form rows are hard to scan
+log = logging.getLogger(__name__)
+
 DEFAULT_PSEUDO_FUNCTIONAL = "PBE"
 
 
@@ -229,7 +237,9 @@ class CalculationSetupDialog(QDialog):
         self.copy_button.clicked.connect(self._copy_input)
         self.export_button = QPushButton("Export Deck…", self)
         self.export_button.setEnabled(False)
-        self.export_button.setToolTip("Write a portable input deck. Arrives with M0 WP8.")
+        self.export_button.clicked.connect(self._choose_export_dir)
+        #: last deck written (for tests and the status message)
+        self.last_export: Path | None = None
         self.run_button = QPushButton("Run", self)
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(self._request_run)
@@ -967,6 +977,7 @@ class CalculationSetupDialog(QDialog):
         self.current_issues = issues
         self._show_issues(issues)
         self._update_run_button()
+        self._update_export_button()
 
     def _run_blocker(self) -> str | None:
         """Why Run is unavailable (None if it is available)."""
@@ -977,6 +988,78 @@ class CalculationSetupDialog(QDialog):
         if has_errors(self.current_issues):
             return "Fix the errors listed under Issues first."
         return None
+
+    def _update_export_button(self) -> None:
+        errors = has_errors(self.current_issues)
+        self.export_button.setEnabled(not errors)
+        self.export_button.setToolTip(
+            "Fix the errors listed under Issues first."
+            if errors
+            else "Write pw.in, the pseudopotentials, run.sh and a Slurm template to a directory"
+        )
+
+    def show_export(self) -> None:
+        """Set Run on to export only and focus Export Deck (File → Export Input Deck)."""
+        self.target.setCurrentIndex(self.target.findData("export"))
+        self.show_run_page()
+        self.export_button.setDefault(True)
+        self.export_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _choose_export_dir(self) -> None:
+        self.refresh()
+        if has_errors(self.current_issues):
+            return
+        start = str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Export Input Deck To", start)
+        if not chosen:
+            return
+        dest = Path(chosen)
+        overwrite = False
+        if any(dest.iterdir()):
+            answer = QMessageBox.question(
+                self,
+                "Directory not empty",
+                f"{dest} is not empty. Write the deck into it anyway? Files with the same names "
+                "are replaced; other files are kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            overwrite = True
+        self.export_to(dest, overwrite=overwrite)
+
+    def export_to(
+        self, dest: Path, overwrite: bool = False, on_done: Callable[[Path], None] | None = None
+    ) -> None:
+        """Write the deck in the background; report the outcome in a message box."""
+        calc, spec, config = self.calculation(), self.run_spec(), self.config
+        self.export_button.setEnabled(False)
+
+        def done(deck: Path) -> None:
+            self.last_export = deck
+            self._update_export_button()
+            log.info("Input deck written to %s", deck)
+            if on_done is not None:
+                on_done(deck)
+            else:
+                QMessageBox.information(
+                    self,
+                    "Deck exported",
+                    f"The input deck was written to\n{deck}\n\nRun it there with:  bash run.sh\n"
+                    "For Slurm, edit job.slurm (lines marked EDIT) and submit it with sbatch.",
+                )
+
+        def failed(exc: BaseException) -> None:
+            self._update_export_button()
+            QMessageBox.warning(self, "Export failed", str(exc))
+
+        run_in_background(
+            lambda: export_deck(calc, dest, run_spec=spec, config=config, overwrite=overwrite),
+            done,
+            failed,
+            owner=self,
+        )
 
     def _update_run_button(self) -> None:
         blocker = self._run_blocker()

@@ -11,26 +11,35 @@ always give byte-identical text.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from ase.data import atomic_masses
 
 from pwgui.core.qe.fortran import format_value
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
-from pwgui.core.qe.pseudos import PseudoInfo, common_directory, suggested_cutoffs
+from pwgui.core.qe.pseudos import (
+    PseudoInfo,
+    PseudoLibrary,
+    common_directory,
+    file_md5,
+    suggested_cutoffs,
+)
 from pwgui.core.qe.pw_rules import namelists_read
 from pwgui.core.qe.schema.model import ProgramSchema
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
-from pwgui.errors import ValidationError
+from pwgui.errors import PseudoError, PwguiError, StructureError, ValidationError
 
 NAMELIST_ORDER = ("control", "system", "electrons", "ions", "cell", "fcp", "rism")
 DEFAULT_PREFIX = "pwgui"
 DEFAULT_OUTDIR = "./out"
+#: version of :meth:`PwCalculation.to_dict` output
+CALCULATION_FORMAT = 1
 POSITION_FORMAT = "{:16.10f}"
 
 
@@ -97,6 +106,73 @@ class PwCalculation:
                 raise ValidationError(f"The pw.x input has errors: {summary}{more}", issues)
         return _write(self)
 
+    # ------------------------------------------------------------------ serialization
+    def to_dict(self, md5: Callable[[PseudoInfo], str] | None = None) -> dict[str, Any]:
+        """JSON-compatible description (WP8 ``pwgui.json``, WP9 project store).
+
+        The structure is referenced by its content id (store it separately); pseudopotentials by
+        file name and md5. ``md5`` defaults to hashing the file (pass ``library.md5`` to cache).
+        """
+        digest = md5 or (lambda info: info.md5 or file_md5(info.path))
+        return {
+            "format": CALCULATION_FORMAT,
+            "program": "pw.x",
+            "qe_version": self.qe_version,
+            "structure_id": self.structure.id,
+            "pseudos": {
+                kind: {"filename": info.filename, "element": info.element, "md5": digest(info)}
+                for kind, info in self.pseudos.items()
+            },
+            "kpoints": _kpoints_to_dict(self.kpoints),
+            "parameters": self.params(),
+            "per_kind": {k: dict(v) for k, v in self.per_kind.items()},
+            "hubbard": None
+            if self.hubbard is None
+            else {
+                "projector": self.hubbard.projector,
+                "u": [[k, m, float(u)] for (k, m), u in sorted(self.hubbard.u.items())],
+            },
+            "pseudo_dir": None if self.pseudo_dir is None else str(self.pseudo_dir),
+        }
+
+    @classmethod
+    def from_dict(
+        cls, data: Mapping[str, Any], structure: Structure, library: PseudoLibrary
+    ) -> PwCalculation:
+        """Inverse of :meth:`to_dict`. Pseudopotentials are found in ``library`` by file name
+        (or, failing that, by md5); a file whose md5 differs from the recorded one is an error."""
+        if data.get("format") != CALCULATION_FORMAT or data.get("program") != "pw.x":
+            raise PwguiError(
+                f"Unsupported calculation data (format {data.get('format')!r}, program "
+                f"{data.get('program')!r}); it was written by another PWGui version."
+            )
+        if data["structure_id"] != structure.id:
+            raise StructureError(
+                f"The calculation belongs to structure {data['structure_id'][:12]}, not "
+                f"{structure.id[:12]} ({structure.formula})."
+            )
+        pseudos = {
+            kind: _resolve_pseudo(library, ref["filename"], ref["md5"], kind)
+            for kind, ref in data["pseudos"].items()
+        }
+        hub = data.get("hubbard")
+        hubbard = (
+            None
+            if hub is None
+            else HubbardSpec(hub["projector"], {(k, m): float(u) for k, m, u in hub["u"]})
+        )
+        pseudo_dir = data.get("pseudo_dir")
+        return cls(
+            structure=structure,
+            pseudos=pseudos,
+            kpoints=_kpoints_from_dict(data["kpoints"]),
+            parameters={nl: dict(values) for nl, values in data["parameters"].items()},
+            per_kind={k: dict(v) for k, v in data.get("per_kind", {}).items()},
+            hubbard=hubbard,
+            pseudo_dir=None if pseudo_dir is None else Path(pseudo_dir),
+            qe_version=data.get("qe_version"),
+        )
+
     # ------------------------------------------------------------------ construction
     @classmethod
     def default_scf(
@@ -138,6 +214,56 @@ class PwCalculation:
         mesh = mesh_from_spacing(structure.cell, kspacing, structure.pbc)
         kpoints: KPoints = KGamma() if mesh == (1, 1, 1) and not any(structure.pbc) else KMesh(mesh)
         return cls(structure, by_kind, kpoints, parameters, per_kind, qe_version=qe_version)
+
+
+def _kpoints_to_dict(kpoints: KPoints) -> dict[str, Any]:
+    if isinstance(kpoints, KGamma):
+        return {"type": "gamma"}
+    if isinstance(kpoints, KMesh):
+        return {"type": "automatic", "mesh": list(kpoints.mesh), "shift": list(kpoints.shift)}
+    return {
+        "type": "list",
+        "units": kpoints.units,
+        "kpts": np.asarray(kpoints.kpts, float).tolist(),
+        "weights": np.asarray(kpoints.weights, float).tolist(),
+    }
+
+
+def _kpoints_from_dict(data: Mapping[str, Any]) -> KPoints:
+    kind = data.get("type")
+    if kind == "gamma":
+        return KGamma()
+    if kind == "automatic":
+        m, sh = data["mesh"], data.get("shift", [0, 0, 0])
+        return KMesh((int(m[0]), int(m[1]), int(m[2])), (int(sh[0]), int(sh[1]), int(sh[2])))
+    if kind == "list":
+        return KList(
+            np.array(data["kpts"], float),
+            np.array(data["weights"], float),
+            data.get("units", "crystal"),
+        )
+    raise PwguiError(f"Unknown k-points type {kind!r}.")
+
+
+def _resolve_pseudo(library: PseudoLibrary, filename: str, md5: str, kind: str) -> PseudoInfo:
+    try:
+        info = library.get(filename)
+    except PseudoError:
+        try:
+            return library.get(md5)  # same content under another name
+        except PseudoError:
+            dirs = ", ".join(str(d) for d in library.dirs) or "(none)"
+            raise PseudoError(
+                f"Pseudopotential {filename} (kind {kind}, md5 {md5}) is not in the library "
+                f"({dirs}). Copy it there or add its directory in Preferences."
+            ) from None
+    actual = library.md5(info)
+    if actual != md5:
+        raise PseudoError(
+            f"{info.path} differs from the file this calculation used (md5 {actual}, expected "
+            f"{md5}). Restore the original file; results with another file are not comparable."
+        )
+    return info
 
 
 def pseudos_by_kind(

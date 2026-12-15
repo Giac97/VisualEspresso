@@ -189,3 +189,76 @@ def test_close_with_running_job_asks(qtbot, fake_env, monkeypatch) -> None:
     assert window.close()
     qtbot.waitUntil(lambda: job.finished, timeout=15000)
     assert job.status == "cancelled"
+
+
+# ------------------------------------------------------------------ export (WP8)
+def test_export_deck_from_dialog(qtbot, dialog, tmp_path) -> None:
+    assert dialog.export_button.isEnabled()
+    written = []
+    dialog.export_to(tmp_path / "deck", on_done=written.append)
+    qtbot.waitUntil(lambda: bool(written), timeout=10000)
+    deck = written[0]
+    assert dialog.last_export == deck
+    assert (deck / "pw.in").read_text().startswith("&CONTROL")
+    assert (deck / "run.sh").exists()
+    assert dialog.export_button.isEnabled()
+
+
+def test_export_button_disabled_with_errors(dialog) -> None:
+    dialog.ecutrho.setValue(20)
+    dialog.refresh()
+    assert not dialog.export_button.isEnabled()
+    assert "Fix the errors" in dialog.export_button.toolTip()
+
+
+def test_export_choose_directory_flow(qtbot, dialog, tmp_path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    target = tmp_path / "busy"
+    target.mkdir()
+    (target / "keep.txt").write_text("x")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(target))
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: asked.append(1) or QMessageBox.StandardButton.No
+    )
+    dialog._choose_export_dir()
+    assert asked == [1]
+    assert not (target / "pw.in").exists()  # declined
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    dialog._choose_export_dir()
+    qtbot.waitUntil(lambda: bool(shown), timeout=10000)
+    assert (target / "pw.in").exists()
+    assert (target / "keep.txt").exists()
+    assert "bash run.sh" in shown[0]
+
+
+def test_export_failure_is_shown(qtbot, dialog, tmp_path, monkeypatch) -> None:
+    target = tmp_path / "busy"
+    target.mkdir()
+    (target / "x").write_text("x")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    dialog.export_to(target)  # not empty, no overwrite
+    qtbot.waitUntil(lambda: bool(warnings), timeout=10000)
+    assert "is not empty" in warnings[0]
+
+
+def test_file_menu_export_opens_dialog_in_export_mode(qtbot, fake_env, monkeypatch) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    assert not window.act_export.isEnabled()
+    window.open_example("Si (diamond)")
+    assert window.act_export.isEnabled()
+    seen = {}
+
+    def fake_exec(self) -> int:
+        seen["target"] = self.target.currentData()
+        seen["default"] = self.export_button.isDefault()
+        return 0
+
+    monkeypatch.setattr(CalculationSetupDialog, "exec", fake_exec)
+    window.act_export.trigger()
+    assert seen == {"target": "export", "default": True}

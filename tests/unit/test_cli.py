@@ -247,3 +247,28 @@ def test_run_refuses_errors_and_missing_pw_x(capsys, data_dir, monkeypatch, tmp_
     code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"))
     assert code == 1
     assert "pw.x not found" in err
+
+
+def test_export_writes_deck(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    import json
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    deck = tmp_path / "deck"
+    code, out, err = run(capsys, "export", str(cif), str(deck), "--np", "4", "--nk", "2")
+    assert code == 0, err
+    assert f"deck written to {deck}" in out
+    assert (deck / "pseudo" / "Si.pbe-n-kjpaw_psl.1.0.0.UPF").exists()
+    assert json.loads((deck / "pwgui.json").read_text())["run"]["npool"] == 2
+    code, _, err = run(capsys, "export", str(cif), str(deck))
+    assert code == 1
+    assert "is not empty" in err
+    code, out, _ = run(
+        capsys, "export", str(cif), str(deck), "--overwrite", "--no-slurm", "--no-copy-pseudos"
+    )
+    assert code == 0
+    assert "Slurm" not in out
+    code, _, err = run(capsys, "export", str(cif), str(tmp_path / "bad"), "--set", "ecutrho=10")
+    assert code == 1
+    assert "no deck written" in err
+    assert not (tmp_path / "bad").exists()

@@ -222,3 +222,57 @@ def test_pseudo_dir_defaults_to_common_directory(lib) -> None:
 def test_pseudos_by_element_expand_to_kinds(lib) -> None:
     calc = cases(lib)["feo-afm"]
     assert set(calc.pseudos) == {"Fe1", "Fe2", "O"}
+
+
+# ------------------------------------------------------------------ JSON (WP8 decks, WP9 projects)
+@pytest.mark.parametrize("name", ["si-nc", "si-paw", "fe-bcc-spin", "feo-afm"])
+def test_json_round_trip_is_byte_identical(lib, name) -> None:
+    import json
+
+    calc = cases(lib)[name]
+    if name == "feo-afm":  # its O pseudo is synthetic (in memory), give the library a real one
+        calc = dataclasses.replace(
+            calc, pseudos={**calc.pseudos, "O": _pseudo(lib, "O.pz-us-v1.UPF")}
+        )
+    data = json.loads(json.dumps(calc.to_dict(md5=lib.md5)))
+    structure = Structure.from_dict(json.loads(json.dumps(calc.structure.to_dict())))
+    again = PwCalculation.from_dict(data, structure, lib)
+    assert again.to_text(force=True) == calc.to_text(force=True)
+    assert again.to_dict(md5=lib.md5) == data
+
+
+def test_json_kpoint_variants(lib) -> None:
+    base = cases(lib)["si-paw"]
+    for kpoints in (KGamma(), KMesh((2, 3, 4), (1, 0, 1)), KList(np.eye(3), np.ones(3), "tpiba")):
+        calc = dataclasses.replace(base, kpoints=kpoints)
+        again = PwCalculation.from_dict(calc.to_dict(), calc.structure, lib)
+        assert again.to_text() == calc.to_text()
+
+
+def test_json_detects_changed_pseudo_and_structure(lib, tmp_path) -> None:
+    import shutil
+
+    from pwgui.errors import PseudoError, StructureError
+
+    calc = cases(lib)["si-paw"]
+    data = calc.to_dict()
+    copy = tmp_path / "pseudos"
+    shutil.copytree(Path(__file__).parents[2] / "data" / "pseudos", copy)
+    target = copy / "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+    target.write_text(target.read_text() + "\n<!-- edited -->\n")
+    edited = PseudoLibrary([copy])
+    edited.refresh()
+    with pytest.raises(PseudoError, match="differs from the file this calculation used"):
+        PwCalculation.from_dict(data, calc.structure, edited)
+    renamed_dir = tmp_path / "renamed"
+    renamed_dir.mkdir()
+    shutil.copy(calc.pseudos["Si"].path, renamed_dir / "Si_renamed.UPF")
+    renamed = PseudoLibrary([renamed_dir])
+    renamed.refresh()
+    found = PwCalculation.from_dict(data, calc.structure, renamed)  # found by md5
+    assert found.pseudos["Si"].filename == "Si_renamed.UPF"
+    with pytest.raises(PseudoError, match="is not in the library"):
+        PwCalculation.from_dict(data, calc.structure, PseudoLibrary([]))
+    other = calc.structure.replace(op="strain", cell=calc.structure.cell * 1.01)
+    with pytest.raises(StructureError, match="belongs to structure"):
+        PwCalculation.from_dict(data, other, lib)
