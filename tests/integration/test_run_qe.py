@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""run_pw + read_pw_xml against the real pw.x (qe marker).
+
+Needs pw.x on PATH and PWGUI_TEST_PSEUDO_DIR with Si.pbe-n-kjpaw_psl.1.0.0.UPF (pslibrary). Set
+PWGUI_TEST_MPIRUN to the launcher matching pw.x's MPI to run on 2 ranks (serial otherwise).
+"""
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_setup import apply_settings
+from pwgui.core.qe.results import read_pw_xml
+from pwgui.core.run.local import RunSpec, run_pw
+from pwgui.core.structure.model import Structure
+from pwgui.units import RY_EV
+
+pytestmark = pytest.mark.qe
+
+PSEUDO = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+#: tests/data/qe/xml/si-fixed.xml: QE 7.5, same input, 2 MPI ranks
+REFERENCE_RY = -93.45129406
+
+
+def test_si_reference_energy(tmp_path, data_dir) -> None:
+    pw = shutil.which("pw.x")
+    pseudo_dir = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    if pw is None or not pseudo_dir:
+        pytest.skip("needs pw.x on PATH and PWGUI_TEST_PSEUDO_DIR")
+    lib = PseudoLibrary([Path(pseudo_dir)])
+    lib.refresh()
+    try:
+        si_pseudo = lib.get(PSEUDO)
+    except Exception:
+        pytest.skip(f"{PSEUDO} not in PWGUI_TEST_PSEUDO_DIR")
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = PwCalculation.default_scf(s, {"Si": si_pseudo}, kspacing=0.4)
+    calc = apply_settings(calc, ["ecutwfc=30", "ecutrho=240", "occupations=fixed", "nbnd=8"])
+    mpirun = os.environ.get("PWGUI_TEST_MPIRUN")
+    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=mpirun)
+    result = run_pw(calc, tmp_path, cfg, RunSpec(nprocs=2 if mpirun else 1))
+    assert result.ok, result.summary() + "\n" + result.stdout_path.read_text()[-2000:]
+    assert result.xml_path is not None
+    r = read_pw_xml(result.xml_path)
+    assert r.converged
+    assert r.energy_ev == pytest.approx(REFERENCE_RY * RY_EV, abs=1e-4)
+    assert r.gap_ev == pytest.approx(0.7087, abs=1e-3)
+    reference = read_pw_xml(data_dir / "qe" / "xml" / "si-fixed.xml")
+    assert r.energy_ev == pytest.approx(reference.energy_ev, abs=1e-4)

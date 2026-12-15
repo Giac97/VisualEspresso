@@ -329,6 +329,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
    - The GUI preview is the real writer's output, also when there are errors (`force=True`). Export and
      Run refuse inputs with errors.
 
+10. **Local runs (WP7, 2026-12-15):**
+    - The GUI runs one job at a time.
+    - Stop and timeout kill the whole process group.
+    - Until projects exist (WP9), work directories live under `default_runs_dir()`.
+    - Results come from `data-file-schema.xml` only (not `pw.out`).
+    - Stress uses ASE's sign convention (tensile positive), and `pressure_gpa` matches QE's P.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

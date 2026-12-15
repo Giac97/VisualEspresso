@@ -71,6 +71,7 @@ from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
+from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
 from pwgui.errors import SchemaError
 from pwgui.gui.theme import monospace_font
@@ -231,7 +232,9 @@ class CalculationSetupDialog(QDialog):
         self.export_button.setToolTip("Write a portable input deck. Arrives with M0 WP8.")
         self.run_button = QPushButton("Run", self)
         self.run_button.setEnabled(False)
-        self.run_button.setToolTip("Run pw.x locally. Arrives with M0 WP7.")
+        self.run_button.clicked.connect(self._request_run)
+        #: set when the user presses Run: what the main window should queue
+        self.run_request: tuple[PwCalculation, RunSpec] | None = None
         self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.export_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.run_button, QDialogButtonBox.ButtonRole.AcceptRole)
@@ -963,6 +966,49 @@ class CalculationSetupDialog(QDialog):
             )
         self.current_issues = issues
         self._show_issues(issues)
+        self._update_run_button()
+
+    def _run_blocker(self) -> str | None:
+        """Why Run is unavailable (None if it is available)."""
+        if self.target.currentData() != "local":
+            return "Run on is set to export only."
+        if self.config.find_executable("pw.x") is None:
+            return "pw.x was not found: set the QE directory in Preferences → Quantum ESPRESSO."
+        if has_errors(self.current_issues):
+            return "Fix the errors listed under Issues first."
+        return None
+
+    def _update_run_button(self) -> None:
+        blocker = self._run_blocker()
+        self.run_button.setEnabled(blocker is None)
+        self.run_button.setToolTip(
+            blocker or "Run pw.x on this computer; progress and results appear in the Jobs panel."
+        )
+
+    def run_spec(self) -> RunSpec:
+        nprocs = self.nprocs.value()
+        npool = self.npool.value()
+        return RunSpec(
+            nprocs=nprocs,
+            npool=npool if 1 < npool <= nprocs else None,
+            omp_threads=self.threads.value(),
+        )
+
+    def show_run_page(self) -> None:
+        """Select the Resources section and focus Run (or the reason it is unavailable)."""
+        for row in range(self.nav.count()):
+            if self.nav.item(row).text() == "Resources":
+                self.nav.setCurrentRow(row)
+        self.refresh()
+        self.run_button.setDefault(True)
+        self.run_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _request_run(self) -> None:
+        self.refresh()
+        if self._run_blocker() is not None:
+            return
+        self.run_request = (self.calculation(), self.run_spec())
+        self.accept()
 
     def _show_issues(self, issues: list[Issue]) -> None:
         for label in self._issue_labels.values():

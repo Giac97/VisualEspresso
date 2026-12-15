@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Results of a pw.x run from ``data-file-schema.xml``.
+
+The XML is in **Hartree atomic units** (Ha, bohr, Ha/bohr, Ha/bohr³), unlike ``pw.out`` (Ry). Values
+are converted to PWGui's units (eV, Å, eV/Å, GPa) with QE's own constants. The stress follows
+ASE's sign convention (tensile positive, the negative of QE's); ``pressure_gpa`` is QE's P.
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from pwgui.core.structure.model import Structure
+from pwgui.errors import PwguiError
+from pwgui.units import BOHR_ANG, HA_BOHR3_TO_GPA, HA_BOHR_TO_EV_ANG, HA_EV
+
+
+class ResultsError(PwguiError):
+    """A pw.x XML file is missing, unreadable or incomplete."""
+
+
+@dataclass(frozen=True, eq=False)
+class PwResults:
+    qe_version: str | None
+    exit_status: int | None
+    converged: bool
+    n_scf_steps: int | None
+    energy_ev: float  # total energy (etot)
+    fermi_ev: float | None
+    homo_ev: float | None
+    lumo_ev: float | None
+    forces_ev_ang: NDArray[np.float64] | None  # nat × 3
+    stress_gpa: NDArray[np.float64] | None  # 3 × 3, ASE sign convention
+    nsym: int | None
+    functional: str | None
+    total_magnetization: float | None  # μB/cell (collinear spin-polarized runs)
+    absolute_magnetization: float | None  # μB/cell
+    site_magnetizations: tuple[float, ...] | None  # μB, per atom (integrated on spheres)
+    wall_time_s: float | None
+    structure: Structure  # final structure (kinds from the XML species names)
+
+    @property
+    def pressure_gpa(self) -> float | None:
+        """QE's pressure P = trace(σ_QE)/3 (positive under compression)."""
+        if self.stress_gpa is None:
+            return None
+        return float(-np.trace(self.stress_gpa) / 3.0)
+
+    @property
+    def max_force_ev_ang(self) -> float | None:
+        if self.forces_ev_ang is None:
+            return None
+        norms = np.linalg.norm(self.forces_ev_ang, axis=1)
+        return float(np.max(norms))
+
+    @property
+    def gap_ev(self) -> float | None:
+        if self.homo_ev is None or self.lumo_ev is None:
+            return None
+        return max(0.0, self.lumo_ev - self.homo_ev)
+
+    def summary_lines(self) -> list[str]:
+        """Human-readable summary (CLI and GUI log)."""
+        lines = [f"Total energy   {self.energy_ev:.8f} eV ({self.energy_ev / HA_EV * 2:.8f} Ry)"]
+        if not self.converged:
+            lines.append("SCF NOT converged: the values below are not reliable.")
+        if self.fermi_ev is not None and self.homo_ev is None:
+            lines.append(f"Fermi energy   {self.fermi_ev:.4f} eV")
+        if self.homo_ev is not None:
+            text = f"HOMO           {self.homo_ev:.4f} eV"
+            if self.gap_ev is not None:
+                text += f", LUMO {self.lumo_ev:.4f} eV, gap {self.gap_ev:.4f} eV"
+            lines.append(text)
+        if self.total_magnetization is not None:
+            lines.append(
+                f"Magnetization  total {self.total_magnetization:.4f} μB, "
+                f"absolute {self.absolute_magnetization or 0.0:.4f} μB per cell"
+            )
+        if self.max_force_ev_ang is not None:
+            lines.append(f"Max force      {self.max_force_ev_ang:.6f} eV/Å")
+        if self.pressure_gpa is not None:
+            lines.append(f"Pressure       {self.pressure_gpa:.4f} GPa")
+        if self.nsym is not None:
+            lines.append(f"Symmetry ops   {self.nsym}")
+        return lines
+
+
+def _floats(text: str | None) -> list[float]:
+    return [float(x) for x in (text or "").split()]
+
+
+def _float(node: ET.Element, path: str) -> float | None:
+    child = node.find(path)
+    return float(child.text) if child is not None and child.text else None
+
+
+def _int(node: ET.Element, path: str) -> int | None:
+    child = node.find(path)
+    return int(child.text) if child is not None and child.text else None
+
+
+def _matrix(node: ET.Element | None, rows: int) -> NDArray[np.float64] | None:
+    if node is None:
+        return None
+    values = np.array(_floats(node.text), dtype=float)
+    if values.size != rows * 3:
+        raise ResultsError(f"<{node.tag}> has {values.size} values, expected {rows * 3}.")
+    return values.reshape(rows, 3)
+
+
+def read_pw_xml(path: str | Path, pbc: Sequence[bool] | None = None) -> PwResults:
+    """Read pw.x's ``data-file-schema.xml``. ``pbc`` defaults to fully periodic."""
+    path = Path(path)
+    try:
+        root = ET.parse(path).getroot()
+    except FileNotFoundError:
+        raise ResultsError(f"{path}: no pw.x XML file (did the run finish?).") from None
+    except (ET.ParseError, OSError) as exc:
+        raise ResultsError(f"{path}: cannot read the pw.x XML ({exc}).") from None
+    output = root.find("output")
+    if output is None:
+        raise ResultsError(f"{path}: no <output> section; pw.x stopped before writing results.")
+
+    creator = root.find("general_info/creator")
+    etot = _float(output, "total_energy/etot")
+    if etot is None:
+        raise ResultsError(f"{path}: no total energy in <output>.")
+
+    structure = _structure(output, path, pbc)
+    nat = structure.nat
+    forces = _matrix(output.find("forces"), nat)
+    stress = _matrix(output.find("stress"), 3)
+
+    mag = output.find("magnetization")
+    lsda = mag is not None and (mag.findtext("lsda") or "").strip() == "true"
+    sites = None
+    if mag is not None:
+        values = [float(s.text) for s in mag.iter("SiteMagnetization") if s.text and s.text.strip()]
+        sites = tuple(values) if values else None
+
+    band = output.find("band_structure")
+    fermi = homo = lumo = None
+    if band is not None:
+        fermi = _float(band, "fermi_energy")
+        homo = _float(band, "highestOccupiedLevel")
+        lumo = _float(band, "lowestUnoccupiedLevel")
+    total_wall = root.find("timing_info/total/wall")
+
+    return PwResults(
+        qe_version=creator.get("VERSION") if creator is not None else None,
+        exit_status=_int(root, "exit_status"),
+        converged=(output.findtext("convergence_info/scf_conv/convergence_achieved") or "")
+        .strip()
+        .lower()
+        == "true",
+        n_scf_steps=_int(output, "convergence_info/scf_conv/n_scf_steps"),
+        energy_ev=etot * HA_EV,
+        fermi_ev=None if fermi is None else fermi * HA_EV,
+        homo_ev=None if homo is None else homo * HA_EV,
+        lumo_ev=None if lumo is None else lumo * HA_EV,
+        forces_ev_ang=None if forces is None else forces * HA_BOHR_TO_EV_ANG,
+        stress_gpa=None if stress is None else -stress * HA_BOHR3_TO_GPA,
+        nsym=_int(output, "symmetries/nsym"),
+        functional=(output.findtext("dft/functional") or "").strip() or None,
+        total_magnetization=_float(mag, "total") if lsda and mag is not None else None,
+        absolute_magnetization=_float(mag, "absolute") if lsda and mag is not None else None,
+        site_magnetizations=sites,
+        wall_time_s=float(total_wall.text) if total_wall is not None and total_wall.text else None,
+        structure=structure,
+    )
+
+
+def _structure(output: ET.Element, path: Path, pbc: Sequence[bool] | None) -> Structure:
+    node = output.find("atomic_structure")
+    if node is None:
+        raise ResultsError(f"{path}: no final <atomic_structure>.")
+    kinds: list[str] = []
+    positions: list[list[float]] = []
+    for atom in node.iter("atom"):
+        kinds.append(atom.get("name", "X"))
+        positions.append(_floats(atom.text))
+    cell = [_floats(node.findtext(f"cell/a{i}")) for i in (1, 2, 3)]
+    from pwgui.core.structure.model import element_of_kind
+
+    symbols = []
+    for kind in kinds:
+        element = element_of_kind(kind)
+        if element is None:
+            raise ResultsError(f"{path}: cannot tell the element of species {kind!r}.")
+        symbols.append(element)
+    from ase import Atoms
+
+    atoms = Atoms(
+        symbols,
+        positions=np.array(positions) * BOHR_ANG,
+        cell=np.array(cell) * BOHR_ANG,
+        pbc=list(pbc) if pbc is not None else True,
+    )
+    atoms.new_array("kinds", np.array(kinds, dtype=object))
+    return Structure.from_ase(atoms, label="", provenance={"op": "pw.x result"})
+
+
+__all__ = ["PwResults", "ResultsError", "read_pw_xml"]

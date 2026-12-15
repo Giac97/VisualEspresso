@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 ENV_CONFIG = "PWGUI_CONFIG"
 ENV_CACHE_DIR = "PWGUI_CACHE_DIR"
+ENV_RUNS_DIR = "PWGUI_RUNS_DIR"
 ENV_BIN_DIR = "PWGUI_QE_BIN_DIR"
 ENV_MPIRUN = "PWGUI_MPIRUN"
 ENV_PSEUDO_DIRS = "PWGUI_PSEUDO_DIRS"
@@ -58,6 +59,15 @@ def default_cache_dir(env: Mapping[str, str] | None = None) -> Path:
     if env.get(ENV_CACHE_DIR):
         return Path(env[ENV_CACHE_DIR]).expanduser()
     return Path(platformdirs.user_cache_dir("pwgui"))
+
+
+def default_runs_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Where the GUI puts work directories of local runs until projects exist (M0 WP9):
+    ``$PWGUI_RUNS_DIR`` or ``<user data dir>/runs``."""
+    env = os.environ if env is None else env
+    if env.get(ENV_RUNS_DIR):
+        return Path(env[ENV_RUNS_DIR]).expanduser()
+    return Path(platformdirs.user_data_dir("pwgui")) / "runs"
 
 
 def qe_default_pseudo_dir(env: Mapping[str, str] | None = None) -> Path:

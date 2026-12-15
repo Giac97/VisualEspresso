@@ -20,7 +20,7 @@ pip install -e ".[dev,gui]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
-pytest -m qe                       # integration tests: need pw.x + pseudos (PWGUI_TEST_PSEUDO_DIR)
+pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format
 mypy                               # strict on pwgui.core
@@ -92,6 +92,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Write cells with **`ibrav=0`** plus `CELL_PARAMETERS angstrom`, positions in `crystal` with ≥ 10 decimals.
   pw.x detects symmetry itself; too few digits break symmetry detection.
 - **`data-file-schema.xml` is in Hartree atomic units** (Ha, Ha/bohr, Ha/bohr³), while `pw.out` prints Ry. Don't mix them.
+- **QE's stress sign is the opposite of ASE's** (QE: positive = compressive, P = trace/3). `PwResults.stress_gpa`
+  uses ASE's convention; `pressure_gpa` is QE's P.
+- Stop a run by signalling its **process group** (the runner starts pw.x in a new session). Killing only
+  `mpirun` can leave ranks running.
 - **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.
   Non-periodic directions get k = 1. ASE's `ase.io.espresso` k-spacing uses *no* 2π and rounds differently
   (CASTEP style), so never use it as a reference.
@@ -106,6 +110,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
 - The **MPI launcher must be configured explicitly** (`qe.mpirun`) and not taken from `PATH`. On the dev machine,
   `pw.x` is linked against the system OpenMPI (`/usr/lib64/openmpi`), while `PATH` has conda's `mpirun`.
+- **Put the launcher's directory first on `PATH`** when running it (`run_environment()`). Fedora's Open MPI 5
+  (external PRRTE) runs the first `prterun` on `PATH`, so a GUI started without the MPI module fails with "unable
+  to find an underlying prterun", and a shell with conda on `PATH` silently uses conda's `prterun`. Exported
+  `run.sh` scripts need the same.
 - Pass the input with `pw.x -in pw.in`, not `< pw.in`, because some launchers don't forward stdin. Set
   `OMP_NUM_THREADS=1` unless the user configures threads.
 - When reading UPF files, read **only the `PP_HEADER`** (streamed, regex on attributes). Many files have PP_INFO
@@ -117,12 +125,16 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 ## Testing
 - GUI tests (`tests/gui/`, marker `gui`) use pytest-qt, run offscreen, and isolate QSettings into `tmp_path`
   (see `tests/gui/conftest.py`). They must never touch the user's real settings.
-- Tests never touch the user's config or cache: `tests/conftest.py` points `PWGUI_CONFIG` and `PWGUI_CACHE_DIR`
-  at temporary paths.
+- Tests never touch the user's config, cache or run directories: `tests/conftest.py` points `PWGUI_CONFIG`,
+  `PWGUI_CACHE_DIR` and `PWGUI_RUNS_DIR` at temporary paths.
+- Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
+  crash, sleep or no JOB DONE) instead of QE. Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
 - Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
   **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos
   aren't available. Keep them seconds-fast: Si 2-atom SCF takes about 4 s on 2 ranks.
+- The sample XMLs in `tests/data/qe/xml/` are real pw.x outputs made with a relative `pseudo_dir` (no local paths).
+  When regenerating them, keep it that way and update the pinned pw.out numbers in `test_results.py`.
 - Round-trip check: generated `pw.in` → `ase.io.read(format="espresso-in")` must reproduce the structure.
 - Golden pw.x inputs live in `tests/data/golden/`. After an intended writer change, regenerate them with
   `PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py` and review the diff.

@@ -8,9 +8,11 @@ stays GUI-free. Each subcommand is a thin wrapper over :mod:`pwgui.core` / :mod:
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from pwgui import __version__
 from pwgui.config import KEYS, Config, default_config_path
@@ -56,22 +58,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--vacuum", type=float, help="box cell-less molecules with this vacuum (Å)")
 
-    inp = sub.add_parser("input", help="build and validate a pw.x input for a structure")
-    inp.add_argument("structure", type=Path, help="structure file (CIF, POSCAR, xyz, pw.in, …)")
-    inp.add_argument("--format", help="file format if it cannot be guessed (ASE name)")
-    inp.add_argument(
+    calc_options = argparse.ArgumentParser(add_help=False)
+    calc_options.add_argument(
+        "structure", type=Path, help="structure file (CIF, POSCAR, xyz, pw.in, …)"
+    )
+    calc_options.add_argument("--format", help="file format if it cannot be guessed (ASE name)")
+    calc_options.add_argument(
         "--vacuum", type=float, help="box molecules without a cell with this vacuum (Å)"
     )
-    inp.add_argument(
+    calc_options.add_argument(
         "--pseudo",
         action="append",
         default=[],
         metavar="EL=FILE",
         help="pseudopotential for an element: file name in the library, md5 or path (repeatable)",
     )
-    inp.add_argument("--functional", default="PBE", help="preferred functional (default PBE)")
-    inp.add_argument("--kspacing", type=float, default=0.2, help="k-spacing in 1/Å incl. 2π (0.2)")
-    inp.add_argument(
+    calc_options.add_argument(
+        "--functional", default="PBE", help="preferred functional (default PBE)"
+    )
+    calc_options.add_argument(
+        "--kspacing", type=float, default=0.2, help="k-spacing in 1/Å incl. 2π (0.2)"
+    )
+    calc_options.add_argument(
         "--set",
         dest="settings",
         action="append",
@@ -79,8 +87,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NS.VAR=VALUE",
         help="set a variable, e.g. system.ecutwfc=50 or starting_magnetization(Fe1)=0.5",
     )
+
+    inp = sub.add_parser(
+        "input", parents=[calc_options], help="build and validate a pw.x input for a structure"
+    )
     inp.add_argument("-o", "--output", type=Path, help="write here instead of standard output")
     inp.add_argument("--force", action="store_true", help="write even if there are errors")
+
+    run = sub.add_parser(
+        "run", parents=[calc_options], help="run pw.x locally for a structure and summarize"
+    )
+    run.add_argument("workdir", type=Path, help="work directory (created if needed)")
+    run.add_argument("--np", dest="nprocs", type=int, help="MPI processes (default: config)")
+    run.add_argument("--nk", dest="npool", type=int, help="k-point pools (-nk)")
+    run.add_argument("--threads", type=int, default=1, help="OpenMP threads per process (1)")
+    run.add_argument("--timeout", type=float, help="stop pw.x after this many seconds")
+    run.add_argument("-q", "--quiet", action="store_true", help="don't echo pw.x output")
 
     pseudo = sub.add_parser("pseudo", help="index and list pseudopotentials")
     psub = pseudo.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -213,7 +235,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_input(args: argparse.Namespace) -> int:
+def _build_calculation(args: argparse.Namespace) -> Any:
+    """Structure + chosen pseudos + defaults + ``--set`` → PwCalculation (shared by input/run)."""
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
     from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
@@ -241,14 +264,23 @@ def _cmd_input(args: argparse.Namespace) -> int:
     calc = PwCalculation.default_scf(
         s, {c.element: c.info for c in choices}, kspacing=args.kspacing
     )
-    calc = apply_settings(calc, args.settings)
+    return apply_settings(calc, args.settings)
+
+
+def _report_issues(calc: Any) -> int:
+    """Print the issues; return the number of errors."""
     issues = calc.validate()
     for issue in issues:
         print(f"{issue}  ({issue.code})", file=sys.stderr)
-    errors = [i for i in issues if i.level == "error"]
+    return sum(1 for i in issues if i.level == "error")
+
+
+def _cmd_input(args: argparse.Namespace) -> int:
+    calc = _build_calculation(args)
+    errors = _report_issues(calc)
     if errors and not args.force:
         print(
-            f"error: {len(errors)} error(s); nothing written (use --force to write anyway).",
+            f"error: {errors} error(s); nothing written (use --force to write anyway).",
             file=sys.stderr,
         )
         return 1
@@ -259,6 +291,44 @@ def _cmd_input(args: argparse.Namespace) -> int:
     else:
         sys.stdout.write(text)
     return 1 if errors else 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.local import RunSpec, run_pw
+
+    calc = _build_calculation(args)
+    if _report_issues(calc):
+        print("error: the input has errors; not running.", file=sys.stderr)
+        return 1
+    cfg = Config.load()
+    spec = RunSpec(
+        nprocs=args.nprocs or cfg.default_nprocs,
+        npool=args.npool,
+        omp_threads=args.threads,
+        timeout_s=args.timeout,
+    )
+    echo = None if args.quiet else (lambda line: print(line, file=sys.stderr))
+    print(f"running in {args.workdir}", file=sys.stderr)
+    try:
+        result = run_pw(calc, args.workdir, cfg, spec, on_line=echo)
+    except KeyboardInterrupt:  # Ctrl+C: run_pw's process group is ours, it gets the signal too
+        print("interrupted", file=sys.stderr)
+        return 130
+    print(f"command: {shlex.join(result.command)}", file=sys.stderr)
+    for note in result.notes:
+        print(f"warning: {note}", file=sys.stderr)
+    if not result.ok:
+        print(f"error: pw.x {result.summary()} (see {result.stdout_path})", file=sys.stderr)
+        return 1
+    if result.xml_path is None:
+        print(f"error: pw.x finished but wrote no XML in {args.workdir}.", file=sys.stderr)
+        return 1
+    results = read_pw_xml(result.xml_path, pbc=calc.structure.pbc)
+    print(f"{calc.structure.label or calc.structure.formula}: {result.summary()}")
+    for line in results.summary_lines():
+        print(f"  {line}")
+    return 0 if results.converged else 2
 
 
 def _cmd_pseudo(args: argparse.Namespace) -> int:
@@ -311,6 +381,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_qe_version(args)
         if args.command == "input":
             return _cmd_input(args)
+        if args.command == "run":
+            return _cmd_run(args)
         if args.command == "pseudo":
             return _cmd_pseudo(args)
         if args.command == "doc":

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QUrl
+from PySide6.QtCore import QByteArray, QSize, Qt, QThreadPool, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -34,6 +34,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QDockWidget,
     QFileDialog,
     QLabel,
@@ -48,7 +49,9 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config, default_config_path
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
+from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
@@ -58,6 +61,7 @@ from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
+from pwgui.gui.jobs import Job, JobManager
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.viewer3d.structure_view import StructureView
@@ -130,7 +134,8 @@ class MainWindow(QMainWindow):
         self.properties = PropertiesPanel(self)
         self.log_panel = LogPanel(self)
         self.log_panel.install()
-        self.jobs = JobsPanel(self)
+        self.job_manager = JobManager(self.config, self)
+        self.jobs = JobsPanel(self, self.job_manager)
         self.explorer_dock = self._dock(
             "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -246,7 +251,11 @@ class MainWindow(QMainWindow):
             "Set up a pw.x calculation for the active structure",
             self._icon("document-new", SP.SP_FileIcon),
         )
-        self.act_run = self._planned("&Run", "M0 WP7", "local pw.x runs")
+        self.act_run = self._action(
+            "&Run pw.x…",
+            partial(self.new_calculation, run_page=True),
+            tip="Set up and run a pw.x calculation for the active structure (results in Jobs)",
+        )
         self.act_run.setShortcut("F5")
         self.act_run.setIcon(self._icon("media-playback-start", SP.SP_MediaPlay))
         self.act_reset_layout = self._action(
@@ -376,7 +385,6 @@ class MainWindow(QMainWindow):
         bar.addAction(self.act_import)
         bar.addSeparator()
         bar.addAction(self.act_new_calc)
-        bar.addAction(self.act_run)
         bar.addSeparator()
         bar.addAction(self.act_preferences)
         self.addToolBar(bar)
@@ -501,6 +509,7 @@ class MainWindow(QMainWindow):
         doc = self.current_structure()
         self.properties.show_structure(doc.structure if doc else None)
         self.act_new_calc.setEnabled(doc is not None)
+        self.act_run.setEnabled(doc is not None)
 
     # ================================================================== commands
     def import_structure(self, path: str | Path | None = None) -> StructureDocument | None:
@@ -536,7 +545,8 @@ class MainWindow(QMainWindow):
     def open_example(self, name: str) -> StructureDocument:
         return self.open_structure(example(name), "built-in example")
 
-    def new_calculation(self) -> None:
+    def new_calculation(self, run_page: bool = False) -> None:
+        """Open the calculation setup; ``run_page`` starts on Resources with Run focused (F5)."""
         doc = self.current_structure()
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
@@ -548,7 +558,19 @@ class MainWindow(QMainWindow):
             qe_version=self._qe_version_text(),
             library=self.pseudo_library(),
         )
-        dialog.exec()
+        if run_page:
+            dialog.show_run_page()
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.run_request is not None:
+            calc, spec = dialog.run_request
+            self.submit_job(calc, spec, doc.structure.label or doc.structure.formula)
+
+    def submit_job(self, calc: PwCalculation, spec: RunSpec, name: str) -> Job:
+        self.job_manager.config = self.config
+        job = self.job_manager.submit(calc, spec, name)
+        self.jobs_dock.show()
+        self.jobs_dock.raise_()
+        self.statusBar().showMessage(f"Job {job.id} ({name}) queued", 5000)
+        return job
 
     def pseudo_library(self) -> PseudoLibrary:
         """The pseudopotential library for the current config, refreshed (incremental, cached)."""
@@ -605,6 +627,20 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        active = self.job_manager.active()
+        if active:
+            answer = QMessageBox.question(
+                self,
+                "Jobs still running",
+                f"{len(active)} job(s) are queued or running. Stop them and quit?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.job_manager.stop_all()
+            QThreadPool.globalInstance().waitForDone(15000)
         self.settings.q.setValue("window/geometry", self.saveGeometry())
         self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
         for doc in self.structure_documents():

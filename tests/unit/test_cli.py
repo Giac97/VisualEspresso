@@ -209,3 +209,41 @@ def test_input_notes_functional_fallback(capsys, data_dir, monkeypatch) -> None:
     assert "note: no PBEsol pseudopotential for Si; using PBE" in err
     _, _, err = run(capsys, "input", str(cif))
     assert "note:" not in err
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="fake pw.x is a POSIX script")
+def test_run_summarizes_results(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--np", "1", "-q")
+    assert code == 0, err
+    assert "Total energy   -1271.46962" in out
+    assert "gap 0.7087 eV" in out
+    assert (tmp_path / "w" / "pw.in").exists()
+    assert "JOB DONE" not in err  # -q
+    assert f"command: {fake_qe / 'pw.x'} -in pw.in" in err
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="fake pw.x is a POSIX script")
+def test_run_failure(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    monkeypatch.setenv("PWGUI_FAKE", "crash")
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"))
+    assert code == 1
+    assert "error: pw.x failed: Error in routine cdiaghg" in err
+    assert "Program PWSCF" in err  # output echoed without -q
+
+
+def test_run_refuses_errors_and_missing_pw_x(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(tmp_path / "none"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--set", "ecutrho=10")
+    assert code == 1
+    assert "not running" in err
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"))
+    assert code == 1
+    assert "pw.x not found" in err
