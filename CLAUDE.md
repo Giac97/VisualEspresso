@@ -7,9 +7,10 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M0, Foundations**. Its detailed plan is [`docs/implementation/M0.md`](docs/implementation/M0.md).
-  Follow its work-package order (WP1 → WP11) and its API sketches. If the implementation has to deviate, update
-  the plan in the same change.
+- Current milestone: **M1, MVP: SCF/relax locally**. Its detailed plan is
+  [`docs/implementation/M1.md`](docs/implementation/M1.md). Follow its work-package order (WP1 → WP10) and its
+  API sketches. If the implementation has to deviate, update the plan in the same change. M0 (Foundations,
+  [`M0.md`](docs/implementation/M0.md)) is done, except its first CI run on GitHub.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 

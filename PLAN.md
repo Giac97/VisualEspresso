@@ -250,7 +250,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | # | Milestone | Deliverables | Done when | Effort |
 |---|---|---|---|---|
 | M0 | **Foundations** | Repo, packaging, CI; schema parser for INPUT_PW/PH/PP; pseudo indexer; ASE-based structure model; `pw.x` input writer and validator; minimal local runner and XML results; **input-deck export**; SQLite project; CLI | Can generate a valid `pw.x` input for Si from Python or the CLI, run it, read the results, and export a portable deck. See [`docs/implementation/M0.md`](docs/implementation/M0.md). | 2–3 |
-| M1 | **MVP: SCF/relax locally** *(GUI skeleton already built: main window, 3D viewer, setup dialog)* | Main window; 3D structure viewer (pyvistaqt); CIF/POSCAR import; calc panel (Calculation, Hamiltonian basics, Precision, Pseudos, Resources); local backend; live SCF plot; results summary | A user goes from CIF to relaxed structure and energy without touching a text file | 5–7 |
+| M1 | **MVP: SCF/relax locally** *(GUI skeleton already built: main window, 3D viewer, setup dialog)* | Main window; 3D structure viewer (pyvistaqt); CIF/POSCAR import; calc panel (Calculation, Hamiltonian basics, Precision, Pseudos, Resources); local backend; live SCF plot; results summary | A user goes from CIF to relaxed structure and energy without touching a text file. See [`docs/implementation/M1.md`](docs/implementation/M1.md). | 5–7 |
 | M2 | **Electronic structure** | Workflow engine v1; bands (seekpath), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance | 4–6 |
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function | 3–5 |
 | M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
@@ -346,6 +346,17 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       8 decimals can move a value across the content id's rounding.
     - Project calculation work directories are `calcs/<uuid>/`; §3.8's `jobs/` becomes `calcs/`.
     - An SCF doesn't create a "final" structure. One is added only if atoms moved by more than 1e-6 Å.
+
+12. **M1 design (2026-12-15),** detailed in [`docs/implementation/M1.md`](docs/implementation/M1.md):
+    - Calculation options and smart defaults live in core (`CalcOptions` → `build_pw`). The dialog and the
+      CLI are views of them.
+    - The GUI and CLI take thresholds and smearing in eV/Å. Ry appears only in the input preview and in
+      `--set`.
+    - Detached local runs go through a Python supervisor per job. No psutil; Linux and macOS only.
+    - No default Hubbard U values until M5 (hp.x).
+    - For pseudopotential families, PWGui ships or fetches only the metadata (vendored if the license
+      allows, else fetched with a pinned sha256), never the UPF files.
+    - The raw-text input override is deferred to M2.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
