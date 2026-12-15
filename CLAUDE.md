@@ -150,6 +150,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.
   Non-periodic directions get k = 1. ASE's `ase.io.espresso` k-spacing uses *no* 2π and rounds differently
   (CASTEP style), so never use it as a reference.
+- **Band paths** (`core/qe/kpath.py`) come from ASE's `bandpath` on the user's cell, never on a
+  standardized one. In `K_POINTS crystal_b`, a vertex's weight is its number of points up to the
+  next vertex, so weight 1 at a segment's end makes a break. pw.x prints k-points in Cartesian
+  2π/alat units (alat = |a1| with `ibrav = 0`). `KPath.kpoints()` repeats pw.x's expansion, so
+  plots never read the points back from QE.
 - **Species labels (kinds)** are at most 3 characters (`Fe1`, `C_h`). AFM and different U values need distinct
   kinds. Per-kind arrays (`starting_magnetization`, `Hubbard_*`) are set by kind label in our API and mapped to
   1-based indices by the writer.

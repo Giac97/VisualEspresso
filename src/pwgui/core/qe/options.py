@@ -25,6 +25,7 @@ from typing import Any, Literal, get_args
 import numpy as np
 
 from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.kpath import DEFAULT_PATH_DENSITY
 from pwgui.core.qe.kpoints import (
     KGamma,
     KList,
@@ -136,6 +137,8 @@ class PostOptions:
     denser ``nscf`` run behind DOS and PDOS. See :func:`build_bands` and :func:`build_nscf`."""
 
     nbnd: int | None = None  # None: occupied bands plus empty ones (:func:`bands_with_empty`)
+    path_density: float = DEFAULT_PATH_DENSITY  # k-path points per Å⁻¹, with 2π
+    path: str | None = None  # custom path of special-point labels ("GX,LG"); None: standard
     nscf_kspacing: float | None = None  # Å⁻¹ incl. 2π; None: twice the SCF's mesh
     nscf_occupations: Literal["tetrahedra_opt", "smearing"] = "tetrahedra_opt"
 

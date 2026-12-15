@@ -452,3 +452,15 @@ def test_nscf_mesh_stays_one_along_vacuum(lib) -> None:
     nscf = build_nscf(scf)
     assert nscf.kpoints.mesh[2] == 1
     assert nscf.kpoints.mesh[:2] == tuple(2 * n for n in scf.kpoints.mesh[:2])
+
+
+def test_bands_step_from_the_options_path(lib) -> None:
+    from pwgui.core.qe.kpath import kpath
+
+    scf = build(lib, CalcOptions())
+    post = PostOptions(path_density=10.0, path="GXL")
+    path = kpath(scf.structure, post.path_density, post.path)
+    bands = build_bands(scf, path.to_klist(), post)
+    assert isinstance(bands.kpoints, KList)
+    assert len(bands.kpoints.kpts) == 3
+    assert bands.validate() == []

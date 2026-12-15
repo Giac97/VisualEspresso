@@ -7,6 +7,7 @@ Si.pbe-n-kjpaw_psl.1.0.0.UPF. PWGUI_TEST_MPIRUN runs them on 2 ranks.
 """
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 from ase.build import bulk
 
 from pwgui.config import Config
-from pwgui.core.qe.kpoints import KList
+from pwgui.core.qe.kpath import kpath
 from pwgui.core.qe.options import build_bands, build_nscf
 from pwgui.core.qe.post import NamelistInput
 from pwgui.core.qe.pseudos import PseudoLibrary
@@ -28,6 +29,8 @@ from pwgui.core.structure.model import Structure
 pytestmark = pytest.mark.qe
 
 PSEUDO = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+#: "k = 0.0000 0.5000 0.0000 (  180 PWs)   bands (ev):" (pw.x print_ks_energies)
+K_LINE = re.compile(r"k =\s*(-?\d+\.\d{4})\s*(-?\d+\.\d{4})\s*(-?\d+\.\d{4}) \(.*bands \(ev\)")
 PROGRAMS = ("pw.x", "bands.x", "dos.x", "projwfc.x", "pp.x")
 
 
@@ -111,12 +114,8 @@ def test_bands_and_nscf_steps(scf) -> None:
     """pw.x runs the bands and nscf inputs from a copy of the SCF; dos.x and projwfc.x then read
     the nscf (tetrahedra, no smearing width)."""
     _, calc, cfg, spec = scf
-    path = KList(
-        np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.5], [0.5, 0.25, 0.75]]),
-        np.array([8, 4, 1]),
-        path=True,
-    )
-    for name, child in (("bands", build_bands(calc, path)), ("nscf", build_nscf(calc))):
+    path = kpath(calc.structure, density=3.0)
+    for name, child in (("bands", build_bands(calc, path.to_klist())), ("nscf", build_nscf(calc))):
         assert not [i for i in child.validate() if i.level == "error"]
         workdir = branch(scf, name)
         result = run_pw(child, workdir, cfg, spec)
@@ -124,7 +123,13 @@ def test_bands_and_nscf_steps(scf) -> None:
         out = result.stdout_path.read_text()
         if name == "bands":
             assert "Band Structure Calculation" in out
-            assert out.count("bands (ev)") == 13  # every point of the path
+            # pw.x's own expansion of crystal_b (with the K|U break) is KPath.kpoints():
+            # printed in Cartesian units of 2π/alat, alat = |a1| for ibrav = 0
+            printed = np.array([[float(v) for v in m] for m in K_LINE.findall(out)])
+            alat = np.linalg.norm(calc.structure.cell[0])
+            expected = path.cartesian(path.kpoints()) * alat / (2 * np.pi)
+            assert printed.shape == expected.shape
+            assert np.allclose(printed, expected, atol=2e-4)
         else:
             for program, produced in (("dos", "pwgui.dos"), ("projwfc", "pwgui.pdos_tot")):
                 run_post(scf, NamelistInput(program, {}, parent=child), workdir)
