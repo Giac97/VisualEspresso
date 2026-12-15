@@ -10,9 +10,9 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pwgui import __version__
 from pwgui.config import KEYS, Config, default_config_path
@@ -20,6 +20,11 @@ from pwgui.core.qe.kpoints import effective_spacing, mesh_from_spacing
 from pwgui.core.qe.schema.registry import PROGRAMS, lookup
 from pwgui.core.qe.version import detect_qe_version
 from pwgui.errors import PwguiError
+
+if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
+    from pwgui.core.project.store import Project
+    from pwgui.core.qe.pw_input import PwCalculation
+    from pwgui.core.run.local import RunSpec
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -113,12 +118,33 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser(
         "run", parents=[calc_options], help="run pw.x locally for a structure and summarize"
     )
-    run.add_argument("workdir", type=Path, help="work directory (created if needed)")
+    run.add_argument(
+        "workdir",
+        type=Path,
+        nargs="?",
+        help="work directory (created if needed; not with --project)",
+    )
+    run.add_argument(
+        "--project",
+        type=Path,
+        help="record the run in this project (created if needed); runs in its calcs/<id>/",
+    )
+    run.add_argument("--label", default="", help="calculation label in the project")
     run.add_argument("--np", dest="nprocs", type=int, help="MPI processes (default: config)")
     run.add_argument("--nk", dest="npool", type=int, help="k-point pools (-nk)")
     run.add_argument("--threads", type=int, default=1, help="OpenMP threads per process (1)")
     run.add_argument("--timeout", type=float, help="stop pw.x after this many seconds")
     run.add_argument("-q", "--quiet", action="store_true", help="don't echo pw.x output")
+
+    proj = sub.add_parser("project", help="create or inspect a project (.pwgui directory)")
+    prsub = proj.add_subparsers(dest="action", metavar="ACTION", required=True)
+    pcreate = prsub.add_parser("create", help="create an empty project")
+    pcreate.add_argument("path", type=Path, help="project directory (.pwgui is appended)")
+    pshow = prsub.add_parser("show", help="list a project's structures and calculations")
+    pshow.add_argument("path", type=Path, help="project directory")
+    padd = prsub.add_parser("add", help="add structure files to a project")
+    padd.add_argument("path", type=Path, help="project directory")
+    padd.add_argument("structures", nargs="+", type=Path, help="structure files")
 
     pseudo = sub.add_parser("pseudo", help="index and list pseudopotentials")
     psub = pseudo.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -340,9 +366,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    from pwgui.core.qe.results import read_pw_xml
-    from pwgui.core.run.local import RunSpec, run_pw
+    from pwgui.core.project.store import Project
+    from pwgui.core.run.local import RunSpec
 
+    if (args.workdir is None) == (args.project is None):
+        print("error: give a WORKDIR or --project (not both).", file=sys.stderr)
+        return 2
     calc = _build_calculation(args)
     if _report_issues(calc):
         print("error: the input has errors; not running.", file=sys.stderr)
@@ -355,26 +384,87 @@ def _cmd_run(args: argparse.Namespace) -> int:
         timeout_s=args.timeout,
     )
     echo = None if args.quiet else (lambda line: print(line, file=sys.stderr))
-    print(f"running in {args.workdir}", file=sys.stderr)
+    project = Project.open_or_create(args.project) if args.project is not None else None
     try:
-        result = run_pw(calc, args.workdir, cfg, spec, on_line=echo)
+        return _run_and_report(args, calc, cfg, spec, echo, project)
+    finally:
+        if project is not None:
+            project.close()
+
+
+def _run_and_report(
+    args: argparse.Namespace,
+    calc: PwCalculation,
+    cfg: Config,
+    spec: RunSpec,
+    echo: Callable[[str], None] | None,
+    project: Project | None,
+) -> int:
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.local import run_pw
+
+    calc_id = None
+    workdir = args.workdir
+    if project is not None:
+        calc_id = project.add_calculation(calc, args.label)
+        workdir = project.calc_dir(calc_id)
+        project.set_status(calc_id, "running")
+        print(f"project {project.name}: calculation {calc_id}", file=sys.stderr)
+    print(f"running in {workdir}", file=sys.stderr)
+    try:
+        result = run_pw(calc, workdir, cfg, spec, on_line=echo)
     except KeyboardInterrupt:  # Ctrl+C: run_pw's process group is ours, it gets the signal too
         print("interrupted", file=sys.stderr)
+        if project is not None and calc_id is not None:
+            project.set_status(calc_id, "cancelled")
         return 130
+    results = None
+    if result.ok and result.xml_path is not None:
+        results = read_pw_xml(result.xml_path, pbc=calc.structure.pbc)
+    if project is not None and calc_id is not None:
+        project.record_result(calc_id, result, results)
     print(f"command: {shlex.join(result.command)}", file=sys.stderr)
     for note in result.notes:
         print(f"warning: {note}", file=sys.stderr)
     if not result.ok:
         print(f"error: pw.x {result.summary()} (see {result.stdout_path})", file=sys.stderr)
         return 1
-    if result.xml_path is None:
-        print(f"error: pw.x finished but wrote no XML in {args.workdir}.", file=sys.stderr)
+    if results is None:
+        print(f"error: pw.x finished but wrote no XML in {workdir}.", file=sys.stderr)
         return 1
-    results = read_pw_xml(result.xml_path, pbc=calc.structure.pbc)
     print(f"{calc.structure.label or calc.structure.formula}: {result.summary()}")
     for line in results.summary_lines():
         print(f"  {line}")
     return 0 if results.converged else 2
+
+
+def _cmd_project(args: argparse.Namespace) -> int:
+    from pwgui.core.project.store import Project
+    from pwgui.core.structure.io import read_structure
+
+    if args.action == "create":
+        with Project.create(args.path) as p:
+            print(f"created project {p.name} in {p.root}")
+        return 0
+    with Project.open(args.path) as p:
+        if args.action == "add":
+            for path in args.structures:
+                s = read_structure(path)
+                print(f"{p.add_structure(s)[:12]}  {s.label or s.formula}  ({path})")
+            return 0
+        structures = p.list_structures()
+        calcs = p.list_calculations()
+        print(f"{p.name}  ({p.root})")
+        print(f"structures: {len(structures)}")
+        for st in structures:
+            parent = f"  from {st.parent_id[:12]}" if st.parent_id else ""
+            name = st.label or st.formula
+            print(f"  {st.id[:12]}  {name:<24} {st.formula:<12} {st.nat:>4} atoms{parent}")
+        print(f"calculations: {len(calcs)}")
+        for c in calcs:
+            energy = f"E = {c.energy_ev:.6f} eV" if c.energy_ev is not None else ""
+            print(f"  {c.id[:8]}  {c.label:<24} {c.status:<10} {energy}")
+    return 0
 
 
 def _cmd_pseudo(args: argparse.Namespace) -> int:
@@ -431,6 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_export(args)
         if args.command == "run":
             return _cmd_run(args)
+        if args.command == "project":
+            return _cmd_project(args)
         if args.command == "pseudo":
             return _cmd_pseudo(args)
         if args.command == "doc":

@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import itertools
 import logging
+import sqlite3
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import TypeVar
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QThreadPool, QUrl
 from PySide6.QtGui import (
@@ -48,6 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
+from pwgui.core.project.store import Project
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
@@ -55,7 +58,7 @@ from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
-from pwgui.errors import ConfigError, StructureError
+from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
@@ -67,7 +70,7 @@ from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.viewer3d.structure_view import StructureView
 from pwgui.gui.widgets.jobs_panel import JobsPanel
 from pwgui.gui.widgets.log_panel import LogPanel
-from pwgui.gui.widgets.project_explorer import ProjectExplorer
+from pwgui.gui.widgets.project_explorer import STATUS_TEXT, ProjectExplorer
 from pwgui.gui.widgets.properties import PropertiesPanel
 from pwgui.gui.widgets.welcome import WelcomePage
 from pwgui.gui.workers import run_in_background
@@ -75,6 +78,8 @@ from pwgui.gui.workers import run_in_background
 log = logging.getLogger("pwgui.gui")
 
 STATE_VERSION = 1
+_T = TypeVar("_T")
+PROJECT_FILTER = "PWGui projects (*.pwgui)"
 STRUCTURE_FILTERS = ";;".join(
     [
         "Structure files (*.cif *.vasp POSCAR* CONTCAR* *.xyz *.extxyz *.pwi *.in *.xsf *.pdb)",
@@ -131,10 +136,14 @@ class MainWindow(QMainWindow):
 
         self.explorer = ProjectExplorer(self)
         self.explorer.structure_activated.connect(self.focus_document)
+        self.explorer.project_structure_activated.connect(self.open_project_structure)
+        self.explorer.calculation_activated.connect(self.open_project_calculation)
+        self.project: Project | None = None
         self.properties = PropertiesPanel(self)
         self.log_panel = LogPanel(self)
         self.log_panel.install()
         self.job_manager = JobManager(self.config, self)
+        self.job_manager.job_changed.connect(self._record_job)
         self.jobs = JobsPanel(self, self.job_manager)
         self.explorer_dock = self._dock(
             "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
@@ -214,10 +223,22 @@ class MainWindow(QMainWindow):
 
     def _create_actions(self) -> None:
         SP = QStyle.StandardPixmap
-        self.act_new_project = self._planned("&New Project…", "M0 WP9", "SQLite project store")
-        self.act_new_project.setShortcut(QKeySequence.StandardKey.New)
-        self.act_open_project = self._planned("&Open Project…", "M0 WP9", "SQLite project store")
-        self.act_open_project.setShortcut(QKeySequence.StandardKey.Open)
+        self.act_new_project = self._action(
+            "&New Project…",
+            self.new_project,
+            QKeySequence.StandardKey.New,
+            "Create a project: structures, calculations and results kept together on disk",
+        )
+        self.act_open_project = self._action(
+            "&Open Project…",
+            self.open_project,
+            QKeySequence.StandardKey.Open,
+            "Open a .pwgui project directory",
+        )
+        self.act_close_project = self._action(
+            "Close Pro&ject", self.close_project, tip="Close the project (back to a session)"
+        )
+        self.act_close_project.setEnabled(False)
         self.act_import = self._action(
             "&Import Structure…",
             self.import_structure,
@@ -304,7 +325,7 @@ class MainWindow(QMainWindow):
             return m
 
         file = menu("&File")
-        file.addActions([self.act_new_project, self.act_open_project])
+        file.addActions([self.act_new_project, self.act_open_project, self.act_close_project])
         file.addSeparator()
         file.addAction(self.act_import)
         examples = file.addMenu("Open &Example")
@@ -477,12 +498,17 @@ class MainWindow(QMainWindow):
         return widget if isinstance(widget, StructureDocument) else None
 
     def open_structure(self, structure: Structure, source: str) -> StructureDocument:
+        """Open a document tab; with a project, the structure is added to it (once)."""
         doc = StructureDocument(f"s{next(self._ids)}", structure, source, self)
         label = structure.label or structure.formula
         index = self.documents.addTab(doc, label)
         self.documents.setTabToolTip(index, source)
         self.documents.setCurrentIndex(index)
-        self.explorer.add_structure(doc.doc_id, f"{label}  ·  {structure.formula}", source)
+        if self.project is not None:
+            self._project_call(lambda p: p.add_structure(structure))
+            self.refresh_project()
+        else:
+            self.explorer.add_structure(doc.doc_id, f"{label}  ·  {structure.formula}", source)
         log.info(
             "Opened %s (%s, %d atoms) from %s", label, structure.formula, structure.nat, source
         )
@@ -498,7 +524,8 @@ class MainWindow(QMainWindow):
         widget = self.documents.widget(index)
         self.documents.removeTab(index)
         if isinstance(widget, StructureDocument):
-            self.explorer.remove_structure(widget.doc_id)
+            if self.project is None:
+                self.explorer.remove_structure(widget.doc_id)
             widget.dispose()
         if widget is not None:
             widget.deleteLater()
@@ -571,12 +598,179 @@ class MainWindow(QMainWindow):
             self.submit_job(calc, spec, doc.structure.label or doc.structure.formula)
 
     def submit_job(self, calc: PwCalculation, spec: RunSpec, name: str) -> Job:
+        """Queue a pw.x run. With a project it becomes a project calculation, run in
+        ``calcs/<uuid>/``; otherwise it runs in the runs directory."""
         self.job_manager.config = self.config
+        project = self.project
+        if project is not None:
+            library = self._pseudo_library
+            calc_id = self._project_call(
+                lambda p: p.add_calculation(calc, name, md5=library.md5 if library else None)
+            )
+            if calc_id is not None:
+                job = self.job_manager.submit(
+                    calc, spec, name, project.calc_dir(calc_id), (project.root, calc_id)
+                )
+                self.refresh_project()
+                self._show_job(job, name)
+                return job
         job = self.job_manager.submit(calc, spec, name)
+        self._show_job(job, name)
+        return job
+
+    def _show_job(self, job: Job, name: str) -> None:
         self.jobs_dock.show()
         self.jobs_dock.raise_()
         self.statusBar().showMessage(f"Job {job.id} ({name}) queued", 5000)
-        return job
+
+    # ================================================================== projects
+    def new_project(self, path: str | Path | None = None) -> Project | None:
+        """Create a project. Structures open in the session join it; another project's
+        documents are closed first."""
+        if path is None:
+            chosen, _ = QFileDialog.getSaveFileName(
+                self, "New Project", str(Path.home() / "Untitled.pwgui"), PROJECT_FILTER
+            )
+            if not chosen:
+                return None
+            path = chosen
+        try:
+            project = Project.create(path)
+        except PwguiError as exc:
+            QMessageBox.warning(self, "Cannot create project", str(exc))
+            return None
+        self.set_project(project)
+        return project
+
+    def open_project(self, path: str | Path | None = None) -> Project | None:
+        if path is None:
+            chosen = QFileDialog.getExistingDirectory(
+                self, "Open Project (.pwgui directory)", str(Path.home())
+            )
+            if not chosen:
+                return None
+            path = chosen
+        try:
+            project = Project.open(path)
+        except PwguiError as exc:
+            QMessageBox.warning(
+                self, "Cannot open project", f"{exc}\n\nChoose the directory ending in .pwgui."
+            )
+            return None
+        self.set_project(project)
+        return project
+
+    def set_project(self, project: Project) -> None:
+        had_project = self.project is not None
+        self.close_project()
+        self.project = project
+        if had_project:  # documents of another project don't leak into this one
+            for index in reversed(range(self.documents.count())):
+                if isinstance(self.documents.widget(index), StructureDocument):
+                    self.close_tab(index)
+        else:
+            adopted = [doc.structure for doc in self.structure_documents()]
+            self._project_call(lambda p: [p.add_structure(s) for s in adopted])
+        self.refresh_project()
+        self.act_close_project.setEnabled(True)
+        log.info("Project %s opened (%s)", project.name, project.root)
+
+    def close_project(self) -> None:
+        if self.project is None:
+            return
+        log.info("Project %s closed", self.project.name)
+        self.project.close()
+        self.project = None
+        self.explorer.show_session()
+        for doc in self.structure_documents():
+            label = doc.structure.label or doc.structure.formula
+            self.explorer.add_structure(
+                doc.doc_id, f"{label}  ·  {doc.structure.formula}", doc.source
+            )
+        self.act_close_project.setEnabled(False)
+        self._update_project_status()
+
+    def refresh_project(self) -> None:
+        project = self.project
+        if project is None:
+            return
+        listing = self._project_call(lambda p: (p.list_structures(), p.list_calculations()))
+        if listing is not None:
+            self.explorer.show_project(project.name, *listing)
+        self._update_project_status()
+
+    def _update_project_status(self) -> None:
+        if self.project is None:
+            self.explorer_dock.setWindowTitle("Project")
+            self.project_label.setText("No project (session only)")
+            self.project_label.setToolTip("File → New Project keeps structures and runs on disk")
+            self.setWindowTitle("PWGui")
+        else:
+            self.explorer_dock.setWindowTitle(f"Project — {self.project.name}")
+            self.project_label.setText(f"Project: {self.project.name}")
+            self.project_label.setToolTip(str(self.project.root))
+            self.setWindowTitle(f"{self.project.name} — PWGui")
+
+    def _project_call(self, fn: Callable[[Project], _T]) -> _T | None:
+        """Run a (fast, local) project-store call; report failures instead of raising."""
+        if self.project is None:
+            return None
+        try:
+            return fn(self.project)
+        except (PwguiError, OSError, sqlite3.Error) as exc:
+            log.error("Project %s: %s", self.project.name, exc)
+            QMessageBox.warning(self, "Project error", str(exc))
+            return None
+
+    def open_project_structure(self, structure_id: str) -> StructureDocument | None:
+        for doc in self.structure_documents():
+            if doc.structure.id == structure_id:
+                self.documents.setCurrentWidget(doc)
+                return doc
+        structure = self._project_call(lambda p: p.get_structure(structure_id))
+        if structure is None:
+            return None
+        return self.open_structure(
+            structure, f"project {self.project.name if self.project else ''}"
+        )
+
+    def open_project_calculation(self, calc_id: str) -> None:
+        """Show a calculation: its final structure (or its input structure) and its outcome."""
+        record = self._project_call(lambda p: p.get_calculation(calc_id))
+        if record is None:
+            return
+        results = record.results or {}
+        self.open_project_structure(results.get("final_structure_id") or record.structure_id)
+        summary = results.get("summary") or STATUS_TEXT.get(record.status, record.status)
+        if record.energy_ev is not None:
+            summary = f"E = {record.energy_ev:.6f} eV ({summary})"
+        self.statusBar().showMessage(f"{record.label}: {summary} — {record.workdir}", 15000)
+
+    def _record_job(self, job: Job) -> None:
+        """Keep a project calculation's status and results in step with its job."""
+        if job.project_calc is None or job.status == "queued":
+            return
+        root, calc_id = job.project_calc
+        current = self.project if self.project and self.project.root == root else None
+        try:
+            project = current or Project.open(root)  # the job outlived its project's window
+        except PwguiError as exc:
+            log.error("Cannot record job %d in %s: %s", job.id, root, exc)
+            return
+        try:
+            if job.status == "running":
+                project.set_status(calc_id, "running")
+            elif job.run is not None:
+                project.record_result(calc_id, job.run, job.results)
+            else:  # removed from the queue, or the run could not start
+                project.set_status(calc_id, "cancelled" if job.status == "cancelled" else "failed")
+        except (PwguiError, OSError, sqlite3.Error) as exc:
+            log.error("Cannot record job %d in project %s: %s", job.id, root, exc)
+        finally:
+            if current is None:
+                project.close()
+        if current is not None:
+            self.refresh_project()
 
     def pseudo_library(self) -> PseudoLibrary:
         """The pseudopotential library for the current config, refreshed (incremental, cached)."""
@@ -647,6 +841,11 @@ class MainWindow(QMainWindow):
                 return
             self.job_manager.stop_all()
             QThreadPool.globalInstance().waitForDone(15000)
+            for job in active:  # their "finished" signals would arrive after the window is gone
+                if job.project_calc is not None and not job.finished:
+                    job.status = "cancelled"
+                    self._record_job(job)
+        self.close_project()
         self.settings.q.setValue("window/geometry", self.saveGeometry())
         self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
         for doc in self.structure_documents():

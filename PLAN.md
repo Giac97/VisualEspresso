@@ -197,8 +197,8 @@ A single interface: `submit(job) → id`, `status(id)`, `cancel(id)`, `fetch(job
 ```
 MyProject.pwgui/
 ├── project.sqlite          # structures, calculations, workflows, jobs, results (JSON), tags
-├── structures/             # immutable structure versions (extXYZ/CIF)
-└── jobs/<uuid>/            # inputs, outputs, parsed.json, job script; large files can be pruned
+├── structures/             # immutable structure versions (<id>.json, exact; decision 11)
+└── calcs/<uuid>/           # inputs, outputs, job script; large files can be pruned (M0: calcs/, decision 11)
 ```
 Store parsed results as JSON in the DB, so tables and plots don't re-parse output. The raw files remain the source of truth.
 
@@ -335,6 +335,17 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - Until projects exist (WP9), work directories live under `default_runs_dir()`.
     - Results come from `data-file-schema.xml` only (not `pw.out`).
     - Stress uses ASE's sign convention (tensile positive), and `pressure_gpa` matches QE's P.
+
+11. **Decks and projects (WP8–WP9, 2026-12-15):**
+    - A deck's `run.sh` defaults to the exporting machine's pw.x and launcher, and can be overridden with
+      `PW`, `MPIRUN`, `NP` and `NK`.
+    - `pwgui.json` makes a deck re-importable (`load_deck`).
+    - Pseudos are referenced by file name and md5. They can be found under another name, but a changed
+      file is an error, never a silent substitution.
+    - Project structures are stored as exact JSON (`structures/<id>.json`), not extxyz, because extxyz's
+      8 decimals can move a value across the content id's rounding.
+    - Project calculation work directories are `calcs/<uuid>/`; §3.8's `jobs/` becomes `calcs/`.
+    - An SCF doesn't create a "final" structure. One is added only if atoms moved by more than 1e-6 Å.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

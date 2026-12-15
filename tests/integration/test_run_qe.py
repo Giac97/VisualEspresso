@@ -86,3 +86,32 @@ def test_exported_deck_runs_unchanged(tmp_path) -> None:
     assert proc.returncode == 0, proc.stderr + (deck / "pw.out").read_text()[-2000:]
     assert "JOB DONE" in (deck / "pw.out").read_text()
     assert read_pw_xml(deck / "out" / "pwgui.save" / "data-file-schema.xml").converged
+
+
+def test_scf_recorded_in_project(tmp_path) -> None:
+    """A real SCF in a project: finished, energy stored, and no spurious 'final' structure
+    (the XML geometry equals the input after the bohr round trip)."""
+    from pwgui.core.project.store import Project
+
+    pw = shutil.which("pw.x")
+    pseudo_dir = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    if pw is None or not pseudo_dir:
+        pytest.skip("needs pw.x on PATH and PWGUI_TEST_PSEUDO_DIR")
+    lib = PseudoLibrary([Path(pseudo_dir)])
+    lib.refresh()
+    si_pseudo = lib.choose("Si")
+    if si_pseudo is None:
+        pytest.skip("no Si pseudopotential in PWGUI_TEST_PSEUDO_DIR")
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = apply_settings(
+        PwCalculation.default_scf(s, {"Si": si_pseudo}, kspacing=0.5), ["ecutwfc=25", "ecutrho=200"]
+    )
+    with Project.create(tmp_path / "P") as p:
+        cid = p.add_calculation(calc)
+        run = run_pw(calc, p.calc_dir(cid), Config(qe_bin_dir=Path(pw).parent))
+        p.record_result(cid, run, read_pw_xml(run.xml_path, pbc=s.pbc))
+        record = p.get_calculation(cid)
+        assert record.status == "finished"
+        assert record.results["final_structure_id"] == s.id
+        assert len(p.list_structures()) == 1
+        assert p.load_calculation(cid, lib).to_text() == calc.to_text()

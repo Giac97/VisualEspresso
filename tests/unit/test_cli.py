@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import sys
 from pathlib import Path
 
 import pytest
@@ -272,3 +273,55 @@ def test_export_writes_deck(capsys, data_dir, monkeypatch, tmp_path) -> None:
     assert code == 1
     assert "no deck written" in err
     assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake pw.x is a POSIX script")
+def test_run_into_project(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    from pwgui.core.project.store import Project
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, _, err = run(capsys, "run", str(cif))
+    assert code == 2
+    assert "WORKDIR or --project" in err
+    code, _, err = run(
+        capsys, "run", str(cif), str(tmp_path / "w"), "--project", str(tmp_path / "p")
+    )
+    assert code == 2
+    proj = tmp_path / "Study"
+    code, out, err = run(capsys, "run", str(cif), "--project", str(proj), "--label", "first", "-q")
+    assert code == 0, err
+    assert "Total energy" in out
+    code, out, err = run(capsys, "run", str(cif), "--project", str(proj), "-q")  # reuses it
+    assert code == 0, err
+    with Project.open(tmp_path / "Study.pwgui") as p:
+        calcs = p.list_calculations()
+        assert [c.status for c in calcs] == ["finished", "finished"]
+        assert calcs[0].label == "first"
+        assert (calcs[0].workdir / "pw.in").exists()
+        assert len(p.list_structures()) == 1
+    code, out, _ = run(capsys, "project", "show", str(tmp_path / "Study.pwgui"))
+    assert code == 0
+    assert "calculations: 2" in out
+    assert "first" in out
+    assert "finished" in out
+
+
+def test_project_create_add_show(capsys, data_dir, tmp_path) -> None:
+    code, out, _ = run(capsys, "project", "create", str(tmp_path / "New"))
+    assert code == 0
+    assert "New.pwgui" in out
+    code, _, err = run(capsys, "project", "create", str(tmp_path / "New"))
+    assert code == 1
+    assert "already exists" in err
+    path = str(tmp_path / "New.pwgui")
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, _ = run(capsys, "project", "add", path, str(cif), str(cif))
+    assert code == 0
+    code, out, _ = run(capsys, "project", "show", path)
+    assert "structures: 1" in out
+    assert "calculations: 0" in out
+    code, _, err = run(capsys, "project", "show", str(tmp_path))
+    assert code == 1
+    assert "not a PWGui project" in err

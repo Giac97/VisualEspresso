@@ -51,6 +51,8 @@ class Job:
     message: str = ""  # one-line outcome
     output: list[str] = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
+    #: (project root, calculation id) when the job belongs to a project calculation
+    project_calc: tuple[Path, str] | None = None
 
     @property
     def finished(self) -> bool:
@@ -84,10 +86,16 @@ class JobManager(QObject):
 
     # ------------------------------------------------------------------ queue
     def submit(
-        self, calc: PwCalculation, spec: RunSpec, name: str, workdir: Path | None = None
+        self,
+        calc: PwCalculation,
+        spec: RunSpec,
+        name: str,
+        workdir: Path | None = None,
+        project_calc: tuple[Path, str] | None = None,
     ) -> Job:
         job_id = next(self._ids)
         job = Job(job_id, name, calc, spec, workdir or work_directory(name, job_id))
+        job.project_calc = project_calc
         self.jobs.append(job)
         log.info("Job %d (%s) queued in %s", job.id, name, job.workdir)
         self.job_added.emit(job)

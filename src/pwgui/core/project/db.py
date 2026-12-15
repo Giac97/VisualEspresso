@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""SQLite layer of the project store: connection settings and schema migrations.
+
+``MIGRATIONS[i]`` upgrades the schema from version ``i`` to ``i + 1``; the version is kept in the
+``meta`` table. Never edit a released migration: append a new one.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from pwgui.errors import PwguiError
+
+
+class ProjectError(PwguiError):
+    """A project cannot be created, opened or updated."""
+
+
+MIGRATIONS: list[str] = [
+    # 0 → 1: initial schema (M0 WP9)
+    """
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE structures (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT REFERENCES structures(id),
+        label TEXT,
+        formula TEXT,
+        nat INTEGER,
+        created_at TEXT,
+        provenance_json TEXT
+    );
+    CREATE TABLE calculations (
+        id TEXT PRIMARY KEY,
+        structure_id TEXT NOT NULL REFERENCES structures(id),
+        program TEXT,
+        label TEXT,
+        status TEXT CHECK (status IN ('draft', 'running', 'finished', 'failed', 'cancelled')),
+        input_json TEXT,
+        results_json TEXT,
+        workdir TEXT,
+        qe_version TEXT,
+        created_at TEXT,
+        finished_at TEXT
+    );
+    CREATE INDEX calculations_structure ON calculations(structure_id);
+    """,
+]
+SCHEMA_VERSION = len(MIGRATIONS)
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open (creating if needed) and migrate the database. Raises ProjectError if the file was
+    written by a newer PWGui or is not a database."""
+    try:
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        migrate(conn, path)
+    except sqlite3.DatabaseError as exc:
+        raise ProjectError(f"{path}: not a PWGui project database ({exc}).") from None
+    return conn
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    """Schema version stored in ``meta`` (0 for an empty database)."""
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+    ).fetchone()
+    if not has_meta:
+        return 0
+    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def migrate(conn: sqlite3.Connection, path: Path) -> int:
+    """Apply the missing migrations, one transaction each; return the new version.
+
+    Raises ProjectError if the database is newer than this code."""
+    version = schema_version(conn)
+    if version > SCHEMA_VERSION:
+        raise ProjectError(
+            f"{path} was written by a newer PWGui (project schema {version}; this version "
+            f"supports up to {SCHEMA_VERSION}). Update PWGui to open it."
+        )
+    for target in range(version, SCHEMA_VERSION):
+        with conn:  # one transaction per step
+            for statement in _statements(MIGRATIONS[target]):
+                conn.execute(statement)
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(target + 1),),
+            )
+    return SCHEMA_VERSION
+
+
+def _statements(script: str) -> list[str]:
+    return [s.strip() for s in script.split(";") if s.strip()]
+
+
+__all__ = ["MIGRATIONS", "SCHEMA_VERSION", "ProjectError", "connect", "migrate", "schema_version"]

@@ -48,6 +48,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   silence it.
 - pw.x facts shared by the GUI and the writer (managed variables, which namelists are read for a calculation)
   live in `core/qe/pw_rules.py`. Don't duplicate them in the GUI.
+- **Persistence formats are versioned JSON:** `Structure.to_dict()`, `PwCalculation.to_dict()` (pseudos as
+  filename + md5) and the deck's `pwgui.json` each carry a `format` number. Project databases migrate through
+  `core/project/db.py` `MIGRATIONS`: append a step, never edit a released one. A pseudo md5 mismatch on load
+  is an error, never a silent substitution.
 - No global mutable state: pass `Config` explicitly. `Config` is frozen: `with_value()` and then `save()`.
   `Config.load()` is the effective config (environment overrides applied); `load_file()` is what gets edited
   and saved.
@@ -72,6 +76,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - GUI-only state (layout, theme) uses QSettings in `gui/settings.py`. Everything shared with the CLI (QE
   executables, MPI launcher, pseudo dirs) is `pwgui.config.Config`. The GUI keeps the effective config in
   `MainWindow.config`; Preferences edits `Config.load_file()`.
+- `MainWindow.project` is the open `Project` (or `None`: session mode). Project calls go through
+  `_project_call()`, which reports errors in a dialog. They are small SQLite writes and run on the GUI thread.
+  Jobs carry `project_calc=(root, id)`, and `_record_job` keeps the database in step with the job's status.
 - Never block the GUI thread on subprocesses or I/O. Use `gui/workers.run_in_background(fn, on_done,
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
