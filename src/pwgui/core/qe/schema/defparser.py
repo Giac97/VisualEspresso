@@ -43,6 +43,8 @@ from pwgui.errors import SchemaError
 
 @dataclass(frozen=True)
 class Word:
+    """One word of a ``.def`` command, as tokenized."""
+
     text: str
     braced: bool  # {...}: verbatim; else bare or quoted (substitution applied)
     line: int  # 1-based line in the file
@@ -50,6 +52,8 @@ class Word:
 
 @dataclass(frozen=True)
 class Command:
+    """A ``.def`` command: its name and arguments (words)."""
+
     words: tuple[Word, ...]
 
     @property
@@ -167,6 +171,7 @@ def clean_text(raw: str) -> str:
 
 
 def refs_in(raw: str) -> tuple[str, ...]:
+    """Variable names referenced as ``@ref name`` in a help text, in order, without duplicates."""
     seen: dict[str, None] = {}
     for m in _REF.finditer(raw):
         seen[m.group(1).split("(", 1)[0]] = None
@@ -180,6 +185,7 @@ def option_values(raw: str) -> tuple[str, ...]:
 
 
 def enum_values(raw: str) -> tuple[str, ...]:
+    """The alternatives of an ``a | b | c`` option list."""
     return tuple(v.strip() for v in raw.split("|") if v.strip())
 
 
@@ -305,6 +311,7 @@ def parse_def(text: str, qe_version: str, source_name: str = "", sha256: str = "
 
 
 def parse_def_file(path: Path, qe_version: str) -> ProgramSchema:
+    """Parse one vendored ``.def`` file into a :class:`ProgramSchema` (records its sha256)."""
     import hashlib
 
     data = path.read_bytes()

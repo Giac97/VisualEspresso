@@ -1,0 +1,70 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Download the pseudopotentials the integration tests (``pytest -m qe``) use, checked by sha256.
+
+    python tools/fetch_test_pseudos.py DIR
+    PWGUI_TEST_PSEUDO_DIR=DIR pytest -m qe
+
+The files are third-party (pslibrary, from the Quantum ESPRESSO pseudopotential site) and are never
+committed to this repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+import urllib.request
+from pathlib import Path
+
+BASE = "https://pseudopotentials.quantum-espresso.org/upf_files/"
+#: file name → sha256 (pinned 2026-12-15)
+FILES = {
+    "Si.pbe-n-kjpaw_psl.1.0.0.UPF": (
+        "8f630aadb55097e3b456a4a7c49b0aabafb5c4b8ef586ff15fe247f98361d39e"
+    ),
+    "Fe.pbe-spn-kjpaw_psl.0.2.1.UPF": (
+        "9bd9be733c96fa58b1b3ae483036107f9cd2ad7f0301c0ec627472293734590b"
+    ),
+}
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fetch(dest: Path) -> int:
+    dest.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    for name, digest in FILES.items():
+        target = dest / name
+        if target.exists() and sha256(target) == digest:
+            print(f"ok      {name} (already there)")
+            continue
+        tmp = target.with_suffix(".part")
+        request = urllib.request.Request(BASE + name, headers={"User-Agent": "pwgui-tests"})
+        with urllib.request.urlopen(request, timeout=60) as response, tmp.open("wb") as out:
+            out.write(response.read())
+        actual = sha256(tmp)
+        if actual != digest:
+            tmp.unlink()
+            print(f"error   {name}: sha256 {actual}, expected {digest}", file=sys.stderr)
+            failures += 1
+            continue
+        tmp.replace(target)
+        print(f"fetched {name}")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("dest", type=Path, help="directory for the files")
+    return fetch(parser.parse_args(argv).dest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

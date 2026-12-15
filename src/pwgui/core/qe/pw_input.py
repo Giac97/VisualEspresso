@@ -53,6 +53,12 @@ class HubbardSpec:
 
 @dataclass(frozen=True)
 class PwCalculation:
+    """A complete pw.x calculation: structure, pseudopotentials by kind, k-points and parameters.
+
+    Immutable. :meth:`to_text` writes ``pw.in`` deterministically (managed keys such as ``nat`` and
+    ``pseudo_dir`` are computed), :meth:`validate` lists the issues, and :meth:`to_dict` /
+    :meth:`from_dict` serialize it for decks and projects."""
+
     structure: Structure
     pseudos: Mapping[str, PseudoInfo]  # kind → pseudopotential
     kpoints: KPoints

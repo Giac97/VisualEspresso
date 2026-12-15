@@ -27,6 +27,11 @@ class ResultsError(PwguiError):
 
 @dataclass(frozen=True, eq=False)
 class PwResults:
+    """Results of a pw.x run, read from ``data-file-schema.xml``.
+
+    Units: eV, Å, eV/Å and GPa. Stress uses ASE's sign convention (tensile positive);
+    :attr:`pressure_gpa` is QE's pressure."""
+
     qe_version: str | None
     exit_status: int | None
     converged: bool

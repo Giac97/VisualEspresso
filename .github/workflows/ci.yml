@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"   # nightly: catches upstream (conda-forge, pseudo site) changes
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,6 +27,17 @@ jobs:
       - run: lint-imports
       - run: python tools/check_spdx.py
 
+  schema-fresh:
+    # The committed schema JSON must be exactly what the vendored .def files produce.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - run: python tools/build_schema.py --check
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -43,14 +57,29 @@ jobs:
       - run: pip install -e ".[dev,gui]"
       - run: pytest -m "not qe" --cov=pwgui --cov-report=term-missing
 
-  # Integration tests against a real pw.x (conda-forge `qe`). Enabled from WP7 on.
-  # integration:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: mamba-org/setup-micromamba@v2
-  #       with:
-  #         environment-file: environment.yml
-  #         create-args: qe openmpi
-  #     - run: pip install -e ".[dev]"
-  #     - run: pytest -m qe
+  integration:
+    # Real pw.x (conda-forge `qe`, Open MPI) in the documented conda env: SCF reference energies,
+    # pw.x accepting the writer's inputs, an exported deck run with `bash run.sh`, a project record.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PWGUI_NO_3D: "1"
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: environment.yml
+          create-args: qe=7.4 openmpi
+          cache-environment: true
+      - run: pip install -e ".[dev,gui]"
+      - name: Test pseudopotentials (pinned sha256, not committed)
+        run: python tools/fetch_test_pseudos.py "$RUNNER_TEMP/pseudo"
+      - name: pytest -m qe (2 MPI ranks)
+        run: |
+          export PWGUI_TEST_PSEUDO_DIR="$RUNNER_TEMP/pseudo"
+          export PWGUI_TEST_MPIRUN="$(command -v mpirun)"
+          pytest -m qe -v

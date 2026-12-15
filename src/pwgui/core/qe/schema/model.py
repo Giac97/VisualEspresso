@@ -48,6 +48,8 @@ class Option:
 
 @dataclass(frozen=True)
 class Variable:
+    """A namelist variable or card item, with type, default, options and help."""
+
     name: str
     type: str  # "CHARACTER" | "INTEGER" | "REAL" | "LOGICAL" (card items may use other labels)
     kind: VariableKind = "scalar"
@@ -164,6 +166,8 @@ OPEN_OPTION_VARIABLES = frozenset({"input_dft", "title", "prefix", "outdir", "ps
 
 @dataclass(frozen=True)
 class Namelist:
+    """A namelist and its variables, in the order of the ``.def`` file."""
+
     name: str  # upper case
     variables: tuple[Variable, ...] = ()
 
@@ -212,6 +216,8 @@ class Flag:
 
 @dataclass(frozen=True)
 class Card:
+    """An input card: its flags (e.g. ``ATOMIC_POSITIONS {crystal}``) and description."""
+
     name: str  # e.g. "ATOMIC_POSITIONS"; "" for nameless line cards
     nameless: bool = False
     flags: tuple[Flag, ...] = ()
@@ -243,6 +249,8 @@ class Card:
 
 @dataclass(frozen=True)
 class ParseWarning:
+    """Something the ``.def`` parser recovered from or didn't understand, with its line."""
+
     message: str
     line: int
 
@@ -252,6 +260,8 @@ class ParseWarning:
 
 @dataclass(frozen=True)
 class ProgramSchema:
+    """The input schema of one QE program for one QE version (namelists and cards)."""
+
     program: str  # executable, e.g. "pw.x"
     package: str  # e.g. "PWscf"
     qe_version: str

@@ -26,6 +26,8 @@ _ASSIGNMENT = re.compile(
 
 @dataclass(frozen=True)
 class PseudoChoice:
+    """The pseudopotential picked for an element, and whether the user named it."""
+
     element: str
     info: PseudoInfo
     explicit: bool  # given by the user rather than chosen from the library

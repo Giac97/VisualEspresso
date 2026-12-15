@@ -32,6 +32,8 @@ _COMMIT_RE = re.compile(r"Last git commit:\s*(?P<commit>[0-9a-f]{7,40})")
 
 @dataclass(frozen=True)
 class QEVersion:
+    """A QE executable's version and parallelization, as printed in its banner."""
+
     executable: Path
     program: str  # e.g. "PWSCF"
     version: str  # as printed, e.g. "7.5", "7.3.1", "7.4MaX"

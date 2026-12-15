@@ -4,9 +4,15 @@ A graphical environment for [Quantum ESPRESSO](https://www.quantum-espresso.org)
 structures, set up `pw.x` calculations with sensible defaults, run them, analyze the results, and export
 ready-to-run input decks for use on other machines.
 
-> **Status: pre-alpha.** The GUI skeleton and the project tooling are in place. The core library
-> (input schema, writer, pseudopotential library, runner) is being built. See [`PLAN.md`](PLAN.md) for
-> the roadmap and [`docs/implementation/M0.md`](docs/implementation/M0.md) for the current milestone.
+> **Status: pre-alpha (milestone M0, Foundations).** The core works end to end for `pw.x`:
+> - a schema-driven input writer and validator, built from QE's own `.def` files;
+> - a pseudopotential library;
+> - local runs with results parsing;
+> - portable input decks;
+> - a project store.
+>
+> The GUI covers import, calculation setup, runs, projects and deck export. See [`PLAN.md`](PLAN.md) for
+> the roadmap and [`docs/implementation/M0.md`](docs/implementation/M0.md) for what is built.
 
 ## Install (development)
 
@@ -16,17 +22,55 @@ conda activate pwgui
 pip install -e ".[dev,gui]"
 ```
 
-Quantum ESPRESSO is not bundled. Install it separately (your own build, a module on your cluster, or
-`conda install -c conda-forge qe`), then point PWGui to it in **Edit → Preferences**.
+Quantum ESPRESSO is not bundled. Install it separately: your own build, a module on your cluster, or
+`conda install -c conda-forge qe`.
 
-## Run
+## Configure
 
 ```bash
-pwgui-gui            # desktop application (or: python -m pwgui.gui)
-pwgui --help         # command-line tools (growing with M0)
+pwgui config set qe.bin_dir /path/to/qe/bin          # or leave empty to find pw.x on PATH
+pwgui config set qe.mpirun /usr/lib64/openmpi/bin/mpirun   # the launcher matching pw.x's MPI
+pwgui config set qe.default_nprocs 4
+pwgui config set pseudos.dirs ~/espresso/pseudo   # ':'-separated for several
+pwgui qe-version                                      # checks pw.x and prints its version
+pwgui pseudo scan                                     # indexes the pseudopotential directories
 ```
 
-Set `PWGUI_NO_3D=1` to run without the OpenGL 3D view (for example over remote X or in CI).
+The same settings are in the GUI under **Edit → Preferences**. Use `pwgui config keys` to list all of
+them. Always give the MPI launcher explicitly: one that doesn't match pw.x's MPI library is the most
+common cause of failed runs.
+
+## Quick start
+
+```bash
+pwgui info si.cif                    # formula, QE species, symmetry, k-mesh
+pwgui doc ecutrho                    # type, default and help for any pw.x variable (QE 7.5 schema)
+pwgui input si.cif -o pw.in          # pw.in with smart defaults; issues are printed, errors stop it
+pwgui input si.cif --set ecutwfc=50 --set system.occupations=\'smearing\' -o pw.in
+pwgui run si.cif work/ --np 2        # run pw.x locally and summarize the results
+pwgui run si.cif --project Study     # …or keep it in a project (Study.pwgui/)
+pwgui project show Study.pwgui       # structures and calculations, with status and energy
+pwgui export si.cif deck/            # portable deck: pw.in, pseudo/, run.sh, job.slurm, README.txt
+```
+
+A deck runs unchanged with `bash deck/run.sh` on the machine that wrote it. Elsewhere, override the
+defaults (`PW=pw.x MPIRUN=mpirun NP=8 bash run.sh`), or edit the lines marked `EDIT` in `job.slurm` and
+submit it with `sbatch`. For the pseudopotentials it relies on, the deck's `README.txt` lists their md5
+sums.
+
+## Desktop application
+
+```bash
+pwgui-gui            # or: python -m pwgui.gui
+```
+
+- **File → New Project** keeps structures, calculations and results together in a `.pwgui` directory.
+- **Calculation → New pw.x Calculation** opens the setup dialog, with a live `pw.in` preview and inline
+  issues.
+- From the setup dialog, **Run** (F5) or **Export Deck…** (Ctrl+E).
+- The Jobs panel streams pw.x output and shows the energy when the run is done.
+
+Set `PWGUI_NO_3D=1` to run without the OpenGL 3D view, for example over remote X or in CI.
 
 ## License
 

@@ -35,6 +35,8 @@ Status = Literal["done", "failed", "cancelled", "timeout"]
 
 @dataclass(frozen=True)
 class RunSpec:
+    """How to run pw.x: MPI processes, k-point pools, OpenMP threads, extra args, timeout."""
+
     nprocs: int = 1
     npool: int | None = None
     omp_threads: int = 1
@@ -53,6 +55,10 @@ class RunSpec:
 
 @dataclass(frozen=True)
 class RunResult:
+    """Outcome of :func:`run_pw`: status, command, paths of the outputs and a crash message.
+
+    A crash is a result, not an exception."""
+
     status: Status
     returncode: int | None
     workdir: Path
@@ -71,6 +77,7 @@ class RunResult:
         return self.status == "done"
 
     def summary(self) -> str:
+        """One line for people: 'finished in 4.1 s', 'failed: Error in routine …', …."""
         if self.status == "done":
             return f"finished in {self.elapsed_s:.1f} s"
         if self.status == "cancelled":

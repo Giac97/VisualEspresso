@@ -35,6 +35,8 @@ _NAME = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?\s*$")
 
 
 def validate_pw(calc: PwCalculation) -> list[Issue]:
+    """All pw.x checks for a calculation: schema, per-kind values, pseudopotentials, cutoffs,
+    geometry, magnetism, smearing and k-points. Tests rely on the ``code`` of each Issue."""
     schema = calc.schema
     issues: list[Issue] = []
     issues += _schema_checks(calc, schema)

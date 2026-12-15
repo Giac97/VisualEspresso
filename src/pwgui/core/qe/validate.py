@@ -18,6 +18,11 @@ LEVEL_PREFIX = {"error": "Error", "warning": "Warning", "info": "Note"}
 
 @dataclass(frozen=True)
 class Issue:
+    """A validation problem: ``code`` is stable (tests use it), ``where`` e.g. ``system.ecutwfc``.
+
+    ``str(issue)`` gives "Error: message [where]", so meaning never depends on color alone.
+    """
+
     level: Level
     code: str
     message: str
@@ -29,6 +34,7 @@ class Issue:
 
 
 def has_errors(issues: Iterable[Issue]) -> bool:
+    """True if any issue is an error (writers then refuse to write unless forced)."""
     return any(i.level == "error" for i in issues)
 
 

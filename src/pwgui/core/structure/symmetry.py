@@ -25,6 +25,8 @@ DEFAULT_SYMPREC = 1e-5  # Å; matches pw.x's default tolerance order of magnitud
 
 @dataclass(frozen=True)
 class SymmetryInfo:
+    """Space group of a structure, from spglib."""
+
     number: int  # space-group number, 1–230
     international: str  # Hermann–Mauguin short symbol, e.g. "Fd-3m"
     hall: str
@@ -38,6 +40,7 @@ class SymmetryInfo:
 
 
 def crystal_system(number: int) -> str:
+    """Crystal system for a space-group number (1–230)."""
     for upper, name in (
         (2, "triclinic"),
         (15, "monoclinic"),

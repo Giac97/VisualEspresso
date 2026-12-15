@@ -80,6 +80,8 @@ def normalize_functional(raw: str) -> str | None:
 # --------------------------------------------------------------------------- header model
 @dataclass(frozen=True)
 class PseudoInfo:
+    """What PWGui knows about one pseudopotential file, from its ``PP_HEADER`` only."""
+
     path: Path
     element: str
     pseudo_type: PseudoType
@@ -269,6 +271,7 @@ def _from_v1(path: Path, header: str) -> PseudoInfo:
 
 
 def file_md5(path: Path) -> str:
+    """md5 of a file (identifies a pseudopotential across machines and file names)."""
     digest = hashlib.md5(usedforsecurity=False)
     with path.open("rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
@@ -279,6 +282,8 @@ def file_md5(path: Path) -> str:
 # --------------------------------------------------------------------------- cutoffs
 @dataclass(frozen=True)
 class CutoffSuggestion:
+    """Cutoffs (Ry) for a set of pseudopotentials, with the files that had no suggestion."""
+
     ecutwfc: float  # Ry
     ecutrho: float  # Ry
     missing: tuple[str, ...]  # files without a usable suggestion (fallback used for them)
@@ -327,6 +332,7 @@ def common_directory(pseudos: Iterable[PseudoInfo]) -> Path | None:
 
 
 def default_cache_path() -> Path:
+    """Where the pseudopotential index is cached (``<cache dir>/pseudos.json``)."""
     from pwgui.config import default_cache_dir
 
     return default_cache_dir() / "pseudos.json"
@@ -335,6 +341,8 @@ def default_cache_path() -> Path:
 # --------------------------------------------------------------------------- library
 @dataclass
 class RefreshReport:
+    """What :meth:`PseudoLibrary.refresh` found: new, changed, removed and unreadable files."""
+
     added: list[Path] = field(default_factory=list)
     updated: list[Path] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)
@@ -400,6 +408,7 @@ class PseudoLibrary:
 
     # ------------------------------------------------------------------ scanning
     def refresh(self) -> RefreshReport:
+        """Rescan the directories; only new or changed files (size, mtime) are parsed again."""
         report = RefreshReport()
         seen: set[Path] = set()
         for directory in self.dirs:

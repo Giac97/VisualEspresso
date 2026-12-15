@@ -16,10 +16,26 @@ pre-commit install
 ```bash
 ruff check . && ruff format --check .
 mypy
-lint-imports                 # pwgui.core must stay GUI-free
-pytest -m "not qe"           # unit + GUI tests (GUI runs offscreen)
-pytest -m qe                 # integration tests, need pw.x and PWGUI_TEST_PSEUDO_DIR
+lint-imports                       # pwgui.core must stay GUI-free
+python tools/check_spdx.py         # license headers
+python tools/build_schema.py --check   # committed schema JSON matches the vendored .def files
+pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen; QE replaced by a fake pw.x)
 ```
+
+Integration tests run the real `pw.x`. They need it on `PATH`, plus the test pseudopotentials, which
+are downloaded with pinned sha256 sums and never committed:
+
+```bash
+python tools/fetch_test_pseudos.py ~/.cache/pwgui-test-pseudo
+PWGUI_TEST_PSEUDO_DIR=~/.cache/pwgui-test-pseudo pytest -m qe
+# on 2 ranks: also set PWGUI_TEST_MPIRUN to the mpirun matching pw.x's MPI
+```
+
+After an intended change to the pw.x writer, regenerate the golden inputs and review the diff:
+`PWGUI_UPDATE_GOLDEN=1 pytest tests/unit/qe/test_pw_input.py`.
+
+CI runs all of this: lint, a schema freshness check, unit and GUI tests on Python 3.11–3.13, and the
+integration tests with conda-forge `qe` and Open MPI.
 
 ## Ground rules
 
