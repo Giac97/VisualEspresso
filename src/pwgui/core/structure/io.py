@@ -8,6 +8,7 @@ column, fixed components to ASE's ``move_mask``, moments to ``initial_magmoms``,
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 from pathlib import Path
@@ -88,6 +89,23 @@ def qe_position_labels(text: str) -> list[str]:
     return labels
 
 
+def _qe_input_as_ibrav0(path: Path) -> str | io.StringIO:
+    """A pw.x input with ``ibrav ≠ 0`` rewritten as ``ibrav = 0`` (ASE reads only those), as a
+    file object; the path itself otherwise."""
+    from pwgui.core.qe.latgen import LatticeError, input_ibrav, to_ibrav0
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return str(path)  # ASE reports it
+    try:
+        if input_ibrav(text) == 0:
+            return str(path)
+        return io.StringIO(to_ibrav0(text))
+    except LatticeError as exc:
+        raise StructureError(f"{path}: {exc}") from None
+
+
 def _guess_format(path: Path, format: str | None) -> str | None:
     if format:
         return format
@@ -111,8 +129,11 @@ def read_structure(
 
     path = Path(path)
     fmt = _guess_format(path, format)
+    source: Any = str(path)
+    if fmt in QE_INPUT_FORMATS:
+        source = _qe_input_as_ibrav0(path)
     try:
-        result: Any = read(str(path), index=index, format=fmt)
+        result: Any = read(source, index=index, format=fmt)
     except FileNotFoundError:
         raise StructureError(f"{path}: file not found.") from None
     except Exception as exc:  # ASE raises many types for unreadable input
@@ -141,7 +162,12 @@ def read_structure(
         # parameter (partly a fraction of valence charge), not a moment in μB: do not import it.
         atoms = atoms.copy()
         atoms.arrays.pop("initial_magmoms", None)
-        labels = qe_position_labels(path.read_text(encoding="utf-8", errors="replace"))
+        text = (
+            source.getvalue()
+            if isinstance(source, io.StringIO)
+            else path.read_text(encoding="utf-8", errors="replace")
+        )
+        labels = qe_position_labels(text)
         if len(labels) == len(atoms):
             kinds = labels
         else:

@@ -80,7 +80,7 @@ pwgui-gui            # or: python -m pwgui.gui
   results: summary, geometry change, parameters, the relaxation trajectory with a step slider, and
   actions (open the final structure, a new calculation from it, continue the relaxation, export a deck).
 - **File → Import pw.x Input…** and **Import Input Deck…** open an existing input with its settings
-  in the setup dialog (`ibrav = 0` inputs for now). **Clone Settings…** in a calculation's context menu
+  in the setup dialog (any `ibrav`). **Clone Settings…** in a calculation's context menu
   does the same for a project calculation. Settings without a field of their own are kept as Expert
   overrides, so the input stays the same unless you change it.
 - Runs are detached: quitting can leave them running. Reopening the project picks them up again (or

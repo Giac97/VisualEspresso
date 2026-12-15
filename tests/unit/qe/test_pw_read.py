@@ -12,6 +12,8 @@ from pwgui.core.qe.options import build_pw, options_from
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import HubbardSpec
 from pwgui.core.qe.pw_read import PwReadError, read_pw_input, read_pw_parameters
+from pwgui.errors import PwguiError
+from pwgui.units import BOHR_ANG
 
 DATA = Path(__file__).parents[2] / "data"
 GOLDEN = DATA / "golden"
@@ -133,8 +135,25 @@ def test_unreadable_inputs(text, match) -> None:
         read_pw_parameters(text)
 
 
-def test_ibrav_inputs_are_refused_clearly(tmp_path) -> None:
+def test_ibrav_inputs_read_as_their_ibrav0_equivalent(tmp_path) -> None:
+    """The hand-written fcc cell (a = 5.431 Å) given as ibrav = 2 is the same calculation."""
+    original, _ = read_pw_input(HANDWRITTEN)
+    celldm = 5.431 / BOHR_ANG
     path = tmp_path / "si.in"
-    path.write_text(HANDWRITTEN.read_text().replace("ibrav = 0", "ibrav = 2, celldm(1) = 10.26"))
-    with pytest.raises(PwReadError, match="ibrav = 2"):
+    path.write_text(
+        HANDWRITTEN.read_text()
+        .replace("ibrav = 0", f"ibrav = 2, celldm(1) = {celldm!r}")
+        .replace("pseudo_dir = '../../pseudos'", f"pseudo_dir = '{DATA / 'pseudos'}'")
+    )
+    calc, notes = read_pw_input(path)
+    assert notes == ["The CONSTRAINTS card is not supported yet and was left out."]
+    assert "celldm(1)" not in calc.params()["system"]
+    assert np.allclose(calc.structure.cell, original.structure.cell, atol=1e-10)
+    assert calc.to_text(force=True) == original.to_text(force=True)
+
+
+def test_ibrav_errors_name_the_problem(tmp_path) -> None:
+    path = tmp_path / "si.in"
+    path.write_text(HANDWRITTEN.read_text().replace("ibrav = 0", "ibrav = 4, celldm(1) = 9.0"))
+    with pytest.raises(PwguiError, match="celldm\\(3\\)"):
         read_pw_input(path)

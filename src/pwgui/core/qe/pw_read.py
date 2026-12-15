@@ -5,7 +5,8 @@ The structure comes from :func:`~pwgui.core.structure.io.read_structure` (which 
 labels); this module reads the rest: namelists (typed with QE's own schema), per-type arrays
 mapped to kinds through ``ATOMIC_SPECIES`` order, ``K_POINTS`` and the ``HUBBARD`` card.
 
-Variables PWGui computes (``ibrav``, ``nat``, ``ntyp``, ``pseudo_dir``, ``celldm``, …) are dropped.
+Variables PWGui computes (``ibrav``, ``nat``, ``ntyp``, ``pseudo_dir``, ``celldm``, …) are dropped:
+``ibrav ≠ 0`` cells are rebuilt by :mod:`~pwgui.core.qe.latgen` and written with ``ibrav = 0``.
 What cannot be represented is reported as notes rather than silently lost.
 """
 
@@ -21,6 +22,7 @@ import numpy as np
 
 from pwgui.core.qe.fortran import parse_value
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints
+from pwgui.core.qe.latgen import input_alat_bohr
 from pwgui.core.qe.options import CalcOptions, kpoints_for
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary
 from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
@@ -28,6 +30,7 @@ from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.structure.io import read_structure
 from pwgui.errors import PseudoError, PwguiError, SchemaError
+from pwgui.units import BOHR_ANG
 
 _CARD = re.compile(r"^\s*([A-Z_]+)\s*(?:[{(]\s*([\w-]+)\s*[})]|([\w-]+))?", re.IGNORECASE)
 _ASSIGN = re.compile(
@@ -216,11 +219,18 @@ def read_pw_parameters(text: str, qe_version: str | None = None) -> PwInputParam
     return PwInputParameters(params, per_kind, kpoints, hubbard, species, pseudo_dir, tuple(notes))
 
 
-def _ibrav(text: str) -> int | None:
-    match = re.search(
-        r"\bibrav\s*=\s*(-?\d+)", "\n".join(map(_strip_comment, text.splitlines())), re.I
-    )
-    return int(match.group(1)) if match else None
+def _tpiba_for_written_alat(kpoints: KPoints, alat_bohr: float | None, cell: np.ndarray) -> KPoints:
+    """``tpiba`` lists are in units of 2π/alat. PWGui writes ibrav = 0 without celldm, so pw.x
+    then takes alat = |a1|; when the input's alat differs, the list becomes ``crystal`` (the
+    same points, independent of alat)."""
+    if not isinstance(kpoints, KList) or kpoints.units != "tpiba" or alat_bohr is None:
+        return kpoints
+    alat_ang = alat_bohr * BOHR_ANG
+    if abs(alat_ang - float(np.linalg.norm(cell[0]))) <= 1e-9 * alat_ang:
+        return kpoints
+    # k_cart = k_tpiba · 2π/alat; crystal component i = k_cart · a_i / 2π
+    crystal = kpoints.kpts @ np.asarray(cell).T / alat_ang
+    return KList(crystal, kpoints.weights, "crystal")
 
 
 def _pseudo_dirs(path: Path, pseudo_dir: str | None) -> list[Path]:
@@ -246,13 +256,6 @@ def read_pw_input(
         text = path.read_text()
     except OSError as exc:
         raise PwReadError(f"Cannot read {path}: {exc.strerror or exc}.") from None
-    ibrav = _ibrav(text)
-    if ibrav not in (None, 0):
-        raise PwReadError(
-            f"{path.name} uses ibrav = {ibrav}; PWGui reads only ibrav = 0 inputs (with "
-            "CELL_PARAMETERS) so far. Rewrite the cell as CELL_PARAMETERS, or import the "
-            "structure from a CIF file."
-        )
     parsed = read_pw_parameters(text, qe_version)
     structure = read_structure(path, format="espresso-in")
     notes = list(parsed.notes)
@@ -287,6 +290,7 @@ def read_pw_input(
     kpoints = parsed.kpoints
     if kpoints is None:
         kpoints = kpoints_for(structure, CalcOptions())
+    kpoints = _tpiba_for_written_alat(kpoints, input_alat_bohr(text), structure.cell)
     calc = PwCalculation(
         structure,
         pseudos,

@@ -417,9 +417,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - A pseudopotential with the same name and md5 in the library is preferred over the deck's own
       copy.
 
+18. **`ibrav ≠ 0` imports (2026-12-15):**
+    - We port QE's `latgen` instead of approximating the axes, because pw.x's choice of axes per
+      `ibrav` is the contract. The port is pinned against a real pw.x for every lattice.
+    - Imported inputs are rewritten to `ibrav = 0`, the only form PWGui writes.
+    - `tpiba` k-point lists are converted to `crystal`, since alat changes in the rewrite.
+
 ### Still open (not needed for M0)
-- **pw.x inputs with `ibrav ≠ 0`:** importing them needs a port of QE's `latgen` (ASE refuses them).
-  Until then `read_pw_input` refuses them, naming the variable.
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?
 - **Final project name:** "PWgui" clashes with QE's Tcl/Tk tool. The Python package name `pwgui` is a working name;

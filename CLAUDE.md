@@ -138,6 +138,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **ASE's `espresso-in` reader drops species labels** (`Fe1`/`Fe2` → `Fe`) and maps `starting_magnetization`
   by element. `read_structure` re-reads the labels from `ATOMIC_POSITIONS` and doesn't import the magnetization.
 - Use `ibrav`, `nat`, `ntyp` and `pseudo_dir` as **managed keys** computed by the writer. Users must not set them.
+- **Inputs with `ibrav ≠ 0`** are read through `core/qe/latgen.py` (a port of QE's `latgen`, pinned against
+  pw.x) and rewritten to `ibrav = 0`. `K_POINTS tpiba` is in units of 2π/alat, and alat becomes |a1| in the
+  rewrite, so such lists are converted to `crystal`.
 - **Hybrids (PBE0, HSE, …) use the parent functional's pseudopotentials** (`pw_rules.hybrid_parent`).
   Hybrid-consistent pseudopotentials are research-only, and ld1.x can't make them. pw.x runs hybrids best
   with NC files: `ecutfock` isn't implemented for US/PAW files or for stress.
