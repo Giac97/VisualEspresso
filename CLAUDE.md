@@ -86,7 +86,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   prompt that tests patch.
 - `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
-- On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. `PWGUI_NO_3D=1`
+- On Wayland, `app.py` forces `QT_QPA_PLATFORM=xcb`, because VTK's Qt widget needs X11/GLX. It first
+  probes the X server (libX11 in a child process). After a GNOME Shell restart, a shell's `XAUTHORITY`
+  is stale and Qt would abort. The probe then switches to the newest working
+  `.mutter-Xwaylandauth.*` cookie, or falls back to native Wayland with `PWGUI_NO_3D=1`. `PWGUI_NO_3D=1`
   replaces the 3D view with a placeholder (CI, remote sessions).
 - GUI-only state (layout, theme) uses QSettings in `gui/settings.py`. Everything shared with the CLI (QE
   executables, MPI launcher, pseudo dirs) is `pwgui.config.Config`. The GUI keeps the effective config in
