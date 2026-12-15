@@ -16,8 +16,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from pwgui.core.qe.kpoints import KMesh
-from pwgui.core.qe.pseudos import DUAL_NC, DUAL_USPAW, common_directory, normalize_functional
-from pwgui.core.qe.pw_rules import is_managed, namelists_read
+from pwgui.core.qe.pseudos import (
+    DUAL_NC,
+    DUAL_USPAW,
+    PseudoInfo,
+    common_directory,
+    normalize_functional,
+)
+from pwgui.core.qe.pw_rules import CELL_CALCULATIONS, hybrid_parent, is_managed, namelists_read
 from pwgui.core.qe.schema.model import OPEN_OPTION_VARIABLES, ProgramSchema, Variable
 from pwgui.core.qe.validate import Issue
 
@@ -286,16 +292,7 @@ def _pseudo_checks(calc: PwCalculation) -> Iterator[Issue]:
         )
     input_dft = calc.get("system", "input_dft")
     if isinstance(input_dft, str) and input_dft.strip():
-        wanted = normalize_functional(input_dft) or input_dft.strip()
-        differing = sorted(p.filename for p in present if (p.functional or "") != wanted)
-        if differing:
-            yield Issue(
-                "warning",
-                "pseudo.functional_vs_input_dft",
-                f"input_dft='{input_dft}' overrides the functional of {', '.join(differing)}. "
-                "This is rarely consistent; prefer pseudopotentials made with that functional.",
-                "system.input_dft",
-            )
+        yield from _input_dft_checks(input_dft, present)
     if calc.get("system", "lspinorb") is True:
         scalar = sorted(p.filename for p in present if p.relativistic != "full")
         if scalar:
@@ -316,7 +313,74 @@ def _pseudo_checks(calc: PwCalculation) -> Iterator[Issue]:
         )
 
 
+def _input_dft_checks(input_dft: str, present: list[PseudoInfo]) -> Iterator[Issue]:
+    parent = hybrid_parent(input_dft)
+    wanted = parent or normalize_functional(input_dft) or input_dft.strip()
+    differing = sorted(p.filename for p in present if (p.functional or "") != wanted)
+    if differing and parent is not None:
+        yield Issue(
+            "warning",
+            "pseudo.functional_vs_input_dft",
+            f"{input_dft} is a hybrid built on {parent}, but {', '.join(differing)} "
+            f"{'was' if len(differing) == 1 else 'were'} generated with another functional. "
+            f"Use {parent} pseudopotentials with {input_dft}.",
+            "system.input_dft",
+        )
+    elif differing:
+        yield Issue(
+            "warning",
+            "pseudo.functional_vs_input_dft",
+            f"input_dft='{input_dft}' overrides the functional of {', '.join(differing)}. "
+            "This is rarely consistent; prefer pseudopotentials made with that functional.",
+            "system.input_dft",
+        )
+    elif parent is not None:
+        yield Issue(
+            "info",
+            "pseudo.hybrid_on_parent",
+            f"{input_dft} uses the {parent} pseudopotentials. This is standard practice: "
+            "hybrid-consistent pseudopotentials are rare, and QE's ld1.x cannot generate them.",
+            "system.input_dft",
+        )
+    if parent is not None:
+        soft = sorted(p.filename for p in present if p.is_ultrasoft_or_paw)
+        if soft:
+            yield Issue(
+                "warning",
+                "pseudo.hybrid_uspp",
+                f"Hybrid functionals with ultrasoft/PAW files ({', '.join(soft)}) are slower "
+                "and less complete in pw.x (no ecutfock, limited forces and stress). Prefer "
+                "norm-conserving pseudopotentials, e.g. PseudoDojo or SG15.",
+                "pseudos",
+            )
+
+
+def _ecutfock_checks(calc: PwCalculation) -> Iterator[Issue]:
+    """QE 7.5 INPUT_PW: ecutfock is "not implemented for stress calculation and for US-PP and
+    PAW pseudopotentials"."""
+    if calc.get("system", "ecutfock") is None:
+        return
+    reasons = []
+    calculation = str(calc.get("control", "calculation") or "scf").lower()
+    if calculation in CELL_CALCULATIONS:
+        reasons.append(f"calculation='{calculation}' needs the stress")
+    elif calc.get("control", "tstress") is True:
+        reasons.append("tstress is on")
+    soft = sorted(p.filename for p in calc.pseudos.values() if p.is_ultrasoft_or_paw)
+    if soft:
+        reasons.append(f"{', '.join(soft)} {'is' if len(soft) == 1 else 'are'} ultrasoft/PAW")
+    if reasons:
+        yield Issue(
+            "error",
+            "cutoff.ecutfock_unsupported",
+            f"pw.x doesn't implement ecutfock here: {'; '.join(reasons)}. Remove ecutfock "
+            "(it defaults to ecutrho), or turn off stress and use norm-conserving files.",
+            "system.ecutfock",
+        )
+
+
 def _cutoff_checks(calc: PwCalculation) -> Iterator[Issue]:
+    yield from _ecutfock_checks(calc)
     ecutwfc = calc.get("system", "ecutwfc")
     if not isinstance(ecutwfc, int | float) or isinstance(ecutwfc, bool):
         yield Issue(
@@ -405,8 +469,25 @@ def _geometry_checks(calc: PwCalculation) -> Iterator[Issue]:
             return
 
 
+#: elements that are usually magnetic in their compounds and pure phases
+MAGNETIC_ELEMENTS = ("Cr", "Mn", "Fe", "Co", "Ni")
+
+
 def _magnetism_checks(calc: PwCalculation) -> Iterator[Issue]:
     if calc.get("system", "nspin") != 2:
+        moments = calc.structure.magmoms
+        has_moments = moments is not None and bool(np.any(np.abs(moments) > 0))
+        magnetic = [e for e in MAGNETIC_ELEMENTS if e in calc.structure.elements]
+        if magnetic and not has_moments and calc.get("system", "noncolin") is not True:
+            yield Issue(
+                "info",
+                "magnetism.suggest_spin",
+                f"{', '.join(magnetic)} {'is' if len(magnetic) == 1 else 'are'} usually "
+                "magnetic, but this run is not spin-polarized. To find a magnetic ground state, "
+                "give the atoms initial moments (or set nspin=2 and starting_magnetization). Cr "
+                "and Mn are often antiferromagnetic: use distinct kinds.",
+                "system.nspin",
+            )
         return
     starting = dict(calc.per_kind.get("starting_magnetization", {}))
     indexed = [

@@ -79,10 +79,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="pseudopotential for an element: file name in the library, md5 or path (repeatable)",
     )
     calc_options.add_argument(
-        "--functional", default="PBE", help="preferred functional (default PBE)"
+        "--functional",
+        default="PBE",
+        help="functional of the pseudopotentials to prefer (default PBE)",
     )
     calc_options.add_argument(
-        "--kspacing", type=float, default=0.2, help="k-spacing in 1/Å incl. 2π (0.2)"
+        "--xc",
+        metavar="INPUT_DFT",
+        help="exchange-correlation override, e.g. pbe0 or hse (pw.x input_dft); hybrids prefer "
+        "norm-conserving pseudopotentials of their parent functional",
+    )
+    calc_options.add_argument(
+        "--calc",
+        dest="calculation",
+        choices=["scf", "relax", "vc-relax", "md", "vc-md"],
+        default="scf",
+        help="calculation type (scf)",
+    )
+    calc_options.add_argument(
+        "--precision",
+        choices=["low", "normal", "high", "accurate"],
+        default="normal",
+        help="sets cutoffs, k-spacing and thresholds together (normal)",
+    )
+    calc_options.add_argument(
+        "--kspacing", type=float, help="k-spacing in 1/Å incl. 2π (default: from precision)"
+    )
+    calc_options.add_argument(
+        "--spin",
+        choices=["auto", "none", "collinear", "noncollinear", "soc"],
+        default="auto",
+        help="auto: spin-polarized when the structure has magnetic moments",
+    )
+    calc_options.add_argument(
+        "--insulator", action="store_true", help="fixed occupations instead of smearing"
+    )
+    calc_options.add_argument(
+        "--fmax", type=float, help="relaxation: max force in eV/Å (default: from precision)"
+    )
+    calc_options.add_argument(
+        "--cell",
+        choices=["all", "ibrav", "shape", "volume", "2Dxy"],
+        default="all",
+        help="vc-relax: cell degrees of freedom (all)",
+    )
+    calc_options.add_argument(
+        "--press", type=float, default=0.0, help="vc-relax: target pressure in GPa (0)"
     )
     calc_options.add_argument(
         "--set",
@@ -279,8 +321,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _build_calculation(args: argparse.Namespace) -> Any:
     """Structure + chosen pseudos + defaults + ``--set`` → PwCalculation (shared by input/run)."""
+    from pwgui.core.qe.options import (
+        CalcOptions,
+        RelaxOptions,
+        build_pw,
+        prefer_norm_conserving,
+        pseudo_functional,
+    )
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
-    from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
     from pwgui.core.structure.io import read_structure
 
@@ -293,19 +341,29 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         if not sep or not element or not ref:
             raise PwguiError(f"--pseudo {item!r}: expected ELEMENT=FILE, e.g. Si=Si.pbe.UPF.")
         explicit[element] = ref
-    choices = select_pseudos(s, library, explicit, functional=args.functional)
+    options = CalcOptions(
+        calculation=args.calculation,
+        precision=args.precision,
+        kspacing=args.kspacing,
+        functional=args.xc,
+        spin=args.spin,
+        occupations="fixed" if args.insulator else "smearing",
+        relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
+    )
+    functional = pseudo_functional(options, default=args.functional)
+    choices = select_pseudos(
+        s, library, explicit, functional=functional, prefer_nc=prefer_norm_conserving(options)
+    )
     for c in choices:
         how = "given" if c.explicit else "chosen"
         print(f"{c.element}: {c.info.filename} ({how}; {c.info.describe()})", file=sys.stderr)
-        if not c.explicit and (c.info.functional or "").lower() != args.functional.lower():
+        if not c.explicit and (c.info.functional or "").lower() != functional.lower():
             print(
-                f"note: no {args.functional} pseudopotential for {c.element}; using "
+                f"note: no {functional} pseudopotential for {c.element}; using "
                 f"{c.info.functional or c.info.functional_raw}",
                 file=sys.stderr,
             )
-    calc = PwCalculation.default_scf(
-        s, {c.element: c.info for c in choices}, kspacing=args.kspacing
-    )
+    calc = build_pw(s, {c.element: c.info for c in choices}, options)
     return apply_settings(calc, args.settings)
 
 

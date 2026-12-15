@@ -130,7 +130,7 @@ def issue_codes(d: CalculationSetupDialog) -> set[str]:
 
 
 def test_expert_override_wins_and_shows_in_preview(dialog) -> None:
-    assert dialog.parameters()["electrons"]["mixing_beta"] != 0.3
+    assert "mixing_beta" not in dialog.parameters()["electrons"]  # pw.x default, not written
     assert dialog.set_override("MIXING_BETA", "0.3d0")
     assert dialog.parameters()["electrons"]["mixing_beta"] == 0.3
     assert dialog.set_override("nosym", ".true.")
@@ -260,3 +260,85 @@ def test_spin_polarized_sets_starting_magnetization_by_kind(qtbot) -> None:
     assert "starting_magnetization(1) = 0.125" in text  # 2 μB / 16 valence electrons
     assert "starting_magnetization(2) = -0.125" in text
     assert "magnetism.no_starting_moment" not in {i.code for i in d.current_issues}
+
+
+# ------------------------------------------------------------------ core options (M1 WP1)
+def test_default_input_matches_core_and_cli(dialog) -> None:
+    """The dialog is a view of CalcOptions: its defaults give exactly build_pw's input."""
+    from pwgui.core.qe.options import CalcOptions, build_pw
+
+    expected = build_pw(
+        dialog.structure,
+        {"Si": dialog.selected_pseudos()["Si"]},
+        CalcOptions(title="Si"),
+        qe_version=dialog.schema.qe_version,
+    )
+    assert dialog.calculation().to_text(force=True) == expected.to_text(force=True)
+    dialog.calc_type.setCurrentIndex(dialog.calc_type.findData("vc-relax"))
+    dialog.precision.setCurrentIndex(dialog.precision.findData("high"))
+    expected = build_pw(
+        dialog.structure,
+        {"Si": dialog.selected_pseudos()["Si"]},
+        CalcOptions(title="Si", calculation="vc-relax", precision="high"),
+        qe_version=dialog.schema.qe_version,
+    )
+    assert dialog.calculation().to_text(force=True) == expected.to_text(force=True)
+
+
+def test_thresholds_in_ev_preview_in_ry(dialog) -> None:
+    dialog.calc_type.setCurrentIndex(dialog.calc_type.findData("vc-relax"))
+    assert dialog.fmax.value() == pytest.approx(0.02)  # Normal
+    dialog.fmax.setValue(0.026)
+    dialog.press.setValue(1.5)  # GPa
+    dialog.energy_thr.setText("1.36e-3")
+    dialog.degauss.setValue(0.272)
+    control = dialog.parameters()["control"]
+    assert control["forc_conv_thr"] == pytest.approx(1e-3, rel=0.02)
+    assert control["etot_conv_thr"] == pytest.approx(1e-4)
+    assert dialog.parameters()["cell"]["press"] == 15.0  # kbar
+    assert dialog.parameters()["system"]["degauss"] == 0.02  # Ry
+    dialog.conv_thr.setText("1.36e-7")
+    assert dialog.parameters()["electrons"]["conv_thr"] == pytest.approx(1e-8)
+
+
+def test_precision_level_resets_threshold_fields(dialog) -> None:
+    dialog.conv_thr.setText("1e-3")
+    dialog.precision.setCurrentIndex(dialog.precision.findData("accurate"))
+    assert dialog.parameters()["electrons"]["conv_thr"] == 2e-11  # 1e-11 Ry per atom × 2
+    assert float(dialog.energy_thr.text()) == pytest.approx(2e-6)  # eV, 1e-6 per atom
+
+
+def test_bad_threshold_is_an_error(dialog) -> None:
+    dialog.refresh()
+    assert "input.not_a_number" not in {i.code for i in dialog.current_issues}
+    dialog.conv_thr.setText("")
+    dialog.refresh()
+    found = {i.code: i for i in dialog.current_issues}
+    assert found["input.not_a_number"].where == "electrons.conv_thr"
+    assert dialog._issue_labels["electrons.conv_thr"].text().startswith("Error:")
+
+
+def test_hybrid_prefers_norm_conserving_unless_chosen(dialog, qtbot) -> None:
+    assert dialog.pseudos() == {"Si": "Si.pbe-n-kjpaw_psl.1.0.0.UPF"}
+    dialog.functional.setCurrentIndex(dialog.functional.findData("pbe0"))
+    assert dialog.pseudos() == {"Si": "Si_ONCV_PBE-1.2.upf"}
+    dialog.refresh()
+    codes = {i.code for i in dialog.current_issues}
+    assert "pseudo.hybrid_on_parent" in codes
+    assert "pseudo.hybrid_uspp" not in codes
+    # a file picked by hand stays when the functional changes
+    combo = dialog.pseudo_combos["Si"]
+    combo.setCurrentIndex(combo.findText("Si.pbe-n-kjpaw_psl.1.0.0.UPF"))
+    dialog.functional.setCurrentIndex(dialog.functional.findData("hse"))
+    assert dialog.pseudos() == {"Si": "Si.pbe-n-kjpaw_psl.1.0.0.UPF"}
+    dialog.refresh()
+    assert "pseudo.hybrid_uspp" in {i.code for i in dialog.current_issues}
+
+
+def test_spin_auto_follows_moments(qtbot) -> None:
+    atoms = bulk("Fe", "bcc", a=2.87)
+    atoms.set_initial_magnetic_moments([2.0])
+    d = CalculationSetupDialog(Structure.from_ase(atoms, label="Fe"), Config.load())
+    qtbot.addWidget(d)
+    assert d.spin.currentData() == "auto"
+    assert d.parameters()["system"]["nspin"] == 2

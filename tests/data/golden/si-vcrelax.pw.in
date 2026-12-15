@@ -1,0 +1,43 @@
+&CONTROL
+  calculation = 'vc-relax'
+  nstep = 100
+  tstress = .true.
+  tprnfor = .true.
+  outdir = './out'
+  prefix = 'pwgui'
+  etot_conv_thr = 1.47d-6
+  forc_conv_thr = 0.000389
+  pseudo_dir = 'pseudo'
+/
+&SYSTEM
+  ibrav = 0
+  nat = 2
+  ntyp = 1
+  ecutwfc = 53.0
+  ecutrho = 212.0
+  occupations = 'smearing'
+  degauss = 0.01
+  smearing = 'mv'
+/
+&ELECTRONS
+  conv_thr = 2.0d-10
+/
+&IONS
+  ion_dynamics = 'bfgs'
+/
+&CELL
+  cell_dynamics = 'bfgs'
+  press = 10.0
+  cell_dofree = 'ibrav'
+/
+ATOMIC_SPECIES
+  Si     28.085000  Si.pbe-n-kjpaw_psl.1.0.0.UPF
+ATOMIC_POSITIONS crystal
+  Si      0.0000000000     0.0000000000     0.0000000000
+  Si      0.2500000000     0.2500000000     0.2500000000
+K_POINTS automatic
+  14 14 14 0 0 0
+CELL_PARAMETERS angstrom
+      0.0000000000     2.7155000000     2.7155000000
+      2.7155000000     0.0000000000     2.7155000000
+      2.7155000000     2.7155000000     0.0000000000

@@ -242,6 +242,59 @@ def test_pseudo_functional_vs_input_dft(base) -> None:
     )
 
 
+def _si_nc(lib) -> PwCalculation:
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    return PwCalculation.default_scf(s, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")})
+
+
+@pytest.mark.parametrize("dft", ["pbe0", "HSE", "gaupbe", "pbe-ah"])
+def test_pseudo_hybrid_on_parent(lib, dft) -> None:
+    """PBE files under a PBE-based hybrid: standard practice, a note rather than a warning."""
+    calc = with_params(_si_nc(lib), "system", input_dft=dft)
+    found = {i.code: i.level for i in calc.validate()}
+    assert found.get("pseudo.hybrid_on_parent") == "info"
+    assert "pseudo.functional_vs_input_dft" not in found
+    assert "pseudo.hybrid_on_parent" not in codes(_si_nc(lib))  # no hybrid, no note
+
+
+def test_pseudo_hybrid_on_other_parent_still_warns(lib) -> None:
+    calc = with_params(_si_nc(lib), "system", input_dft="b3lyp")  # BLYP-based, PBE files
+    issues = {i.code: i for i in calc.validate()}
+    assert issues["pseudo.functional_vs_input_dft"].level == "warning"
+    assert "BLYP" in issues["pseudo.functional_vs_input_dft"].message
+    assert "pseudo.hybrid_on_parent" not in issues
+
+
+def test_pseudo_hybrid_uspp(base, lib) -> None:
+    assert "pseudo.hybrid_uspp" in codes(with_params(base, "system", input_dft="pbe0"))  # PAW
+    assert "pseudo.hybrid_uspp" not in codes(with_params(_si_nc(lib), "system", input_dft="pbe0"))
+    assert "pseudo.hybrid_uspp" not in codes(base)  # PAW without a hybrid is fine
+
+
+def test_cutoff_ecutfock_unsupported(base, lib) -> None:
+    nc = with_params(_si_nc(lib), "system", input_dft="pbe0", ecutfock=60.0)
+    assert "cutoff.ecutfock_unsupported" in codes(nc)  # default SCF computes stress
+    no_stress = with_params(nc, "control", tstress=False)
+    assert "cutoff.ecutfock_unsupported" not in codes(no_stress)
+    vc = with_params(no_stress, "control", calculation="vc-relax")
+    assert "cutoff.ecutfock_unsupported" in codes(vc)
+    paw = with_params(base, "system", input_dft="pbe0", ecutfock=60.0)
+    assert "cutoff.ecutfock_unsupported" in codes(with_params(paw, "control", tstress=False))
+
+
+def test_hybrid_parent_table() -> None:
+    from pwgui.core.qe.pw_rules import hybrid_parent, is_hybrid
+
+    assert hybrid_parent("PBE0") == "PBE"
+    assert hybrid_parent(" hse ") == "PBE"
+    assert hybrid_parent("PBESOL-AH") == "PBEsol"
+    assert hybrid_parent("bhandhlyp") == "BLYP"
+    assert hybrid_parent("scan0") == "SCAN"
+    assert hybrid_parent("pbe") is None
+    assert is_hybrid("b3lyp")
+    assert not is_hybrid("pbesol")
+
+
 def test_pseudo_spinorbit_needs_full(base, lib) -> None:
     so = with_params(base, "system", lspinorb=True, noncolin=True)
     assert "pseudo.spinorbit_needs_full" in codes(so)
@@ -335,3 +388,28 @@ def test_levels(base) -> None:
     levels = {i.code: i.level for i in calc.validate()}
     assert levels["schema.managed"] == "error"
     assert levels["magnetism.no_starting_moment"] == "warning"
+
+
+def test_magnetism_suggest_spin(lib) -> None:
+    """Fe without moments and without spin: a note suggesting a spin-polarized run."""
+    no_moments = bulk("Fe", "bcc", a=2.87)
+    no_moments.set_initial_magnetic_moments([0.0])  # ASE's bulk Fe comes with 2.3 μB
+    fe = Structure.from_ase(no_moments)
+    plain = PwCalculation.default_scf(fe, {"Fe": lib.get("Fe.pbe-spn-rrkjus_psl.1.0.0.UPF")})
+    found = {i.code: i for i in plain.validate()}
+    assert found["magnetism.suggest_spin"].level == "info"
+    assert "Fe" in found["magnetism.suggest_spin"].message
+    spin = with_params(plain, "system", nspin=2)
+    assert "magnetism.suggest_spin" not in codes(spin)  # spin already on (other rules apply)
+    atoms = bulk("Fe", "bcc", a=2.87)
+    atoms.set_initial_magnetic_moments([2.0])
+    moments = PwCalculation.default_scf(
+        Structure.from_ase(atoms), {"Fe": lib.get("Fe.pbe-spn-rrkjus_psl.1.0.0.UPF")}
+    )
+    assert "magnetism.suggest_spin" not in codes(moments)
+
+
+def test_choose_prefers_nc_for_hybrids(lib) -> None:
+    assert lib.choose("Si").pseudo_type == "PAW"
+    assert lib.choose("Si", prefer_nc=True).filename == "Si_ONCV_PBE-1.2.upf"
+    assert lib.choose("Fe", prefer_nc=True).pseudo_type == "US"  # no NC file: falls back

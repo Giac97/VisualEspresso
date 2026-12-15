@@ -466,21 +466,26 @@ class PseudoLibrary:
             and (relativistic is None or p.relativistic == relativistic)
         ]
 
-    def choose(self, element: str, functional: str | None = "PBE") -> PseudoInfo | None:
+    def choose(
+        self, element: str, functional: str | None = "PBE", prefer_nc: bool = False
+    ) -> PseudoInfo | None:
         """Deterministic default for an element.
 
         Preference: matching functional, then files with suggested cutoffs, then PAW > US > NC,
         then file name. Spin–orbit (fully relativistic) files are only chosen if nothing else.
+        ``prefer_nc`` (hybrid functionals) puts norm-conserving files first, before the cutoff
+        criterion: ONCV files usually carry no usable suggestion.
         """
         candidates = self.for_element(element)
         if not candidates:
             return None
 
-        def rank(p: PseudoInfo) -> tuple[int, int, int, int, str]:
+        def rank(p: PseudoInfo) -> tuple[int, int, int, int, int, str]:
             func_ok = functional is None or (p.functional or "").lower() == functional.lower()
             return (
                 0 if func_ok else 1,
                 1 if p.has_so else 0,
+                0 if not prefer_nc or p.pseudo_type == "NC" else 1,
                 0 if p.wfc_cutoff_ry else 1,
                 _TYPE_PREFERENCE.get(p.pseudo_type, 9),
                 p.filename.lower(),

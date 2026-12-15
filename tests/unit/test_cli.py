@@ -325,3 +325,55 @@ def test_project_create_add_show(capsys, data_dir, tmp_path) -> None:
     code, _, err = run(capsys, "project", "show", str(tmp_path))
     assert code == 1
     assert "not a PWGui project" in err
+
+
+def test_input_calculation_options_match_core(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    """`pwgui input` with options == build_pw with the same CalcOptions, byte for byte."""
+    from pwgui.core.qe.options import CalcOptions, RelaxOptions, build_pw
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.structure.io import read_structure
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    out = tmp_path / "pw.in"
+    code, _, err = run(
+        capsys,
+        "input",
+        str(cif),
+        "--calc",
+        "vc-relax",
+        "--precision",
+        "high",
+        "--fmax",
+        "0.01",
+        "--press",
+        "2",
+        "--cell",
+        "ibrav",
+        "-o",
+        str(out),
+    )
+    assert code == 0, err
+    lib = PseudoLibrary([data_dir / "pseudos"])
+    lib.refresh()
+    options = CalcOptions(
+        calculation="vc-relax",
+        precision="high",
+        relax=RelaxOptions(fmax_ev_ang=0.01, press_gpa=2.0, cell="ibrav"),
+    )
+    expected = build_pw(read_structure(cif), {"Si": lib.choose("Si")}, options)
+    assert out.read_text() == expected.to_text()
+    assert "press = 20.0" in out.read_text()
+
+
+def test_input_hybrid_prefers_nc(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    out = tmp_path / "pw.in"
+    code, _, err = run(capsys, "input", str(cif), "--xc", "pbe0", "-o", str(out))
+    assert code == 0, err
+    assert "Si: Si_ONCV_PBE-1.2.upf (chosen" in err
+    assert "Note: pbe0 uses the PBE pseudopotentials" in err
+    assert "input_dft = 'pbe0'" in out.read_text()
+    code, _, err = run(capsys, "input", str(cif), "--insulator", "-o", str(out))
+    assert "occupations = 'fixed'" in out.read_text()

@@ -47,6 +47,8 @@ pwgui info si.cif                    # formula, QE species, symmetry, k-mesh
 pwgui doc ecutrho                    # type, default and help for any pw.x variable (QE 7.5 schema)
 pwgui input si.cif -o pw.in          # pw.in with smart defaults; issues are printed, errors stop it
 pwgui input si.cif --set ecutwfc=50 --set system.occupations=\'smearing\' -o pw.in
+pwgui input si.cif --calc vc-relax --precision high --fmax 0.01 --press 0 -o pw.in   # eV/Å, GPa
+pwgui input si.cif --xc pbe0 --insulator -o pw.in    # hybrid: PBE pseudopotentials, NC preferred
 pwgui run si.cif work/ --np 2        # run pw.x locally and summarize the results
 pwgui run si.cif --project Study     # …or keep it in a project (Study.pwgui/)
 pwgui project show Study.pwgui       # structures and calculations, with status and energy

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import math
 import os
 import shlex
 from collections.abc import Callable
@@ -63,14 +62,26 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config
 from pwgui.core.qe.fortran import format_value
-from pwgui.core.qe.kpoints import KMesh, mesh_from_spacing
+from pwgui.core.qe.kpoints import mesh_from_spacing
+from pwgui.core.qe.options import (
+    DEFAULT_DEGAUSS_EV,
+    PRECISION_LEVELS,
+    CalcOptions,
+    MdOptions,
+    RelaxOptions,
+    ScfOptions,
+    build_pw,
+    cutoffs,
+    prefer_norm_conserving,
+    pseudo_functional,
+)
 from pwgui.core.qe.pseudos import (
     PseudoInfo,
     PseudoLibrary,
     default_cache_path,
     suggested_cutoffs,
 )
-from pwgui.core.qe.pw_input import PwCalculation, pseudos_by_kind, starting_magnetization
+from pwgui.core.qe.pw_input import DEFAULT_PREFIX, PwCalculation, pseudos_by_kind
 from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
@@ -82,6 +93,7 @@ from pwgui.errors import SchemaError
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
 from pwgui.gui.workers import run_in_background
+from pwgui.units import RY_EV
 
 # (value, label, milestone). A milestone marks an entry that is shown but not available yet.
 CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
@@ -112,6 +124,7 @@ FUNCTIONALS = [
     ("pbe0", "PBE0 (hybrid)"),
 ]
 SPIN_MODES = [
+    ("auto", "Automatic (spin-polarized if atoms have moments)"),
     ("none", "Non-spin-polarized"),
     ("collinear", "Spin-polarized (collinear)"),
     ("noncollinear", "Non-collinear"),
@@ -123,12 +136,6 @@ VDW = [
     ("ts", "Tkatchenko–Scheffler"),
     ("mbd", "MBD"),
     ("xdm", "XDM"),
-]
-PRECISION_LEVELS = [  # label, cutoff factor, k-spacing (1/Å incl. 2π), conv_thr per atom
-    ("Low", 0.8, 0.30, 1e-7),
-    ("Normal", 1.0, 0.20, 1e-9),
-    ("High", 1.2, 0.15, 1e-10),
-    ("Accurate", 1.4, 0.10, 1e-11),
 ]
 PAGE_MAX_WIDTH = 720  # px; long form rows are hard to scan
 log = logging.getLogger(__name__)
@@ -184,6 +191,11 @@ class CalculationSetupDialog(QDialog):
             self.schema = None
         #: Expert overrides: (namelist lower case, variable name) -> value; they win over sections
         self.overrides: dict[tuple[str, str], Any] = {}
+        #: text a precision level last put in a number field (left to core until edited)
+        self._level_text: dict[QLineEdit, str] = {}
+        #: elements whose pseudopotential the user picked (functional changes keep them)
+        self._pseudos_by_hand: set[str] = set()
+        self._choosing = False
         if library is None:
             library = PseudoLibrary(config.effective_pseudo_dirs(), cache=default_cache_path())
             library.refresh()
@@ -357,9 +369,9 @@ class CalculationSetupDialog(QDialog):
     def _tab_precision(self) -> QWidget:
         form = QFormLayout()
         self.precision = QComboBox()
-        for name, *_ in PRECISION_LEVELS:
-            self.precision.addItem(name)
-        self.precision.setCurrentIndex(1)
+        for level in PRECISION_LEVELS.values():
+            self.precision.addItem(level.label, level.name)
+        self.precision.setCurrentIndex(self.precision.findData(CalcOptions().precision))
         self._field(form, "Precision level", self.precision)
         self.ecutwfc = _dspin(5, 500, 40, 5, 1, self)
         self._field(form, "Wavefunction cutoff, ecutwfc (Ry)", self.ecutwfc, "system.ecutwfc")
@@ -394,15 +406,16 @@ class CalculationSetupDialog(QDialog):
             self,
         )
         self._field(occ, "Smearing", self.smearing)
-        self.degauss = _dspin(0, 0.2, 0.01, 0.002, 4, self)
-        self._field(occ, "Width, degauss (Ry)", self.degauss, "system.degauss")
+        self.degauss = _dspin(0, 3.0, round(DEFAULT_DEGAUSS_EV, 3), 0.01, 3, self)
+        self._field(occ, "Width (eV)", self.degauss, "system.degauss")
         box = QGroupBox("Occupations")
         box.setLayout(occ)
         return self._page(
             form,
             box,
             self._note(
-                "The precision level sets cutoffs, k-point spacing and SCF threshold together. "
+                "The precision level sets cutoffs, k-point spacing, the SCF threshold and the "
+                "relaxation thresholds together. "
                 "Cutoffs are the largest suggestions of the selected pseudopotentials, scaled by "
                 "the level (Low ×0.8 … Accurate ×1.4); edit them freely afterwards."
             ),
@@ -410,14 +423,12 @@ class CalculationSetupDialog(QDialog):
 
     def _tab_scf(self) -> QWidget:
         form = QFormLayout()
-        self.conv_thr = QLineEdit("1e-9")
-        validator = QDoubleValidator(0.0, 1.0, 20, self.conv_thr)
-        validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
-        self.conv_thr.setValidator(validator)
+        defaults = ScfOptions()
+        self.conv_thr = self._number_edit()
         self._field(
-            form, "Convergence threshold, conv_thr (Ry)", self.conv_thr, "electrons.conv_thr"
+            form, "Convergence threshold (eV, whole cell)", self.conv_thr, "electrons.conv_thr"
         )
-        self.mixing_beta = _dspin(0.01, 1.0, 0.4, 0.05, 2, self)
+        self.mixing_beta = _dspin(0.01, 1.0, defaults.mixing_beta, 0.05, 2, self)
         self._field(form, "Mixing factor, mixing_beta", self.mixing_beta)
         self.mixing_mode = _combo(
             [
@@ -428,7 +439,7 @@ class CalculationSetupDialog(QDialog):
             self,
         )
         self._field(form, "Mixing mode", self.mixing_mode)
-        self.maxstep = _ispin(1, 10000, 100, self)
+        self.maxstep = _ispin(1, 10000, defaults.max_steps, self)
         self._field(form, "Maximum SCF iterations", self.maxstep)
         self.diago = _combo(
             [
@@ -445,14 +456,19 @@ class CalculationSetupDialog(QDialog):
 
     def _tab_dynamics(self) -> QWidget:
         relax = QFormLayout()
-        self.forc_conv_thr = _dspin(1e-5, 1e-1, 1e-3, 1e-4, 5, self)
-        self._field(relax, "Force threshold (Ry/bohr)", self.forc_conv_thr)
-        self.etot_conv_thr = _dspin(1e-7, 1e-1, 1e-4, 1e-5, 7, self)
-        self._field(relax, "Energy threshold (Ry)", self.etot_conv_thr)
+        relax_defaults, md_defaults = RelaxOptions(), MdOptions()
+        self.fmax = _dspin(1e-4, 5.0, CalcOptions().level.fmax_ev_ang, 0.005, 4, self)
+        self._field(relax, "Force threshold (eV/Å)", self.fmax, "control.forc_conv_thr")
+        self.energy_thr = self._number_edit()
+        self._field(
+            relax, "Energy threshold (eV, whole cell)", self.energy_thr, "control.etot_conv_thr"
+        )
         self.ion_dynamics = _combo(
             [("bfgs", "BFGS"), ("fire", "FIRE"), ("damp", "Damped dynamics")], self
         )
         self._field(relax, "Algorithm", self.ion_dynamics)
+        self.relax_steps = _ispin(1, 100_000, relax_defaults.max_steps, self)
+        self._field(relax, "Maximum ionic steps", self.relax_steps)
         self.cell_dofree = _combo(
             [
                 ("all", "All cell parameters"),
@@ -464,15 +480,15 @@ class CalculationSetupDialog(QDialog):
             self,
         )
         self._field(relax, "Cell degrees of freedom", self.cell_dofree)
-        self.press = _dspin(-1e5, 1e5, 0.0, 1.0, 2, self)
-        self._field(relax, "Target pressure (kbar)", self.press)
+        self.press = _dspin(-1e4, 1e4, relax_defaults.press_gpa, 0.1, 3, self)
+        self._field(relax, "Target pressure (GPa)", self.press, "cell.press")
         self.relax_box = QGroupBox("Relaxation")
         self.relax_box.setLayout(relax)
 
         md = QFormLayout()
-        self.dt = _dspin(1, 200, 20, 1, 1, self)
-        self._field(md, "Time step (Ry a.u., 1 = 0.0484 fs)", self.dt)
-        self.nstep = _ispin(1, 1_000_000, 100, self)
+        self.dt = _dspin(0.01, 20, md_defaults.dt_fs, 0.1, 2, self)
+        self._field(md, "Time step (fs)", self.dt, "control.dt")
+        self.nstep = _ispin(1, 1_000_000, md_defaults.steps, self)
         self._field(md, "Number of steps", self.nstep)
         self.thermostat = _combo(
             [
@@ -484,7 +500,7 @@ class CalculationSetupDialog(QDialog):
             self,
         )
         self._field(md, "Thermostat", self.thermostat)
-        self.tempw = _dspin(0, 10000, 300, 10, 1, self)
+        self.tempw = _dspin(0, 10000, md_defaults.temperature_k, 10, 1, self)
         self._field(md, "Temperature (K)", self.tempw)
         self.md_box = QGroupBox("Molecular dynamics")
         self.md_box.setLayout(md)
@@ -528,14 +544,11 @@ class CalculationSetupDialog(QDialog):
                     f"{info.path}\n{info.describe()}",
                     Qt.ItemDataRole.ToolTipRole,
                 )
-            default = self.library.choose(el, functional=DEFAULT_PSEUDO_FUNCTIONAL)
-            if default is not None:
-                combo.setCurrentIndex(candidates.index(default))
-            combo.currentIndexChanged.connect(self._on_pseudo_changed)
+            combo.currentIndexChanged.connect(lambda _i, el=el: self._on_pseudo_changed(el))
             self.pseudo_combos[el] = combo
             self.pseudo_table.setCellWidget(row, 1, combo)
             self.pseudo_table.setItem(row, 2, QTableWidgetItem())
-        self._update_pseudo_details()
+        self._choose_default_pseudos()
         dirs = ", ".join(str(d) for d in self.library.dirs) or "(none)"
         issue = QLabel()
         issue.setWordWrap(True)
@@ -545,9 +558,11 @@ class CalculationSetupDialog(QDialog):
             self.pseudo_table,
             issue,
             self._note(
-                f"Library: {dirs} ({len(self.library)} files). Defaults prefer "
-                f"{DEFAULT_PSEUDO_FUNCTIONAL} files with suggested cutoffs, PAW before "
-                "ultrasoft before norm-conserving. Change the directories in Preferences."
+                f"Library: {dirs} ({len(self.library)} files). Defaults prefer files of the "
+                f"selected functional ({DEFAULT_PSEUDO_FUNCTIONAL} if it comes from the "
+                "pseudopotentials) with suggested cutoffs, PAW before ultrasoft before "
+                "norm-conserving. Hybrids (PBE0, HSE) use their parent functional's files and "
+                "prefer norm-conserving ones. Change the directories in Preferences."
             ),
         )
 
@@ -690,23 +705,74 @@ class CalculationSetupDialog(QDialog):
             edit.textChanged.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
+        self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
         self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
 
     def _apply_precision_level(self) -> None:
-        _, factor, spacing, conv = PRECISION_LEVELS[self.precision.currentIndex()]
-        selected = [p for p in self.selected_pseudos().values() if p is not None]
-        base = suggested_cutoffs(selected)
-        ecutwfc = math.ceil(base.ecutwfc * factor)
+        """Set the fields a precision level controls (core values; the user may edit them)."""
+        options = CalcOptions(precision=self.precision.currentData())
+        level = options.level
+        selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
+        ecutwfc, ecutrho, _missing = cutoffs(selected, options)
         self.ecutwfc.setValue(ecutwfc)
-        self.ecutrho.setValue(max(math.ceil(base.ecutrho * factor), 4 * ecutwfc))  # QE: ≥ 4×
+        self.ecutrho.setValue(ecutrho)
+        base = suggested_cutoffs(selected.values())
         text = f"Suggested by the pseudopotentials: {base.ecutwfc:.0f} / {base.ecutrho:.0f} Ry"
         if base.missing:
             text += f"; no suggestion in {', '.join(base.missing)}, generic values used"
         if not selected:
             text = "No pseudopotentials selected: generic cutoffs."
-        self.cutoff_source.setText(f"{text} (×{factor:g} for this level).")
-        self.kspacing.setValue(spacing)
-        self.conv_thr.setText(f"{conv * self.structure.nat:.0e}")
+        self.cutoff_source.setText(f"{text} (×{level.cutoff_factor:g} for this level).")
+        self.kspacing.setValue(level.kspacing)
+        self.fmax.setValue(level.fmax_ev_ang)
+        nat = self.structure.nat
+        # Shown in eV, but left to core (None) until edited, so the input matches `pwgui input`.
+        self._set_level_value(self.conv_thr, level.conv_thr_ry_per_atom * nat * RY_EV)
+        self._set_level_value(self.energy_thr, level.energy_ev_per_atom * nat)
+
+    # ---------------------------------------------- numbers that follow the level until edited
+    def _number_edit(self) -> QLineEdit:
+        edit = QLineEdit(self)
+        validator = QDoubleValidator(0.0, 1e3, 20, edit)
+        validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
+        edit.setValidator(validator)
+        return edit
+
+    def _set_level_value(self, edit: QLineEdit, value: float) -> None:
+        text = f"{value:.3g}"
+        self._level_text[edit] = text
+        edit.setText(text)
+
+    def _edited_value(self, edit: QLineEdit) -> float | None:
+        """None while the field shows the precision level's value, else the number typed."""
+        text = edit.text().strip()
+        if text == self._level_text.get(edit):
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+    def _bad_numbers(self) -> list[Issue]:
+        issues = []
+        for edit, where, what in (
+            (self.conv_thr, "electrons.conv_thr", "SCF convergence threshold"),
+            (self.energy_thr, "control.etot_conv_thr", "energy threshold"),
+        ):
+            try:
+                ok = float(edit.text()) > 0
+            except ValueError:
+                ok = False
+            if not ok:
+                issues.append(
+                    Issue(
+                        "error",
+                        "input.not_a_number",
+                        f"The {what} must be a positive number in eV, e.g. 1e-5.",
+                        where,
+                    )
+                )
+        return issues
 
     def _on_calc_type_changed(self) -> None:
         calc = self.calc_type.currentData()
@@ -734,28 +800,89 @@ class CalculationSetupDialog(QDialog):
     def pseudos(self) -> dict[str, str]:
         return {el: p.filename if p else "" for el, p in self.selected_pseudos().items()}
 
+    def options(self) -> CalcOptions:
+        """The settings as core options (eV, Å, fs, GPa): the dialog is a view of them."""
+        overrides: dict[str, dict[str, Any]] = {}
+        for (namelist, name), value in self.overrides.items():
+            overrides.setdefault(namelist, {})[name] = value
+        return CalcOptions(
+            calculation=self.calc_type.currentData(),
+            precision=self.precision.currentData(),
+            title=self.title_edit.text(),
+            prefix=self.prefix_edit.text() or DEFAULT_PREFIX,
+            ecutwfc_ry=self.ecutwfc.value(),
+            ecutrho_ry=self.ecutrho.value(),
+            kspacing=self.kspacing.value(),
+            functional=self.functional.currentData() or None,
+            spin=self.spin.currentData(),
+            occupations=self.occupations.currentData(),
+            smearing=self.smearing.currentData(),
+            degauss_ev=self.degauss.value(),
+            vdw=self.vdw.currentData() or None,
+            charge=self.charge.value(),
+            scf=ScfOptions(
+                conv_thr_ev=self._edited_value(self.conv_thr),
+                mixing_beta=self.mixing_beta.value(),
+                mixing_mode=self.mixing_mode.currentData(),
+                max_steps=self.maxstep.value(),
+                diagonalization=self.diago.currentData(),
+            ),
+            relax=RelaxOptions(
+                fmax_ev_ang=self.fmax.value(),
+                energy_ev=self._edited_value(self.energy_thr),
+                algorithm=self.ion_dynamics.currentData(),
+                cell=self.cell_dofree.currentData(),
+                press_gpa=self.press.value(),
+                max_steps=self.relax_steps.value(),
+            ),
+            md=MdOptions(
+                dt_fs=self.dt.value(),
+                steps=self.nstep.value(),
+                thermostat=self.thermostat.currentData(),
+                temperature_k=self.tempw.value(),
+            ),
+            overrides=overrides,
+        )
+
     def calculation(self) -> PwCalculation:
         """The core calculation for the current settings (validated by ``validate()``)."""
-        params = self.parameters()
         selected = {el: p for el, p in self.selected_pseudos().items() if p is not None}
-        pseudos = pseudos_by_kind(self.structure, selected)
-        per_kind: dict[str, dict[str, float]] = {}
-        if params["system"].get("nspin") == 2:
-            start = starting_magnetization(self.structure, pseudos)
-            if start:
-                per_kind["starting_magnetization"] = start
-        return PwCalculation(
+        return build_pw(
             self.structure,
-            pseudos,
-            KMesh(self.kmesh()),
-            params,
-            per_kind,
+            pseudos_by_kind(self.structure, selected),
+            self.options(),
             qe_version=self.schema.qe_version if self.schema is not None else None,
         )
 
-    def _on_pseudo_changed(self) -> None:
+    def parameters(self) -> dict[str, dict[str, Any]]:
+        """``{namelist: {variable: value}}`` as pw.x reads them (Ry, bohr)."""
+        return self.calculation().params()
+
+    def _choose_default_pseudos(self) -> None:
+        """Select the core default for every element the user has not chosen by hand."""
+        options = CalcOptions(functional=self.functional.currentData() or None)
+        functional = pseudo_functional(options, default=DEFAULT_PSEUDO_FUNCTIONAL)
+        prefer_nc = prefer_norm_conserving(options)
+        self._choosing = True
+        try:
+            for el, combo in self.pseudo_combos.items():
+                if el in self._pseudos_by_hand:
+                    continue
+                best = self.library.choose(el, functional=functional, prefer_nc=prefer_nc)
+                if best is not None:
+                    combo.setCurrentIndex(combo.findData(best))
+        finally:
+            self._choosing = False
         self._update_pseudo_details()
-        self._apply_precision_level()
+        if hasattr(self, "fmax"):  # the precision page exists
+            self._apply_precision_level()
+
+    def _on_pseudo_changed(self, element: str) -> None:
+        if not self._choosing:
+            self._pseudos_by_hand.add(element)
+        self._update_pseudo_details()
+        if not self._choosing:
+            self._apply_precision_level()
 
     def _update_pseudo_details(self) -> None:
         for row, el in enumerate(self.elements):
@@ -764,72 +891,6 @@ class CalculationSetupDialog(QDialog):
             if item is not None:
                 item.setText(info.describe() if info else "")
                 item.setToolTip(str(info.path) if info else "")
-
-    def parameters(self) -> dict[str, dict[str, Any]]:
-        calc = str(self.calc_type.currentData())
-        control: dict[str, Any] = {
-            "calculation": calc,
-            "title": self.title_edit.text(),
-            "prefix": self.prefix_edit.text() or "pwgui",
-            "outdir": "./out",
-            "tprnfor": True,
-            "tstress": True,
-        }
-        system: dict[str, Any] = {"ecutwfc": self.ecutwfc.value(), "ecutrho": self.ecutrho.value()}
-        if self.functional.currentData():
-            system["input_dft"] = self.functional.currentData()
-        system["occupations"] = self.occupations.currentData()
-        if self.occupations.currentData() == "smearing":
-            system["smearing"] = self.smearing.currentData()
-            system["degauss"] = self.degauss.value()
-        spin = self.spin.currentData()
-        if spin == "collinear":
-            system["nspin"] = 2
-        elif spin in ("noncollinear", "soc"):
-            system["noncolin"] = True
-            if spin == "soc":
-                system["lspinorb"] = True
-        if self.vdw.currentData():
-            system["vdw_corr"] = self.vdw.currentData()
-        if self.charge.value():
-            system["tot_charge"] = self.charge.value()
-
-        electrons: dict[str, Any] = {
-            "conv_thr": self._float_or_text(self.conv_thr.text()),
-            "mixing_beta": self.mixing_beta.value(),
-            "mixing_mode": self.mixing_mode.currentData(),
-            "electron_maxstep": self.maxstep.value(),
-            "diagonalization": self.diago.currentData(),
-        }
-        params: dict[str, dict[str, Any]] = {
-            "control": control,
-            "system": system,
-            "electrons": electrons,
-        }
-        if calc in RELAX_TYPES:
-            control["forc_conv_thr"] = self.forc_conv_thr.value()
-            control["etot_conv_thr"] = self.etot_conv_thr.value()
-            params["ions"] = {"ion_dynamics": self.ion_dynamics.currentData()}
-        if calc in MD_TYPES:
-            control["dt"] = self.dt.value()
-            control["nstep"] = self.nstep.value()
-            ions: dict[str, Any] = {"ion_temperature": self.thermostat.currentData()}
-            if self.thermostat.currentData() != "not_controlled":
-                ions["tempw"] = self.tempw.value()
-            params["ions"] = ions
-        if calc in CELL_TYPES:
-            params["cell"] = {
-                "cell_dofree": self.cell_dofree.currentData(),
-                "press": self.press.value(),
-            }
-            if calc == "vc-relax":
-                params["cell"]["cell_dynamics"] = "bfgs"
-        for (namelist, name), value in self.overrides.items():
-            section = params.setdefault(namelist, {})
-            for key in [k for k in section if k.lower() == name.lower()]:
-                del section[key]
-            section[name] = value
-        return params
 
     # ================================================================== expert overrides
     def _on_expert_variable(self, var: Variable | None) -> None:
@@ -925,13 +986,6 @@ class CalculationSetupDialog(QDialog):
             self.expert_browser.select(key[1], key[0])
             self.expert_value.setFocus()
 
-    @staticmethod
-    def _float_or_text(text: str) -> float | str:
-        try:
-            return float(text)
-        except ValueError:
-            return text
-
     def command(self) -> str:
         n, k = self.nprocs.value(), self.npool.value()
         exe = self.config.find_executable("pw.x")
@@ -951,7 +1005,7 @@ class CalculationSetupDialog(QDialog):
         self.command_label.setText(self.command())
         calc = self.calculation()
         self.preview.setPlainText(calc.to_text(force=True))
-        issues = calc.validate()
+        issues = self._bad_numbers() + calc.validate()
         for k, issue in enumerate(issues):
             if issue.code == "schema.namelist_not_read":  # only possible through overrides
                 issues[k] = dataclasses.replace(issue, where="expert.overrides")

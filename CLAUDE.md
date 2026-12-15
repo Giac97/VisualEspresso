@@ -48,6 +48,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   known upstream defects. Unknown constructs become `ParseWarning`s, and the tests fail on any warning not
   pinned in `KNOWN_UPSTREAM_WARNINGS`. Handle new constructs in the parser; never pin a warning just to
   silence it.
+- **Calculation options live in core:** `core/qe/options.py` `CalcOptions` → `build_pw()`. The dialog
+  (`options()`) and the CLI flags are views of it. Defaults (precision levels, thresholds, smearing, spin,
+  pseudopotential preference) belong there, never in the GUI. `CalcOptions` is in eV, Å, fs and GPa;
+  `build_pw` converts to Ry, bohr and Ry time with `pwgui/units.py`. Only values that differ from pw.x's
+  defaults are written.
 - pw.x facts shared by the GUI and the writer (managed variables, which namelists are read for a calculation)
   live in `core/qe/pw_rules.py`. Don't duplicate them in the GUI.
 - **Persistence formats are versioned JSON:** `Structure.to_dict()`, `PwCalculation.to_dict()` (pseudos as
@@ -114,6 +119,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **ASE's `espresso-in` reader drops species labels** (`Fe1`/`Fe2` → `Fe`) and maps `starting_magnetization`
   by element. `read_structure` re-reads the labels from `ATOMIC_POSITIONS` and doesn't import the magnetization.
 - Use `ibrav`, `nat`, `ntyp` and `pseudo_dir` as **managed keys** computed by the writer. Users must not set them.
+- **Hybrids (PBE0, HSE, …) use the parent functional's pseudopotentials** (`pw_rules.hybrid_parent`).
+  Hybrid-consistent pseudopotentials are research-only, and ld1.x can't make them. pw.x runs hybrids best
+  with NC files: `ecutfock` isn't implemented for US/PAW files or for stress.
+- **MD needs `nosym`.** Otherwise pw.x aborts in `checkallsym` once thermostat velocities break the
+  symmetry.
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.

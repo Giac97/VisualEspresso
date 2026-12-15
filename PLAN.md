@@ -151,6 +151,20 @@ One **Precision** selector (Low / Normal / High / Accurate) drives several param
 | Force/energy thresholds | Tightened with the level |
 | Smearing | Default `mv`/`cold` at 0.01 Ry. Offer a "Fixed occupations (insulator)" switch. |
 
+As built (M1 WP1, `core/qe/options.py` `PRECISION_LEVELS`). Thresholds are per atom and are scaled by the
+number of atoms. `conv_thr` stays in Ry, because the M0 golden files pin it:
+
+| Level | Cutoff factor | k-spacing (Å⁻¹) | `conv_thr` (Ry/atom) | Max force (eV/Å) | Energy change (eV/atom) |
+|---|---|---|---|---|---|
+| Low | 0.8 | 0.30 | 1e-7 | 0.05 | 1e-3 |
+| Normal | 1.0 | 0.20 | 1e-9 | 0.02 | 1e-4 |
+| High | 1.2 | 0.15 | 1e-10 | 0.01 | 1e-5 |
+| Accurate | 1.4 | 0.10 | 1e-11 | 0.005 | 1e-6 |
+
+Normal's 0.02 eV/Å is 7.8e-4 Ry/bohr, slightly tighter than pw.x's default of 1e-3. Converted thresholds are
+written with 3 significant figures. Only values that differ from pw.x's defaults are written, such as
+`mixing_beta` ≠ 0.7. MD runs set `nosym`.
+
 Other defaults:
 - **Magnetism helper:** suggests `nspin=2` with reasonable `starting_magnetization` for Fe/Co/Ni/Mn/Cr/…, and
   AFM patterns via per-site moments, which generate the extra species pw.x needs automatically.
@@ -357,6 +371,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - For pseudopotential families, PWGui ships or fetches only the metadata (vendored if the license
       allows, else fetched with a pinned sha256), never the UPF files.
     - The raw-text input override is deferred to M2.
+13. **M1 WP1 as built (2026-12-15):**
+    - The precision levels also set relaxation thresholds, in eV/Å and eV per atom (table in §3.4).
+    - Hybrid functionals use their parent functional's pseudopotentials and prefer norm-conserving files.
+      `pseudo.hybrid_on_parent` is an info-level note, not a warning.
+    - `build_pw` writes `nosym` for MD. pw.x aborts in `checkallsym` once thermostat velocities break the
+      symmetry.
+    - The dialog's `mixing_beta` default changes from 0.4 to pw.x's 0.7, so the dialog and the CLI agree.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

@@ -38,9 +38,12 @@ def select_pseudos(
     library: PseudoLibrary,
     explicit: Mapping[str, str] | None = None,
     functional: str = "PBE",
+    prefer_nc: bool = False,
 ) -> list[PseudoChoice]:
     """A pseudopotential per element: ``explicit`` (element → file name, md5 or path) first,
     otherwise :meth:`PseudoLibrary.choose`. Raises PseudoError naming every element without one.
+    ``functional`` and ``prefer_nc`` come from the options (:func:`~pwgui.core.qe.options.
+    pseudo_functional`, :func:`~pwgui.core.qe.options.prefer_norm_conserving`).
     """
     explicit = {k.capitalize(): v for k, v in (explicit or {}).items()}
     unknown = sorted(set(explicit) - set(structure.elements))
@@ -62,7 +65,7 @@ def select_pseudos(
                 )
             choices.append(PseudoChoice(element, info, True))
             continue
-        best = library.choose(element, functional=functional)
+        best = library.choose(element, functional=functional, prefer_nc=prefer_nc)
         if best is None:
             missing.append(element)
         else:

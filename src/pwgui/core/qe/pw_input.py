@@ -20,13 +20,12 @@ import numpy as np
 from ase.data import atomic_masses
 
 from pwgui.core.qe.fortran import format_value
-from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
+from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints
 from pwgui.core.qe.pseudos import (
     PseudoInfo,
     PseudoLibrary,
     common_directory,
     file_md5,
-    suggested_cutoffs,
 )
 from pwgui.core.qe.pw_rules import namelists_read
 from pwgui.core.qe.schema.model import ProgramSchema
@@ -188,38 +187,14 @@ class PwCalculation:
         kspacing: float = 0.2,
         qe_version: str | None = None,
     ) -> PwCalculation:
-        """A sensible SCF: cutoffs from the pseudos, MV smearing, forces/stress, spin if moments.
+        """A Normal-precision SCF: ``build_pw(structure, pseudos, CalcOptions(kspacing=…))``.
 
-        ``pseudos`` may be keyed by kind or by element (each kind then uses its element's file).
+        Cutoffs from the pseudos, MV smearing, forces and stress, spin if the structure has
+        moments. ``pseudos`` may be keyed by kind or by element.
         """
-        by_kind = pseudos_by_kind(structure, pseudos)
-        cut = suggested_cutoffs(by_kind[k] for k in structure.species if k in by_kind)
-        system: dict[str, Any] = {
-            "ecutwfc": float(math.ceil(cut.ecutwfc)),
-            "ecutrho": float(max(math.ceil(cut.ecutrho), 4 * math.ceil(cut.ecutwfc))),
-            "occupations": "smearing",
-            "smearing": "mv",
-            "degauss": 0.01,
-        }
-        per_kind: dict[str, dict[str, float]] = {}
-        start = starting_magnetization(structure, by_kind)
-        if start:
-            system["nspin"] = 2
-            per_kind["starting_magnetization"] = start
-        parameters = {
-            "control": {
-                "calculation": "scf",
-                "prefix": DEFAULT_PREFIX,
-                "outdir": DEFAULT_OUTDIR,
-                "tprnfor": True,
-                "tstress": True,
-            },
-            "system": system,
-            "electrons": {"conv_thr": float(f"{1e-9 * structure.nat:.1g}")},
-        }
-        mesh = mesh_from_spacing(structure.cell, kspacing, structure.pbc)
-        kpoints: KPoints = KGamma() if mesh == (1, 1, 1) and not any(structure.pbc) else KMesh(mesh)
-        return cls(structure, by_kind, kpoints, parameters, per_kind, qe_version=qe_version)
+        from pwgui.core.qe.options import CalcOptions, build_pw
+
+        return build_pw(structure, pseudos, CalcOptions(kspacing=kspacing), qe_version=qe_version)
 
 
 def _kpoints_to_dict(kpoints: KPoints) -> dict[str, Any]:
