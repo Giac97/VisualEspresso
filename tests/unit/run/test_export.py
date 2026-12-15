@@ -195,3 +195,125 @@ def test_run_sh_overrides_and_failure(calc, tmp_path, fake_qe) -> None:
     assert crash.returncode == 1
     assert "did not finish normally" in crash.stderr
     shutil.rmtree(deck)
+
+
+# ------------------------------------------------------------------ workflow decks (M2 WP4)
+def si_workflow(lib, properties=("bands", "dos", "pdos", "charge_density"), **options):
+    from pwgui.core.qe.options import CalcOptions, build_pw
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = build_pw(s, {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, CalcOptions(**options))
+    return plan_workflow(calc, properties)
+
+
+def test_workflow_deck_contents_and_round_trip(lib, tmp_path) -> None:
+    from pwgui.core.run.export import export_workflow_deck, load_workflow_deck
+
+    wf = si_workflow(lib)
+    deck = export_workflow_deck(wf, tmp_path / "deck", run_spec=RunSpec(nprocs=4, npool=2))
+    manifest = json.loads((deck / "pwgui.json").read_text())
+    assert manifest["kind"] == "workflow"
+    assert manifest["workflow"] == wf.recipe()
+    assert manifest["files"] == sorted(
+        [
+            "steps/scf/pw.in",
+            "steps/bands/pw.in",
+            "steps/nscf/pw.in",
+            "steps/dos/dos.in",
+            "steps/pdos/projwfc.in",
+            "steps/density/pp.in",
+            "pseudo/Si.pbe-n-kjpaw_psl.1.0.0.UPF",
+            "structure.cif",
+            "structure.extxyz",
+            "run.sh",
+            "job.slurm",
+            "README.txt",
+            "pwgui.json",
+        ]
+    )
+    for step in ("scf", "bands", "nscf"):
+        assert "pseudo_dir = '../../pseudo'" in (deck / "steps" / step / "pw.in").read_text()
+    assert "outdir = '../nscf/out'" in (deck / "steps" / "dos" / "dos.in").read_text()
+    assert "K_POINTS crystal_b" in (deck / "steps" / "bands" / "pw.in").read_text()
+    script = (deck / "run.sh").read_text()
+    assert subprocess.run(["bash", "-n", str(deck / "run.sh")], check=False).returncode == 0
+    assert "copy_outdir scf bands ./out && run_step bands" in script
+    assert 'run_step dos "$DOS" dos.in dos.out 0' in script  # dos.x runs serially
+    assert "DOS=${DOS:-${BIN:+$BIN/}dos.x}" in script
+    assert "NK=${NK:-2}" in script
+    slurm = (deck / "job.slurm").read_text()
+    assert "MPIRUN=srun NPFLAG=-n" in slurm
+    assert "#SBATCH --ntasks=4" in slurm
+    readme = (deck / "README.txt").read_text()
+    assert "density    pp.x       pp       reads from scf" in readme
+    again, spec = load_workflow_deck(deck)  # pseudos from the deck itself
+    assert again.recipe() == wf.recipe()
+    assert again.root.pseudos["Si"].path.parent == deck / "pseudo"
+    assert (
+        dataclasses.replace(again.root, pseudo_dir=Path("../../pseudo")).to_text()
+        == (deck / "steps" / "scf" / "pw.in").read_text()
+    )
+    assert spec == RunSpec(nprocs=4, npool=2)
+    with pytest.raises(ExportError, match="holds a workflow"):
+        load_deck(deck)
+    single = export_deck(wf.root, tmp_path / "single")
+    with pytest.raises(ExportError, match="single calculation"):
+        load_workflow_deck(single)
+
+
+def test_workflow_deck_refusals(lib, tmp_path) -> None:
+    from pwgui.core.run.export import export_workflow_deck
+
+    relax = si_workflow(lib, ("bands",), calculation="relax")
+    with pytest.raises(ExportError, match="relaxed structure"):
+        export_workflow_deck(relax, tmp_path / "relax")
+    assert not (tmp_path / "relax").exists()
+
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    bulk_si = si_workflow(lib, ())
+    with pytest.raises(ValidationError, match="potential"):  # no vacuum for a work function
+        export_workflow_deck(plan_workflow(bulk_si.root, ["work_function"]), tmp_path / "wf")
+    assert not (tmp_path / "wf").exists()
+    deck = export_workflow_deck(
+        plan_workflow(bulk_si.root, ["work_function"]), tmp_path / "wf", force=True
+    )
+    assert (deck / "steps" / "potential" / "pp.in").is_file()
+
+
+@posix
+def test_workflow_run_sh_runs_steps_and_skips_after_failure(lib, tmp_path, fake_qe) -> None:
+    from pwgui.core.run.export import export_workflow_deck
+
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    deck = export_workflow_deck(
+        si_workflow(lib), tmp_path / "deck", run_spec=RunSpec(nprocs=2), config=cfg
+    )
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    proc = subprocess.run(["bash", str(deck / "run.sh")], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "all steps finished" in proc.stdout
+    steps = deck / "steps"
+    assert (steps / "dos" / "pwgui.dos").is_file()
+    assert (steps / "pdos" / "pwgui.pdos_tot").is_file()
+    assert (steps / "density" / "pwgui.plot0.cube").is_file()
+    assert (steps / "bands" / "out" / "pwgui.save" / "data-file-schema.xml").is_file()
+    assert (steps / "scf" / "mpirun.txt").read_text().startswith("mpirun: -np 2 ")
+    assert not (steps / "dos" / "mpirun.txt").exists()
+
+    again = export_workflow_deck(si_workflow(lib), tmp_path / "again", config=cfg)
+    failing = subprocess.run(
+        ["bash", str(again / "run.sh")],
+        env={**env, "PWGUI_FAKE_FAIL": "nscf"},
+        capture_output=True,
+        text=True,
+    )
+    assert failing.returncode == 1
+    assert "step nscf: failed" in failing.stderr
+    assert "step dos: skipped (nscf did not finish)" in failing.stderr
+    assert "step pdos: skipped" in failing.stderr
+    assert "step bands: done" in failing.stdout  # another branch still runs
+    assert "step density: done" in failing.stdout
+    shutil.rmtree(deck)
+    shutil.rmtree(again)

@@ -141,6 +141,22 @@ class Workflow:
             yield step
 
     # ------------------------------------------------------------------ serialization
+    def recipe(self) -> dict[str, Any]:
+        """The workflow without its root calculation: name and steps. Projects and decks keep
+        the root apart (as :meth:`PwCalculation.to_dict`, pseudopotentials by md5)."""
+        return {
+            "format": WORKFLOW_FORMAT,
+            "name": self.name,
+            "steps": [s.to_dict() for s in self.steps],
+        }
+
+    @classmethod
+    def from_recipe(cls, data: Mapping[str, Any], root: PwCalculation) -> Workflow:
+        """Inverse of :meth:`recipe`, around a root calculation loaded separately."""
+        _check_format(data)
+        steps = tuple(Step.from_dict(s) for s in data["steps"])
+        return cls(str(data.get("name", "")), root, steps)
+
     def to_dict(self) -> dict[str, Any]:
         root = self.root
         return {
@@ -158,17 +174,21 @@ class Workflow:
     def from_dict(cls, data: Mapping[str, Any]) -> Workflow:
         """Inverse of :meth:`to_dict`. The pseudopotential files must still have the md5 they
         had when the workflow was written."""
-        if data.get("format") != WORKFLOW_FORMAT:
-            raise WorkflowError(
-                f"Unsupported workflow format {data.get('format')!r} (expected "
-                f"{WORKFLOW_FORMAT}); it was written by another PWGui version."
-            )
+        _check_format(data)
         root = data["root"]
         structure = Structure.from_dict(root["structure"])
         pseudos = {k: PseudoInfo.from_json(v) for k, v in root["pseudos"].items()}
         calc = PwCalculation.from_dict(root["calculation"], structure, pseudos)
         steps = tuple(Step.from_dict(s) for s in data["steps"])
         return cls(str(data.get("name", "")), calc, steps)
+
+
+def _check_format(data: Mapping[str, Any]) -> None:
+    if data.get("format") != WORKFLOW_FORMAT:
+        raise WorkflowError(
+            f"Unsupported workflow format {data.get('format')!r} (expected "
+            f"{WORKFLOW_FORMAT}); it was written by another PWGui version."
+        )
 
 
 __all__ = [

@@ -405,7 +405,7 @@ def test_run_detach_and_jobs(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -
     assert "bg" in out
     code, _, err = run(capsys, "jobs", "cancel", "zzz", "--project", str(tmp_path / "Study.pwgui"))
     assert code == 1
-    assert "No calculation" in err
+    assert "Nothing in project Study starts with" in err
     code, out, _ = run(
         capsys, "jobs", "cancel", record.id[:8], "--project", str(tmp_path / "Study.pwgui")
     )
@@ -559,3 +559,110 @@ def test_project_rename_and_delete(capsys, tmp_path) -> None:
     with Project.open(root) as p:
         assert p.list_structures() == []
         assert not p.calc_dir(a).exists()
+
+
+# ------------------------------------------------------------------ workflows (M2 WP4)
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_properties_into_project(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    from pwgui.core.project.store import Project
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    proj = tmp_path / "Study"
+    code, out, err = run(
+        capsys, "run", str(cif), "--project", str(proj), "--properties", "bands,dos,density"
+    )
+    assert code == 0, err
+    assert "step nscf: running" in err
+    assert "workflow done" in out
+    assert "dos        dos.x      done" in out
+    with Project.open(tmp_path / "Study.pwgui") as p:
+        (wf,) = p.list_workflows()
+        assert wf.status == "finished"
+        assert [c.status for c in p.workflow_steps(wf.id)] == ["finished"] * 5
+    code, out, _ = run(capsys, "project", "show", str(tmp_path / "Study.pwgui"))
+    assert "calculations: 0" in out
+    assert "workflows: 1" in out
+    assert "bands" in out
+    code, out, _ = run(capsys, "workflow", "show", wf.id[:8], "--project", str(proj) + ".pwgui")
+    assert code == 0
+    assert "density    pp.x       done" in out
+    code, out, _ = run(capsys, "workflow", "show", str(wf.workdir))
+    assert "workflow done" in out
+    code, out, _ = run(capsys, "project", "delete", str(proj) + ".pwgui", wf.id[:8], "--yes")
+    assert code == 0
+    assert "deleted 1 workflow (with 5 steps and its work directory)" in out
+    assert not wf.workdir.exists()
+
+
+def test_run_properties_refuses_step_errors(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--properties", "workfunction")
+    assert code == 1
+    assert "potential: Error:" in err
+    assert "(workfunction." in err
+    assert not (tmp_path / "w").exists()
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--properties", "phonons")
+    assert code == 1
+    assert "Unknown property phonons" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "bands")
+    cif = data_dir / "structures" / "si-diamond.cif"
+    workdir = tmp_path / "wf"
+    code, out, err = run(
+        capsys, "run", str(cif), str(workdir), "--properties", "bands,dos", "--detach"
+    )
+    assert code == 0, err
+    assert "steps: scf, bands, nscf, dos" in out
+    import time
+
+    from pwgui.core.run.workflow import attach_workflow
+
+    job = attach_workflow(workdir)
+    assert job is not None
+    deadline = time.monotonic() + 20
+    while job.current_step() != "bands":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    code, out, _ = run(capsys, "jobs", "list", str(workdir))
+    assert "running" in out
+    assert "· bands" in out  # the step running now
+    code, out, _ = run(capsys, "workflow", "cancel", str(workdir))
+    assert code == 0
+    assert "cancelled" in out
+    code, out, _ = run(capsys, "workflow", "show", str(workdir))
+    assert "scf        pw.x       done" in out
+    assert "nscf       pw.x       cancelled" in out
+    code, _, err = run(capsys, "workflow", "show", str(tmp_path))
+    assert code == 1
+    assert "no workflow in" in err
+
+
+def test_export_properties_writes_workflow_deck(capsys, data_dir, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, err = run(
+        capsys, "export", str(cif), str(tmp_path / "deck"), "--properties", "bands,pdos"
+    )
+    assert code == 0, err
+    assert "steps: scf, bands, nscf, pdos" in out
+    assert (tmp_path / "deck" / "steps" / "pdos" / "projwfc.in").is_file()
+    code, _, err = run(
+        capsys,
+        "export",
+        str(cif),
+        str(tmp_path / "relax"),
+        "--calc",
+        "relax",
+        "--properties",
+        "bands",
+    )
+    assert code == 1
+    assert "relaxed structure" in err

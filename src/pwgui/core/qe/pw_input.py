@@ -206,6 +206,13 @@ def input_rows(data: Mapping[str, Any]) -> list[tuple[str, str]]:
     ``(name, value)`` rows for the parameters (``namelist.variable``), per-kind values,
     k-points and pseudopotentials. For results views and ``pwgui project show``."""
     rows: list[tuple[str, str]] = []
+    step = data.get("step")
+    if isinstance(step, Mapping):  # a workflow step: rendered when it runs
+        rows.append(("Step", f"{step.get('name')} ({step.get('kind')})"))
+        if step.get("parent"):
+            rows.append(("Reads from", str(step["parent"])))
+        for name, value in (step.get("options") or {}).items():
+            rows.append((str(name), repr(value) if isinstance(value, str) else str(value)))
     for namelist, values in (data.get("parameters") or {}).items():
         for name, value in values.items():
             text = repr(value) if isinstance(value, str) else str(value)

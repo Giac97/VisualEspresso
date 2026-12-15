@@ -236,7 +236,7 @@ def test_migration_1_to_2_keeps_data(tmp_path) -> None:
     conn.commit()
     conn.close()
     conn = connect(db)
-    assert schema_version(conn) == SCHEMA_VERSION == 2
+    assert schema_version(conn) == SCHEMA_VERSION
     rows = conn.execute("SELECT id, status, results_json, job_json FROM calculations").fetchall()
     assert [(r["id"], r["status"]) for r in rows] == [
         ("c0", "finished"),

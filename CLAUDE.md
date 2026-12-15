@@ -22,6 +22,7 @@ pip install -e ".[dev,gui]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
+pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
@@ -58,8 +59,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - pw.x facts shared by the GUI and the writer (managed variables, which namelists are read for a calculation)
   live in `core/qe/pw_rules.py`. Don't duplicate them in the GUI.
 - **Persistence formats are versioned JSON:** `Structure.to_dict()`, `PwCalculation.to_dict()` (pseudos as
-  filename + md5) and the deck's `pwgui.json` each carry a `format` number. Project databases migrate through
-  `core/project/db.py` `MIGRATIONS`: append a step, never edit a released one. A pseudo md5 mismatch on load
+  filename + md5), `Workflow.recipe()` and the deck's `pwgui.json` each carry a `format` number. Project
+  databases migrate through `core/project/db.py` `MIGRATIONS`: append a step, never edit a released one. A pseudo md5 mismatch on load
   is an error, never a silent substitution.
 - No global mutable state: pass `Config` explicitly. `Config` is frozen: `with_value()` and then `save()`.
   `Config.load()` is the effective config (environment overrides applied); `load_file()` is what gets edited
@@ -148,6 +149,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   **Workflows** (`core/workflow/`, `core/run/workflow.py`) use the same supervisor: their
   `job.json` has `"kind": "workflow"`, and each step's input is rendered just before it runs, in
   `steps/<name>/`. Never pre-write step inputs: steps below a relaxation use its final structure.
+  In a project, a workflow is a `workflows` row plus one calculation per step (`workflow_id`,
+  `step`); steps are recorded through `check_workflow` → `record_workflow` and deleted only with
+  their workflow. Workflow decks render every step at export, so a relaxation root is refused.
 - Stop a run by signalling its **process group** (the runner starts pw.x in a new session). Killing only
   `mpirun` can leave ranks running.
 - **k-spacing is in Å⁻¹ and includes 2π**, as VASP `KSPACING` does: `n = max(1, ceil(2π|b|/spacing))`.

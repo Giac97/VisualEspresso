@@ -42,6 +42,7 @@ STATUS_TEXT = {
     "finished": "done",
     "failed": "failed",
     "cancelled": "cancelled",
+    "skipped": "skipped",  # a workflow step whose parent did not finish
 }
 
 
@@ -55,7 +56,7 @@ def calculation_text(calc: CalculationRecord) -> str:
 @cache
 def _status_icon(status: str, dark: bool) -> QIcon:
     """A distinct shape per status (the text says it too): ✓ done, ✗ failed, ▶ running,
-    ◉ queued, ○ not run, ■ cancelled."""
+    ◉ queued, ○ not run, ■ cancelled, ⊘ skipped."""
     t = theme.DARK if dark else theme.LIGHT
     color = {
         "finished": t.success,
@@ -91,6 +92,9 @@ def _status_icon(status: str, dark: bool) -> QIcon:
     elif status == "cancelled":
         painter.setBrush(QColor(color))
         painter.drawRect(QRectF(4, 4, 8, 8))
+    elif status == "skipped":
+        painter.drawEllipse(box)
+        painter.drawLine(QPointF(4.5, 11.5), QPointF(11.5, 4.5))
     elif status == "queued":
         painter.drawEllipse(box)
         painter.setBrush(QColor(color))

@@ -136,9 +136,14 @@ def test_bands_and_nscf_steps(scf) -> None:
                 assert (workdir / produced).stat().st_size > 0
 
 
+PRODUCED = ("dos/pwgui.dos", "pdos/pwgui.pdos_tot", "density/pwgui.plot0.cube")
+
+
 def test_workflow_runs_detached(scf, tmp_path) -> None:
     """The supervisor runs SCF, bands, nscf, dos.x, projwfc.x and pp.x with the real programs,
-    each in its own directory; bands and nscf start from copies of the SCF's outdir."""
+    each in its own directory; bands and nscf start from copies of the SCF's outdir. The
+    project records every step."""
+    from pwgui.core.project.store import Project
     from pwgui.core.qe.options import PostOptions
     from pwgui.core.run.workflow import submit_workflow
     from pwgui.core.workflow.recipes import plan_workflow
@@ -146,11 +151,44 @@ def test_workflow_runs_detached(scf, tmp_path) -> None:
     _, calc, cfg, spec = scf
     properties = ["bands", "dos", "pdos", "charge_density"]
     wf = plan_workflow(calc, properties, PostOptions(path_density=3.0))
-    job = submit_workflow(wf, tmp_path / "wf", cfg, spec)
-    state = job.wait(timeout_s=300)
-    states = job.step_states()
-    assert state == "done", (states, job.info().get("steps"))
-    steps = tmp_path / "wf" / "steps"
-    for produced in ("dos/pwgui.dos", "pdos/pwgui.pdos_tot", "density/pwgui.plot0.cube"):
-        assert (steps / produced).stat().st_size > 0, produced
-    assert "Band Structure Calculation" in (steps / "bands" / "pw.out").read_text()
+    with Project.create(tmp_path / "p") as project:
+        wf_id = project.add_workflow(wf)
+        project.mark_workflow_submitted(wf_id, spec, "running")
+        job = submit_workflow(wf, project.workflow_dir(wf_id), cfg, spec)
+        state = job.wait(timeout_s=300)
+        states = job.step_states()
+        assert state == "done", (states, job.info().get("steps"))
+        steps = project.workflow_dir(wf_id) / "steps"
+        for produced in PRODUCED:
+            assert (steps / produced).stat().st_size > 0, produced
+        assert "Band Structure Calculation" in (steps / "bands" / "pw.out").read_text()
+        assert project.sync_jobs().workflows_recorded == [wf_id]
+        recorded = project.workflow_steps(wf_id)
+        assert [c.status for c in recorded] == ["finished"] * 6
+        assert recorded[0].energy_ev is not None
+        assert project.get_workflow(wf_id).status == "finished"
+
+
+def test_workflow_deck_runs_with_the_real_programs(scf, tmp_path) -> None:
+    """An exported workflow deck's run.sh runs every step (pseudopotentials two levels up,
+    copied outdirs for bands and nscf)."""
+    from pwgui.core.qe.options import PostOptions
+    from pwgui.core.run.export import export_workflow_deck
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    _, calc, cfg, spec = scf
+    wf = plan_workflow(
+        calc, ["bands", "dos", "pdos", "charge_density"], PostOptions(path_density=3.0)
+    )
+    deck = export_workflow_deck(wf, tmp_path / "deck", run_spec=spec, config=cfg)
+    proc = subprocess.run(
+        ["bash", str(deck / "run.sh")],
+        env=run_environment(cfg, spec),
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "all steps finished" in proc.stdout
+    for produced in PRODUCED:
+        assert (deck / "steps" / produced).stat().st_size > 0, produced

@@ -205,3 +205,32 @@ def test_preferences_reopen_checkbox(qtbot) -> None:
     dialog.reopen_last.setChecked(False)
     dialog.accept()
     assert not GuiSettings().reopen_last_project
+
+
+def test_workflow_steps_show_until_the_workflow_tree(qtbot, tmp_path) -> None:
+    """Until the workflow tree (M2 WP7), a workflow's steps show as calculations; a skipped step
+    has its own text and icon, and opening the project does not mark steps as lost."""
+    from pwgui.core.qe.options import CalcOptions, build_pw
+    from pwgui.core.workflow.recipes import plan_workflow
+    from pwgui.gui.widgets.project_explorer import status_icon
+
+    library = PseudoLibrary([DATA / "pseudos"])
+    library.refresh()
+    calc = build_pw(si(), {"Si": library.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, CalcOptions())
+    with Project.create(tmp_path / "Flows") as p:
+        wf_id = p.add_workflow(plan_workflow(calc, ["dos"]), label="Si")
+        nscf = p.workflow_steps(wf_id)[1]
+        p.mark_workflow_submitted(wf_id, RunSpec(), "running")
+        p.set_status(nscf.id, "skipped")
+        root = p.root
+    w = MainWindow(GuiSettings())
+    qtbot.addWidget(w)
+    w.open_project(str(root))
+    texts = tree(w)
+    assert "  Si · nscf  ·  skipped" in texts
+    assert "  Si · scf  ·  queued" in texts
+    skipped = status_icon("skipped").pixmap(16).toImage()
+    assert skipped != status_icon("draft").pixmap(16).toImage()
+    with Project.open(root) as p:
+        assert p.workflow_steps(wf_id)[0].status == "queued"  # not "lost"
+    w.close_project()

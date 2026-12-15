@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,9 +42,11 @@ from pwgui.core.run.jobfile import (
 )
 from pwgui.core.run.local import (
     LocalJob,
+    RunOutcome,
     RunResult,
     RunSpec,
     build_command,
+    collect,
     run_environment,
     run_result,
     start_supervisor,
@@ -189,6 +193,62 @@ class WorkflowJob(LocalJob):
 
 
 STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
+#: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF or relaxation runs;
+#: a bands or nscf XML has no total energy and says it did not converge)
+_RESULT_KINDS = frozenset({"pw", "scf"})
+
+
+@dataclass(frozen=True)
+class WorkflowCheck:
+    """A workflow's state as :func:`check_workflow` found it."""
+
+    state: str  # the workflow's job state (``interrupted`` if its supervisor died)
+    steps: Mapping[str, str]  # each step's state, in run order
+    #: steps that ran and are final, with their outcome (not those in ``known``)
+    outcomes: Mapping[str, RunOutcome] = field(default_factory=dict)
+    errors: Mapping[str, str] = field(default_factory=dict)  # why a step did not run
+
+
+def check_workflow(
+    workdir: Path, pbc: Sequence[bool] | None = None, known: Collection[str] = ()
+) -> tuple[WorkflowJob | None, WorkflowCheck | None]:
+    """The workflow in ``workdir`` and its state, with the outcome of every final step that ran
+    and is not in ``known`` (steps already recorded). SCF and relaxation steps are read like a
+    single run (:func:`~pwgui.core.run.local.collect`). File I/O: off the GUI thread.
+
+    ``(None, None)`` if the directory has no workflow job."""
+    from pwgui.core.qe.pw_out import diagnose_run
+
+    job = attach_workflow(workdir)
+    if job is None:
+        return None, None
+    info = job.info()
+    entries: dict[str, dict[str, Any]] = info.get("steps", {})
+    states = job.step_states()
+    outcomes: dict[str, RunOutcome] = {}
+    for name, state in states.items():
+        if name in known or state not in STEP_FINAL_STATES | {"interrupted"}:
+            continue
+        run = job.step_result(name)
+        if run is None:
+            continue
+        entry = entries.get(name, {})
+        if entry.get("kind") in _RESULT_KINDS:
+            outcomes[name] = collect(run, pbc)
+        elif entry.get("program") == "pw.x":
+            outcomes[name] = RunOutcome(run, None, None, tuple(diagnose_run(run)))
+        else:
+            outcomes[name] = RunOutcome(run, None, None, ())
+    errors = {n: str(e["error"]) for n, e in entries.items() if e.get("error")}
+    return job, WorkflowCheck(job.status(), states, outcomes, errors)
+
+
+def attach_workflow(workdir: Path) -> WorkflowJob | None:
+    """The workflow job in ``workdir`` (None if there is none, or a single run)."""
+    from pwgui.core.run.local import attach
+
+    job = attach(workdir)
+    return job if isinstance(job, WorkflowJob) else None
 
 
 # ---------------------------------------------------------------------- supervisor side
@@ -291,7 +351,10 @@ __all__ = [
     "STEPS_DIR",
     "WORKFLOW_FILE",
     "StepState",
+    "WorkflowCheck",
     "WorkflowJob",
+    "attach_workflow",
+    "check_workflow",
     "copy_outdir",
     "step_spec",
     "submit_workflow",

@@ -187,3 +187,38 @@ def test_work_function_on_a_slab(lib) -> None:
     assert "workfunction.axis_no_vacuum" in {
         i.code for i in render_step(sideways, "potential").issues
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("bands,dos", ["bands", "dos"]),
+        (" Bands , PDOS ,, ", ["bands", "pdos"]),
+        ("density,spin,workfunction", ["charge_density", "spin_density", "work_function"]),
+        ("work-function,charge_density,elf", ["work_function", "charge_density", "elf"]),
+        ("dos,dos", ["dos"]),
+        (["bands", "spin-density"], ["bands", "spin_density"]),
+    ],
+)
+def test_parse_properties(text, expected) -> None:
+    from pwgui.core.workflow.recipes import parse_properties
+
+    assert parse_properties(text) == expected
+
+
+def test_parse_properties_rejects_unknown_names() -> None:
+    from pwgui.core.workflow.recipes import parse_properties
+
+    with pytest.raises(WorkflowError, match="Unknown properties phonons, gap"):
+        parse_properties("bands,phonons,gap")
+
+
+def test_recipe_round_trip(lib) -> None:
+    wf = plan_workflow(calc_for(lib), ["bands", "pdos"], name="Si")
+    recipe = json.loads(json.dumps(wf.recipe()))
+    assert "root" not in recipe
+    again = Workflow.from_recipe(recipe, wf.root)
+    assert again.steps == wf.steps
+    assert again.name == "Si"
+    with pytest.raises(WorkflowError, match="format"):
+        Workflow.from_recipe({**recipe, "format": 99}, wf.root)

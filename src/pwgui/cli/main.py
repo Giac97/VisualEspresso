@@ -26,6 +26,8 @@ if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
     from pwgui.core.project.store import Project
     from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.run.local import LocalJob, RunSpec
+    from pwgui.core.run.workflow import WorkflowJob
+    from pwgui.core.workflow.model import Workflow
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -143,6 +145,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="set a variable, e.g. system.ecutwfc=50 or starting_magnetization(Fe1)=0.5",
     )
 
+    properties = argparse.ArgumentParser(add_help=False)
+    properties.add_argument(
+        "--properties",
+        metavar="LIST",
+        help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
+        "bands, dos, pdos, density, spin, elf, workfunction",
+    )
+
     inp = sub.add_parser(
         "input", parents=[calc_options], help="build and validate a pw.x input for a structure"
     )
@@ -151,8 +161,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     export = sub.add_parser(
         "export",
-        parents=[calc_options],
-        help="write a portable input deck (pw.in, pseudos, run.sh)",
+        parents=[calc_options, properties],
+        help="write a portable input deck (pw.in, pseudos, run.sh); with --properties, every "
+        "step of the workflow",
     )
     export.add_argument("dest", type=Path, help="deck directory (new or empty)")
     export.add_argument("--np", dest="nprocs", type=int, help="MPI processes for run.sh/job.slurm")
@@ -166,7 +177,9 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--force", action="store_true", help="export even if there are errors")
 
     run = sub.add_parser(
-        "run", parents=[calc_options], help="run pw.x locally for a structure and summarize"
+        "run",
+        parents=[calc_options, properties],
+        help="run pw.x locally for a structure and summarize; with --properties, a workflow",
     )
     run.add_argument(
         "workdir",
@@ -206,6 +219,15 @@ def build_parser() -> argparse.ArgumentParser:
         "target", help="job directory, or with --project a calculation id (prefix)"
     )
     jcancel.add_argument("--project", type=Path, help="project of the calculation")
+
+    wf = sub.add_parser("workflow", help="show or cancel a workflow (`run --properties`)")
+    wsub = wf.add_subparsers(dest="action", metavar="ACTION", required=True)
+    for action, text in (("show", "each step's state"), ("cancel", "stop a running workflow")):
+        w = wsub.add_parser(action, help=text)
+        w.add_argument(
+            "target", help="workflow directory, or with --project a workflow id (prefix)"
+        )
+        w.add_argument("--project", type=Path, help="project of the workflow")
 
     proj = sub.add_parser("project", help="create or inspect a project (.pwgui directory)")
     prsub = proj.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -503,6 +525,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
     calc = _build_calculation(args)
     errors = _report_issues(calc, args)
+    workflow = None
+    if args.properties:
+        workflow = _plan_workflow(args, calc)
+        errors += _report_step_issues(workflow)
     if errors and not args.force:
         print(f"error: {errors} error(s); no deck written (use --force).", file=sys.stderr)
         return 1
@@ -510,17 +536,23 @@ def _cmd_export(args: argparse.Namespace) -> int:
     spec = RunSpec(
         nprocs=args.nprocs or cfg.default_nprocs, npool=args.npool, omp_threads=args.threads
     )
-    deck = export_deck(
-        calc,
-        args.dest,
-        copy_pseudos=not args.no_copy_pseudos,
-        scripts=("local",) if args.no_slurm else ("local", "slurm"),
-        run_spec=spec,
-        config=cfg,
-        overwrite=args.overwrite,
-        force=args.force,
-    )
-    print(f"deck written to {deck}")
+    options: dict[str, Any] = {
+        "copy_pseudos": not args.no_copy_pseudos,
+        "scripts": ("local",) if args.no_slurm else ("local", "slurm"),
+        "run_spec": spec,
+        "config": cfg,
+        "overwrite": args.overwrite,
+        "force": args.force,
+    }
+    if workflow is not None:
+        from pwgui.core.run.export import export_workflow_deck
+
+        deck = export_workflow_deck(workflow, args.dest, **options)
+        steps = ", ".join(s.name for s in workflow.steps)
+        print(f"workflow deck written to {deck} (steps: {steps})")
+    else:
+        deck = export_deck(calc, args.dest, **options)
+        print(f"deck written to {deck}")
     print(f"  run here:   bash {deck / 'run.sh'}")
     if not args.no_slurm:
         print(f"  on Slurm:   edit {deck / 'job.slurm'} (lines marked EDIT), then sbatch job.slurm")
@@ -548,6 +580,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     echo = None if args.quiet else (lambda line: print(line, file=sys.stderr))
     project = Project.open_or_create(args.project) if args.project is not None else None
     try:
+        if args.properties:
+            return _run_workflow(args, calc, cfg, spec, project)
         return _run_and_report(args, calc, cfg, spec, echo, project)
     finally:
         if project is not None:
@@ -616,6 +650,146 @@ def _run_and_report(
     return 0 if results.converged else 2
 
 
+def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
+    from pwgui.core.workflow.recipes import parse_properties, plan_workflow
+
+    name = getattr(args, "label", "") or ""  # `export` has no --label
+    return plan_workflow(calc, parse_properties(args.properties), name=name)
+
+
+def _report_step_issues(workflow: Workflow) -> int:
+    """Print the issues of every step but the root (:func:`_report_issues` covers it); return
+    the number of errors."""
+    from pwgui.core.workflow.render import workflow_issues
+
+    root = workflow.root_step.name
+    issues = [(step, i) for step, i in workflow_issues(workflow) if step != root]
+    for step, issue in issues:
+        print(f"{step}: {issue}  ({issue.code})", file=sys.stderr)
+    return sum(1 for _, i in issues if i.level == "error")
+
+
+def _run_workflow(
+    args: argparse.Namespace,
+    calc: PwCalculation,
+    cfg: Config,
+    spec: RunSpec,
+    project: Project | None,
+) -> int:
+    from pwgui.core.run.workflow import submit_workflow
+
+    workflow = _plan_workflow(args, calc)
+    if _report_step_issues(workflow):
+        print("error: the workflow has errors; not running.", file=sys.stderr)
+        return 1
+    workflow_id = None
+    workdir = args.workdir
+    if project is not None:
+        workflow_id = project.add_workflow(workflow, args.label)
+        workdir = project.workflow_dir(workflow_id)
+        project.mark_workflow_submitted(workflow_id, spec, "running")
+        print(f"project {project.name}: workflow {workflow_id}", file=sys.stderr)
+    try:
+        job = submit_workflow(workflow, workdir, cfg, spec, name=args.label or workflow.name)
+    except BaseException:
+        if project is not None and workflow_id is not None:
+            project.set_workflow_status(workflow_id, "failed")
+        raise
+    steps = ", ".join(s.name for s in workflow.steps)
+    if args.detach:
+        print(f"started in {job.workdir} (steps: {steps})")
+        how = (
+            f"--project {args.project} {workflow_id[:8]}"
+            if project is not None and workflow_id is not None
+            else str(job.workdir)
+        )
+        print(f"  status: pwgui workflow show {how}", file=sys.stderr)
+        return 0
+    print(f"running in {job.workdir} (steps: {steps})", file=sys.stderr)
+    try:
+        _follow_workflow(job, quiet=args.quiet)
+    except KeyboardInterrupt:
+        job.cancel()
+        job.wait()
+        print("interrupted", file=sys.stderr)
+    if project is not None and workflow_id is not None:
+        _record_workflow(project, workflow_id)
+    _print_steps(job)
+    state = job.status()
+    return 0 if state == "done" else 130 if state == "cancelled" else 1
+
+
+def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2) -> None:
+    """Wait for the workflow, printing each step's state when it changes."""
+    import time
+
+    seen: dict[str, str] = {}
+    while True:
+        finished = job.finished
+        for name, state in job.step_states().items():
+            if seen.get(name, "pending") != state and not quiet:
+                print(f"step {name}: {state}", file=sys.stderr)
+            seen[name] = state
+        if finished:
+            return
+        time.sleep(poll_s)
+
+
+def _print_steps(job: WorkflowJob) -> None:
+    info = job.info()
+    print(f"{info.get('name') or job.workdir.name}: workflow {job.status()}  ({job.workdir})")
+    entries = info.get("steps", {})
+    for name, state in job.step_states().items():
+        entry = entries.get(name, {})
+        result = job.step_result(name)
+        detail = result.summary() if result is not None else entry.get("error", "")
+        print(f"  {name:<10} {entry.get('program', ''):<10} {state:<11} {detail}".rstrip())
+
+
+def _record_workflow(project: Project, workflow_id: str) -> None:
+    from pwgui.core.run.workflow import check_workflow
+
+    record = project.get_workflow(workflow_id)
+    pbc = project.get_structure(record.structure_id).pbc
+    job, check = check_workflow(record.workdir, pbc, project.recorded_steps(workflow_id))
+    if job is None or check is None:
+        project.record_workflow_lost(workflow_id)
+    else:
+        project.record_workflow(workflow_id, check)
+
+
+def _cmd_workflow(args: argparse.Namespace) -> int:
+    from pwgui.core.project.store import Project
+    from pwgui.core.run.workflow import attach_workflow
+
+    project = Project.open(args.project) if args.project is not None else None
+    try:
+        workflow_id = None
+        if project is not None:
+            record = project.find_workflow(args.target)
+            workflow_id, workdir = record.id, record.workdir
+        else:
+            workdir = Path(args.target)
+        job = attach_workflow(workdir)
+        if job is None:
+            print(f"error: no workflow in {workdir}.", file=sys.stderr)
+            return 1
+        if args.action == "cancel":
+            if job.finished:
+                print(f"{workdir}: already {job.status()}")
+            else:
+                job.cancel()
+                print(f"{workdir}: {job.wait(timeout_s=30)}")
+        if project is not None and workflow_id is not None:
+            _record_workflow(project, workflow_id)
+        if args.action == "show":
+            _print_steps(job)
+        return 0
+    finally:
+        if project is not None:
+            project.close()
+
+
 def _job_line(job: LocalJob, name: str = "") -> str:
     import time
 
@@ -624,7 +798,10 @@ def _job_line(job: LocalJob, name: str = "") -> str:
     start = info.get("started") or info.get("submitted")
     end = info.get("finished") or (time.time() if start is not None else None)
     took = f"{float(end) - float(start):8.1f} s" if start is not None and end else " " * 10
-    return f"  {state:<11} {took}  {name or info.get('name') or '-':<24} {job.workdir}"
+    name = name or info.get("name") or "-"
+    if info.get("kind") == "workflow" and info.get("current"):
+        name = f"{name} · {info['current']}"  # the step running now
+    return f"  {state:<11} {took}  {name:<24} {job.workdir}"
 
 
 def _cmd_jobs(args: argparse.Namespace) -> int:
@@ -636,7 +813,15 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
     if action == "cancel":
         if project_path is not None:
             with Project.open(project_path) as p:
-                workdir = p.find_calculation(args.target).workdir
+                kind, ident = p.resolve(args.target)
+                if kind == "workflow":
+                    workdir = p.get_workflow(ident).workdir
+                elif kind == "calculation":
+                    c = p.get_calculation(ident)  # a step stops with its workflow
+                    workdir = c.workdir if c.workflow_id is None else p.workflow_dir(c.workflow_id)
+                else:
+                    print(f"error: {args.target} is a structure, not a run.", file=sys.stderr)
+                    return 1
         else:
             workdir = Path(args.target)
         job = attach(workdir)
@@ -662,7 +847,14 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
                 print(f"{record.id[:8]}{_job_line(job, record.label)}")
             for record in sync.queued:
                 print(f"{record.id[:8]}  queued (starts when the project is opened in the GUI)")
-            if not (sync.running or sync.queued):
+            for wf_id in sync.workflows_recorded:
+                w = p.get_workflow(wf_id)
+                print(f"recorded {w.id[:8]} {w.label}: workflow {w.status}")
+            for wf_id in sync.workflows_lost:
+                print(f"lost     {wf_id[:8]}: no workflow job in its directory (marked failed)")
+            for wf_record, wf_job in sync.workflows_running:
+                print(f"{wf_record.id[:8]}{_job_line(wf_job, wf_record.label)}")
+            if not (sync.running or sync.queued or sync.workflows_running):
                 print(f"{p.name}: no queued or running calculations")
         return 0
     dirs = getattr(args, "workdirs", None) or sorted(
@@ -755,6 +947,8 @@ def _cmd_project(args: argparse.Namespace) -> int:
             kind, ident = p.resolve(args.id)
             if kind == "calculation":
                 p.rename_calculation(ident, args.name)
+            elif kind == "workflow":
+                p.rename_workflow(ident, args.name)
             else:
                 p.rename_structure(ident, args.name)
             print(f"renamed {kind} {ident[:12]}")
@@ -765,7 +959,8 @@ def _cmd_project(args: argparse.Namespace) -> int:
             _show_calculation(p, p.find_calculation(args.calc).id)
             return 0
         structures = p.list_structures()
-        calcs = p.list_calculations()
+        calcs = [c for c in p.list_calculations() if c.workflow_id is None]
+        workflows = p.list_workflows()
         print(f"{p.name}  ({p.root})")
         print(f"structures: {len(structures)}")
         for st in structures:
@@ -776,16 +971,25 @@ def _cmd_project(args: argparse.Namespace) -> int:
         for c in calcs:
             energy = f"E = {c.energy_ev:.6f} eV" if c.energy_ev is not None else ""
             print(f"  {c.id[:8]}  {c.label:<24} {c.status:<10} {energy}")
+        if workflows:
+            print(f"workflows: {len(workflows)}")
+        for w in workflows:
+            print(f"  {w.id[:8]}  {w.label:<24} {w.status:<10}")
+            for c in p.workflow_steps(w.id):
+                energy = f"E = {c.energy_ev:.6f} eV" if c.energy_ev is not None else ""
+                print(f"    {c.id[:8]}  {c.step or '':<22} {c.status:<10} {energy}".rstrip())
     return 0
 
 
 def _project_delete(project: Any, args: argparse.Namespace) -> int:
-    calc_ids: list[str] = []
-    structure_ids: list[str] = []
+    ids: dict[str, list[str]] = {"calculation": [], "structure": [], "workflow": []}
     for prefix in args.ids:
         kind, ident = project.resolve(prefix)
-        (calc_ids if kind == "calculation" else structure_ids).append(ident)
-    plan = project.plan_deletion(calc_ids, structure_ids)
+        ids[kind].append(ident)
+    calc_ids, structure_ids, workflow_ids = ids["calculation"], ids["structure"], ids["workflow"]
+    plan = project.plan_deletion(calc_ids, structure_ids, workflow_ids)
+    for w in plan.workflows:
+        print(f"  workflow    {w.id[:8]}  {w.label}  ({w.workdir})")
     for c in plan.calculations:
         print(f"  calculation {c.id[:8]}  {c.label}  ({c.workdir})")
     for r in plan.structures:
@@ -795,7 +999,7 @@ def _project_delete(project: Any, args: argparse.Namespace) -> int:
     if not args.yes:
         print(f"Would delete {plan.summary()}. Add --yes to delete.", file=sys.stderr)
         return 1
-    project.delete(calc_ids, structure_ids)
+    project.delete(calc_ids, structure_ids, workflow_ids)
     print(f"deleted {plan.summary()}")
     return 0
 
@@ -946,6 +1150,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_project(args)
         if args.command == "jobs":
             return _cmd_jobs(args)
+        if args.command == "workflow":
+            return _cmd_workflow(args)
         if args.command == "pseudo":
             return _cmd_pseudo(args)
         if args.command == "doc":

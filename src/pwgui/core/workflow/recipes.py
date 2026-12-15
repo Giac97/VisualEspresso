@@ -99,8 +99,48 @@ def plan_workflow(
     return Workflow(label, calc, tuple(steps))
 
 
+#: other names for properties (the CLI's short forms)
+ALIASES: Mapping[str, Property] = {
+    "density": "charge_density",
+    "charge": "charge_density",
+    "spin": "spin_density",
+    "workfunction": "work_function",
+    "wf": "work_function",
+}
+
+
+def parse_properties(text: str | Iterable[str]) -> list[Property]:
+    """Properties from ``"bands,dos,work-function"`` (or a list of names): case and ``-``/``_``
+    are ignored and :data:`ALIASES` accepted. Raises WorkflowError for an unknown name."""
+    items = text.split(",") if isinstance(text, str) else list(text)
+    out: list[Property] = []
+    unknown: list[str] = []
+    for item in items:
+        key = item.strip().lower().replace("-", "_")
+        if not key:
+            continue
+        prop = ALIASES.get(key.replace("_", ""), key)
+        if prop in PROPERTIES:
+            out.append(prop)
+        else:
+            unknown.append(item.strip())
+    if unknown:
+        raise WorkflowError(
+            f"Unknown propert{'ies' if len(unknown) > 1 else 'y'} {', '.join(unknown)}: use "
+            f"{', '.join(PROPERTIES)} (or density, spin, workfunction)."
+        )
+    return list(dict.fromkeys(out))
+
+
 def _pick(values: Mapping[str, Any], *names: str) -> dict[str, Any]:
     return {n: values[n] for n in names if values.get(n) is not None}
 
 
-__all__ = ["PP_PROPERTIES", "PROPERTIES", "Property", "plan_workflow"]
+__all__ = [
+    "ALIASES",
+    "PP_PROPERTIES",
+    "PROPERTIES",
+    "Property",
+    "parse_properties",
+    "plan_workflow",
+]

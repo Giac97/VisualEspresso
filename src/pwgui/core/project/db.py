@@ -73,6 +73,51 @@ MIGRATIONS: list[str] = [
     ALTER TABLE calculations_v2 RENAME TO calculations;
     CREATE INDEX calculations_structure ON calculations(structure_id);
     """,
+    # 2 → 3: workflows (M2 WP4). A workflow's steps are calculations with workflow_id and step;
+    # a step that never ran because its parent failed is 'skipped'. Rebuild for the CHECK.
+    """
+    CREATE TABLE workflows (
+        id TEXT PRIMARY KEY,
+        structure_id TEXT NOT NULL REFERENCES structures(id),
+        label TEXT,
+        status TEXT CHECK (status IN
+            ('draft', 'queued', 'running', 'finished', 'failed', 'cancelled')),
+        recipe_json TEXT,
+        workdir TEXT,
+        created_at TEXT,
+        submitted_at TEXT,
+        finished_at TEXT,
+        job_json TEXT
+    );
+    CREATE INDEX workflows_structure ON workflows(structure_id);
+    CREATE TABLE calculations_v3 (
+        id TEXT PRIMARY KEY,
+        structure_id TEXT NOT NULL REFERENCES structures(id),
+        program TEXT,
+        label TEXT,
+        status TEXT CHECK (status IN
+            ('draft', 'queued', 'running', 'finished', 'failed', 'cancelled', 'skipped')),
+        input_json TEXT,
+        results_json TEXT,
+        workdir TEXT,
+        qe_version TEXT,
+        created_at TEXT,
+        finished_at TEXT,
+        submitted_at TEXT,
+        job_json TEXT,
+        workflow_id TEXT REFERENCES workflows(id),
+        step TEXT
+    );
+    INSERT INTO calculations_v3 (id, structure_id, program, label, status, input_json,
+        results_json, workdir, qe_version, created_at, finished_at, submitted_at, job_json)
+        SELECT id, structure_id, program, label, status, input_json, results_json, workdir,
+            qe_version, created_at, finished_at, submitted_at, job_json
+        FROM calculations ORDER BY rowid;
+    DROP TABLE calculations;
+    ALTER TABLE calculations_v3 RENAME TO calculations;
+    CREATE INDEX calculations_structure ON calculations(structure_id);
+    CREATE INDEX calculations_workflow ON calculations(workflow_id);
+    """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

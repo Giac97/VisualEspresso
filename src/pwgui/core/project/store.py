@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Project store: ``<Name>.pwgui/`` with ``project.sqlite``, ``structures/<id>.json`` and
-``calcs/<uuid>/`` (one work directory per calculation).
+``calcs/<uuid>/`` (one work directory per calculation or workflow).
 
 Structures are stored exactly (:meth:`Structure.to_dict`), keyed by content id, so adding the same
 structure twice is a no-op. Calculations keep their input (:meth:`PwCalculation.to_dict`), status,
 results summary and work directory.
+
+A workflow (M2) is a row of ``workflows`` (its recipe, :meth:`Workflow.recipe`) and one
+calculation per step, with ``workflow_id`` and ``step`` set. The root step's input is its
+:class:`PwCalculation`; the other steps store their step (they are rendered at run time). The
+workflow runs in ``calcs/<workflow uuid>/``, and each step's work directory is
+``steps/<name>/`` there. Steps are deleted with their workflow, never alone.
 """
 
 from __future__ import annotations
@@ -16,10 +22,10 @@ import shutil
 import sqlite3
 import uuid as _uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -32,14 +38,39 @@ from pwgui.core.qe.results import PwResults
 from pwgui.core.run.local import LocalJob, RunResult, RunSpec, check_job, spec_to_dict
 from pwgui.core.structure.model import Structure
 
+if TYPE_CHECKING:
+    from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob
+    from pwgui.core.workflow.model import Workflow
+
 log = logging.getLogger(__name__)
 
 PROJECT_SUFFIX = ".pwgui"
 #: geometry changes below this (Å) are numerical noise, not a new structure
 GEOMETRY_TOL_ANG = 1e-6
 DB_NAME = "project.sqlite"
-CalcStatus = Literal["draft", "queued", "running", "finished", "failed", "cancelled"]
+CalcStatus = Literal["draft", "queued", "running", "finished", "failed", "cancelled", "skipped"]
 ACTIVE: tuple[CalcStatus, ...] = ("queued", "running")
+#: a workflow step's state (the job file) → the status of its calculation, before it is recorded
+_STEP_STATUS: dict[str, CalcStatus] = {
+    "pending": "queued",
+    "running": "running",
+    "done": "finished",
+    "failed": "failed",
+    "timeout": "failed",
+    "cancelled": "cancelled",
+    "skipped": "skipped",
+    "interrupted": "failed",
+}
+#: the workflow's job state → its status
+_WORKFLOW_STATUS: dict[str, CalcStatus] = {
+    "submitted": "running",
+    "running": "running",
+    "done": "finished",
+    "failed": "failed",
+    "timeout": "failed",
+    "interrupted": "failed",
+    "cancelled": "cancelled",
+}
 
 
 def _checked_label(label: str) -> str:
@@ -81,11 +112,34 @@ class CalculationRecord:
     results: dict[str, Any] | None
     submitted_at: str | None = None
     job: dict[str, Any] | None = None  # {"spec": RunSpec as JSON} for queued/submitted runs
+    workflow_id: str | None = None  # set for the steps of a workflow
+    step: str | None = None  # the step's name in its workflow
 
     @property
     def energy_ev(self) -> float | None:
         value = (self.results or {}).get("energy_ev")
         return None if value is None else float(value)
+
+
+@dataclass(frozen=True)
+class WorkflowRecord:
+    """A workflow's metadata and status. Its steps are calculations
+    (:meth:`Project.workflow_steps`); its recipe is :meth:`Workflow.recipe`."""
+
+    id: str
+    structure_id: str
+    label: str
+    status: CalcStatus
+    workdir: Path
+    created_at: str
+    submitted_at: str | None
+    finished_at: str | None
+    recipe: dict[str, Any]
+    job: dict[str, Any] | None = None  # {"spec": RunSpec as JSON} once submitted
+
+    @property
+    def step_names(self) -> list[str]:
+        return [str(s["name"]) for s in self.recipe.get("steps", [])]
 
 
 def results_to_dict(
@@ -112,19 +166,29 @@ class DeletionPlan:
     """What :meth:`Project.delete` removes, computed by :meth:`Project.plan_deletion` (the GUI
     shows it before asking)."""
 
-    calculations: tuple[CalculationRecord, ...]
+    calculations: tuple[CalculationRecord, ...]  # workflow steps included
     structures: tuple[StructureRecord, ...]  # children before their parents
     #: final structures of deleted calculations that stay, with the reason
     kept: tuple[tuple[StructureRecord, str], ...] = ()
+    workflows: tuple[WorkflowRecord, ...] = ()
 
     @property
     def empty(self) -> bool:
-        return not self.calculations and not self.structures
+        return not self.calculations and not self.structures and not self.workflows
 
     def summary(self) -> str:
         """ "2 calculations (their work directories) and 1 structure" style text."""
         parts = []
-        n_calc, n_struct = len(self.calculations), len(self.structures)
+        n_wf = len(self.workflows)
+        if n_wf:
+            n_steps = sum(1 for c in self.calculations if c.workflow_id is not None)
+            parts.append(
+                f"{n_wf} workflow{'s' if n_wf != 1 else ''} (with {n_steps} "
+                f"step{'s' if n_steps != 1 else ''} and "
+                f"{'their work directories' if n_wf != 1 else 'its work directory'})"
+            )
+        n_calc = sum(1 for c in self.calculations if c.workflow_id is None)
+        n_struct = len(self.structures)
         if n_calc:
             parts.append(
                 f"{n_calc} calculation{'s' if n_calc != 1 else ''} (with "
@@ -143,6 +207,10 @@ class JobSync:
     running: list[tuple[CalculationRecord, LocalJob]]
     queued: list[CalculationRecord]  # waiting for a GUI queue (start them again)
     lost: list[str]  # marked running, but no job in the work directory
+    #: workflows (ids) that finished while nobody watched: their steps are recorded now
+    workflows_recorded: list[str] = field(default_factory=list)
+    workflows_running: list[tuple[WorkflowRecord, WorkflowJob]] = field(default_factory=list)
+    workflows_lost: list[str] = field(default_factory=list)
 
 
 class Project:
@@ -348,22 +416,30 @@ class Project:
         return out
 
     def plan_deletion(
-        self, calc_ids: Sequence[str] = (), structure_ids: Sequence[str] = ()
+        self,
+        calc_ids: Sequence[str] = (),
+        structure_ids: Sequence[str] = (),
+        workflow_ids: Sequence[str] = (),
     ) -> DeletionPlan:
-        """What deleting these calculations and structures removes.
+        """What deleting these calculations, structures and workflows removes.
 
-        A structure goes with its derived structures and every calculation of any of them. A
-        calculation goes with its final structure, unless that structure is still used
-        elsewhere (by a calculation or a derived structure that stays). Calculations that are
-        queued or running cannot be deleted: cancel them first."""
+        A structure goes with its derived structures and every calculation and workflow of any
+        of them. A calculation goes with its final structure, unless that structure is still
+        used elsewhere (by a calculation or a derived structure that stays). A workflow step
+        goes with its whole workflow. Calculations and workflows that are queued or running
+        cannot be deleted: cancel them first."""
         structures = {r.id: r for r in self.list_structures()}
         calcs = {c.id: c for c in self.list_calculations()}
+        workflows = {w.id: w for w in self.list_workflows()}
         for cid in calc_ids:
             if cid not in calcs:
                 raise ProjectError(f"No calculation {cid} in project {self.name}.")
         for sid in structure_ids:
             if sid not in structures:
                 raise ProjectError(f"No structure {sid[:12]} in project {self.name}.")
+        for wid in workflow_ids:
+            if wid not in workflows:
+                raise ProjectError(f"No workflow {wid} in project {self.name}.")
         children: dict[str, list[str]] = {}
         for r in structures.values():
             if r.parent_id:
@@ -371,6 +447,7 @@ class Project:
         produced = self._produced_by()
         gone_s: set[str] = set()
         gone_c: set[str] = set(calc_ids)
+        gone_w: set[str] = set(workflow_ids)
         todo = list(structure_ids)
         kept: dict[str, str] = {}
         while True:
@@ -381,6 +458,11 @@ class Project:
                 gone_s.add(sid)
                 todo.extend(children.get(sid, []))
                 gone_c.update(c.id for c in calcs.values() if c.structure_id == sid)
+                gone_w.update(w.id for w in workflows.values() if w.structure_id == sid)
+            # a step takes its workflow, and a workflow all its steps
+            gone_w.update(calcs[c].workflow_id or "" for c in gone_c)
+            gone_w.discard("")
+            gone_c.update(c.id for c in calcs.values() if c.workflow_id in gone_w)
             for cid in sorted(gone_c):  # a calculation takes its final structure if unused
                 final = (calcs[cid].results or {}).get("final_structure_id")
                 if (
@@ -410,6 +492,12 @@ class Project:
                     todo.append(final)
             if not todo:
                 break
+        active_w = [workflows[w] for w in sorted(gone_w) if workflows[w].status in ACTIVE]
+        if active_w:
+            names = ", ".join(w.label for w in active_w)
+            raise ProjectError(
+                f"Cannot delete the workflow {names}: it is queued or running. Cancel it first."
+            )
         active = [calcs[c] for c in sorted(gone_c) if calcs[c].status in ACTIVE]
         if active:
             names = ", ".join(c.label for c in active)
@@ -424,6 +512,7 @@ class Project:
             tuple(c for c in calcs.values() if c.id in gone_c),
             tuple(order),
             tuple((structures[sid], why) for sid, why in kept.items() if sid not in gone_s),
+            tuple(w for w in workflows.values() if w.id in gone_w),
         )
 
     @staticmethod
@@ -435,21 +524,30 @@ class Project:
         return depth
 
     def delete(
-        self, calc_ids: Sequence[str] = (), structure_ids: Sequence[str] = ()
+        self,
+        calc_ids: Sequence[str] = (),
+        structure_ids: Sequence[str] = (),
+        workflow_ids: Sequence[str] = (),
     ) -> DeletionPlan:
         """Delete what :meth:`plan_deletion` lists: database rows first (one transaction),
-        then the calculations' work directories (``calcs/<uuid>`` only, never anything else)
-        and the structure files. Returns the plan that was carried out."""
-        plan = self.plan_deletion(calc_ids, structure_ids)
+        then the work directories of calculations and workflows (``calcs/<uuid>`` only, never
+        anything else) and the structure files. Returns the plan that was carried out."""
+        plan = self.plan_deletion(calc_ids, structure_ids, workflow_ids)
         with self._conn:
             for c in plan.calculations:
                 self._conn.execute("DELETE FROM calculations WHERE id = ?", (c.id,))
+            for w in plan.workflows:
+                self._conn.execute("DELETE FROM workflows WHERE id = ?", (w.id,))
             for r in plan.structures:
                 self._conn.execute("DELETE FROM structures WHERE id = ?", (r.id,))
         calcs_root = (self.root / "calcs").resolve()
-        for c in plan.calculations:
-            workdir = c.workdir.resolve()
-            if workdir.parent != calcs_root or workdir.name != c.id:
+        owners: list[tuple[str, Path]] = [
+            (c.id, c.workdir) for c in plan.calculations if c.workflow_id is None
+        ]
+        owners += [(w.id, w.workdir) for w in plan.workflows]
+        for owner, path in owners:
+            workdir = path.resolve()
+            if workdir.parent != calcs_root or workdir.name != owner:
                 log.warning("Not removing %s: not a work directory of this project", workdir)
                 continue
             shutil.rmtree(workdir, ignore_errors=True)
@@ -481,10 +579,11 @@ class Project:
             raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
 
     def active_calculations(self) -> list[CalculationRecord]:
-        """Calculations whose run is queued or running (in creation order)."""
+        """Calculations (not workflow steps) whose run is queued or running, in creation
+        order. Workflows: :meth:`active_workflows`."""
         rows = self._conn.execute(
             "SELECT * FROM calculations WHERE status IN ('queued', 'running') "
-            "ORDER BY created_at, rowid"
+            "AND workflow_id IS NULL ORDER BY created_at, rowid"
         )
         return [self._record(r) for r in rows]
 
@@ -519,7 +618,27 @@ class Project:
                 recorded.append(record.id)
             else:
                 running.append((record, job))
-        return JobSync(recorded, running, queued, lost)
+        sync = JobSync(recorded, running, queued, lost)
+        for wf in self.active_workflows():
+            self._sync_workflow(wf, sync)
+        return sync
+
+    def _sync_workflow(self, wf: WorkflowRecord, sync: JobSync) -> None:
+        from pwgui.core.run.workflow import check_workflow
+
+        if wf.status == "queued":
+            return
+        pbc = self.get_structure(wf.structure_id).pbc
+        job, check = check_workflow(wf.workdir, pbc, self.recorded_steps(wf.id))
+        if job is None or check is None:
+            self.record_workflow_lost(wf.id)
+            sync.workflows_lost.append(wf.id)
+            return
+        self.record_workflow(wf.id, check)
+        if job.finished:
+            sync.workflows_recorded.append(wf.id)
+        else:
+            sync.workflows_running.append((self.get_workflow(wf.id), job))
 
     def record_result(
         self,
@@ -527,9 +646,11 @@ class Project:
         run: RunResult,
         results: PwResults | None,
         diagnoses: Sequence[Diagnosis] | None = None,
+        final_structure: bool = True,
     ) -> None:
-        """Store the outcome of a run. The final structure (if any) is added as a child of the
-        input structure. ``diagnoses`` default to :func:`~pwgui.core.qe.pw_out.diagnose_run`."""
+        """Store the outcome of a run. The final structure (if any, and if ``final_structure``)
+        is added as a child of the input structure. ``diagnoses`` default to
+        :func:`~pwgui.core.qe.pw_out.diagnose_run`."""
         record = self.get_calculation(calc_id)
         if diagnoses is None:
             diagnoses = diagnose_run(run)
@@ -540,7 +661,7 @@ class Project:
                 f"the results have {results.structure.nat} atoms but the input structure has "
                 f"{original.nat} atoms; the final structure was not stored"
             )
-        elif results is not None:
+        elif results is not None and final_structure:
             final = results.structure
             final = Structure(
                 cell=final.cell,
@@ -585,6 +706,8 @@ class Project:
             results=json.loads(row["results_json"]) if row["results_json"] else None,
             submitted_at=row["submitted_at"],
             job=json.loads(row["job_json"]) if row["job_json"] else None,
+            workflow_id=row["workflow_id"],
+            step=row["step"],
         )
 
     def get_calculation(self, calc_id: str) -> CalculationRecord:
@@ -624,29 +747,288 @@ class Project:
             )
         return matches[0]
 
-    def resolve(self, prefix: str) -> tuple[Literal["calculation", "structure"], str]:
-        """The calculation or structure whose id starts with ``prefix`` (as ``project show``
-        prints them)."""
+    def resolve(self, prefix: str) -> tuple[Literal["calculation", "structure", "workflow"], str]:
+        """The calculation, structure or workflow whose id starts with ``prefix`` (as
+        ``project show`` prints them)."""
         prefix = prefix.strip()
         calcs = [c.id for c in self.list_calculations() if prefix and c.id.startswith(prefix)]
         structs = [r.id for r in self.list_structures() if prefix and r.id.startswith(prefix)]
-        if len(calcs) + len(structs) != 1:
-            what = "Nothing" if not calcs and not structs else "More than one item"
+        flows = [w.id for w in self.list_workflows() if prefix and w.id.startswith(prefix)]
+        if len(calcs) + len(structs) + len(flows) != 1:
+            what = "Nothing" if not (calcs or structs or flows) else "More than one item"
             raise ProjectError(
                 f"{what} in project {self.name} starts with {prefix!r}; "
                 "`pwgui project show` lists the ids."
             )
-        return ("calculation", calcs[0]) if calcs else ("structure", structs[0])
+        if calcs:
+            return "calculation", calcs[0]
+        return ("structure", structs[0]) if structs else ("workflow", flows[0])
 
     def load_calculation(self, calc_id: str, library: PseudoLibrary) -> PwCalculation:
         """Rebuild the stored input (pseudopotentials from ``library``, md5-checked)."""
         row = self._conn.execute(
-            "SELECT input_json, structure_id FROM calculations WHERE id = ?", (calc_id,)
+            "SELECT input_json, structure_id, step FROM calculations WHERE id = ?", (calc_id,)
         ).fetchone()
         if row is None:
             raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
+        data = json.loads(row["input_json"])
+        if "step" in data:
+            raise ProjectError(
+                f"Step {row['step']!r} of a workflow has no input of its own until it runs: "
+                f"its input is in {self.get_calculation(calc_id).workdir}."
+            )
         structure = self.get_structure(row["structure_id"])
-        return PwCalculation.from_dict(json.loads(row["input_json"]), structure, library)
+        return PwCalculation.from_dict(data, structure, library)
+
+    # ------------------------------------------------------------------ workflows
+    def workflow_dir(self, workflow_id: str) -> Path:
+        return self.root / "calcs" / workflow_id
+
+    def add_workflow(
+        self,
+        workflow: Workflow,
+        label: str = "",
+        md5: Callable[[PseudoInfo], str] | None = None,
+    ) -> str:
+        """Store a workflow as a draft, with one calculation per step, and return its uuid. It
+        runs in :meth:`workflow_dir`, each step in ``steps/<name>/`` there."""
+        from pwgui.core.run.workflow import STEPS_DIR
+
+        root = workflow.root
+        self.add_structure(root.structure)
+        wf_id = str(_uuid.uuid4())
+        workdir = self.workflow_dir(wf_id)
+        workdir.mkdir(parents=True, exist_ok=True)
+        label = label or workflow.name or root.structure.label or root.structure.formula
+        now = _now()
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO workflows (id, structure_id, label, status, recipe_json, workdir, "
+                "created_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)",
+                (
+                    wf_id,
+                    root.structure.id,
+                    label,
+                    json.dumps(workflow.recipe()),
+                    str(workdir.relative_to(self.root)),
+                    now,
+                ),
+            )
+            for step in workflow.steps:
+                # the root's input is known; the other steps are rendered when they run
+                data = root.to_dict(md5=md5) if step.parent is None else {"step": step.to_dict()}
+                self._conn.execute(
+                    "INSERT INTO calculations (id, structure_id, program, label, status, "
+                    "input_json, workdir, qe_version, created_at, workflow_id, step) "
+                    "VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(_uuid.uuid4()),
+                        root.structure.id,
+                        step.program,
+                        _step_label(label, step.name),
+                        json.dumps(data),
+                        str((workdir / STEPS_DIR / step.name).relative_to(self.root)),
+                        root.schema.qe_version,
+                        now,
+                        wf_id,
+                        step.name,
+                    ),
+                )
+        return wf_id
+
+    def _workflow(self, row: sqlite3.Row) -> WorkflowRecord:
+        return WorkflowRecord(
+            id=row["id"],
+            structure_id=row["structure_id"],
+            label=row["label"] or "",
+            status=row["status"],
+            workdir=self.root / row["workdir"],
+            created_at=row["created_at"],
+            submitted_at=row["submitted_at"],
+            finished_at=row["finished_at"],
+            recipe=json.loads(row["recipe_json"]),
+            job=json.loads(row["job_json"]) if row["job_json"] else None,
+        )
+
+    def get_workflow(self, workflow_id: str) -> WorkflowRecord:
+        row = self._conn.execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+        if row is None:
+            raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
+        return self._workflow(row)
+
+    def list_workflows(self, structure_id: str | None = None) -> list[WorkflowRecord]:
+        if structure_id is None:
+            rows = self._conn.execute("SELECT * FROM workflows ORDER BY created_at, rowid")
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM workflows WHERE structure_id = ? ORDER BY created_at, rowid",
+                (structure_id,),
+            )
+        return [self._workflow(r) for r in rows]
+
+    def active_workflows(self) -> list[WorkflowRecord]:
+        """Workflows that are queued or running, in creation order."""
+        rows = self._conn.execute(
+            "SELECT * FROM workflows WHERE status IN ('queued', 'running') "
+            "ORDER BY created_at, rowid"
+        )
+        return [self._workflow(r) for r in rows]
+
+    def find_workflow(self, prefix: str) -> WorkflowRecord:
+        """The workflow whose id starts with ``prefix`` (as printed by ``project show``)."""
+        matches = [w for w in self.list_workflows() if prefix and w.id.startswith(prefix)]
+        if len(matches) != 1:
+            what = "No" if not matches else "More than one"
+            raise ProjectError(
+                f"{what} workflow in project {self.name} starts with {prefix!r}; "
+                "`pwgui project show` lists them."
+            )
+        return matches[0]
+
+    def workflow_steps(self, workflow_id: str) -> list[CalculationRecord]:
+        """The workflow's steps, in run order."""
+        order = {name: i for i, name in enumerate(self.get_workflow(workflow_id).step_names)}
+        rows = self._conn.execute(
+            "SELECT * FROM calculations WHERE workflow_id = ?", (workflow_id,)
+        )
+        return sorted((self._record(r) for r in rows), key=lambda c: order.get(c.step or "", 0))
+
+    def load_workflow(self, workflow_id: str, library: PseudoLibrary) -> Workflow:
+        """Rebuild the workflow (its root's pseudopotentials from ``library``, md5-checked)."""
+        from pwgui.core.workflow.model import Workflow
+
+        record = self.get_workflow(workflow_id)
+        root = self.workflow_steps(workflow_id)[0]
+        return Workflow.from_recipe(record.recipe, self.load_calculation(root.id, library))
+
+    def rename_workflow(self, workflow_id: str, label: str) -> None:
+        """Rename a workflow; its steps are named after it."""
+        label = _checked_label(label)
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE workflows SET label = ? WHERE id = ?", (label, workflow_id)
+            )
+            if cur.rowcount == 0:
+                raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
+            for row in self._conn.execute(
+                "SELECT id, step FROM calculations WHERE workflow_id = ?", (workflow_id,)
+            ).fetchall():
+                self._conn.execute(
+                    "UPDATE calculations SET label = ? WHERE id = ?",
+                    (_step_label(label, row["step"]), row["id"]),
+                )
+
+    def mark_workflow_submitted(
+        self, workflow_id: str, spec: RunSpec, status: Literal["queued", "running"]
+    ) -> None:
+        """The workflow is queued or running (handed to a supervisor in its directory); its
+        steps are queued until they start."""
+        now = _now()
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE workflows SET status = ?, submitted_at = COALESCE(submitted_at, ?), "
+                "job_json = ? WHERE id = ?",
+                (status, now, json.dumps({"spec": spec_to_dict(spec)}), workflow_id),
+            )
+            if cur.rowcount == 0:
+                raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
+            self._conn.execute(
+                "UPDATE calculations SET status = 'queued', submitted_at = ?, "
+                "results_json = NULL, finished_at = NULL WHERE workflow_id = ?",
+                (now, workflow_id),
+            )
+
+    def set_workflow_status(self, workflow_id: str, status: CalcStatus) -> None:
+        """Set a workflow's status; steps that had not finished share a final one."""
+        final = status not in ACTIVE and status != "draft"
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE workflows SET status = ?, finished_at = ? WHERE id = ?",
+                (status, _now() if final else None, workflow_id),
+            )
+            if cur.rowcount == 0:
+                raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
+            if final:
+                self._conn.execute(
+                    "UPDATE calculations SET status = ? WHERE workflow_id = ? "
+                    "AND status IN ('queued', 'running')",
+                    ("cancelled" if status == "cancelled" else "failed", workflow_id),
+                )
+
+    def recorded_steps(self, workflow_id: str) -> set[str]:
+        """Steps whose outcome is stored (their results need not be read again)."""
+        rows = self._conn.execute(
+            "SELECT step FROM calculations WHERE workflow_id = ? AND results_json IS NOT NULL",
+            (workflow_id,),
+        )
+        return {r["step"] for r in rows}
+
+    def record_workflow(self, workflow_id: str, check: WorkflowCheck) -> None:
+        """Bring the workflow and its steps up to date with its job
+        (:func:`~pwgui.core.run.workflow.check_workflow`): finished steps get their results
+        (the root's final structure is stored, as for a single run), the others their state."""
+        record = self.get_workflow(workflow_id)
+        steps = {c.step: c for c in self.workflow_steps(workflow_id)}
+        root = record.step_names[0] if record.step_names else None
+        for name, state in check.steps.items():
+            calc = steps.get(name)
+            if calc is None:
+                continue
+            outcome = check.outcomes.get(name)
+            if outcome is not None:
+                self.record_result(
+                    calc.id,
+                    outcome.run,
+                    outcome.results,
+                    outcome.diagnoses,
+                    final_structure=name == root,
+                )
+                continue
+            if calc.results is not None:
+                continue  # recorded earlier
+            status = _STEP_STATUS.get(state, "failed")
+            reason = check.errors.get(name)
+            if status in ("skipped", "cancelled", "failed") and state != "done":
+                summary = reason or {
+                    "skipped": "not run: an earlier step did not finish",
+                    "cancelled": "not run: the workflow was stopped",
+                }.get(status, "not run: the workflow's supervisor stopped")
+                data = {"run_status": state, "summary": summary}
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE calculations SET status = ?, results_json = ?, finished_at = ? "
+                        "WHERE id = ?",
+                        (status, json.dumps(data), _now(), calc.id),
+                    )
+            elif status != calc.status:
+                self.set_status(calc.id, status)
+        status = _WORKFLOW_STATUS.get(check.state, "failed")
+        final = status not in ACTIVE
+        with self._conn:
+            self._conn.execute(
+                "UPDATE workflows SET status = ?, "
+                "finished_at = CASE WHEN ? THEN COALESCE(finished_at, ?) ELSE NULL END "
+                "WHERE id = ?",
+                (status, final, _now(), workflow_id),
+            )
+
+    def record_workflow_lost(self, workflow_id: str) -> None:
+        """A workflow marked running whose directory has no job: failed, with its steps."""
+        self.set_workflow_status(workflow_id, "failed")
+        data = {
+            "run_status": "failed",
+            "summary": "the workflow was lost (no job in its directory)",
+        }
+        with self._conn:
+            self._conn.execute(
+                "UPDATE calculations SET results_json = ? WHERE workflow_id = ? "
+                "AND results_json IS NULL",
+                (json.dumps(data), workflow_id),
+            )
+
+
+def _step_label(workflow: str, step: str) -> str:
+    return f"{workflow} · {step}"
 
 
 __all__ = [
@@ -658,5 +1040,6 @@ __all__ = [
     "Project",
     "ProjectError",
     "StructureRecord",
+    "WorkflowRecord",
     "results_to_dict",
 ]
