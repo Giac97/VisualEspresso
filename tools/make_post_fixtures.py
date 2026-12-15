@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Regenerate the post-processing fixtures in ``tests/data/qe/post/`` with the real programs.
+
+    python tools/make_post_fixtures.py PSEUDO_DIR [--mpirun /usr/lib64/openmpi/bin/mpirun]
+                                       [--np 2] [--out tests/data/qe/post] [--only NAME ...]
+
+Each case is a workflow exported as a deck (pseudopotentials copied, ``pseudo_dir =
+'../../pseudo'``) and run with its own ``run.sh`` in a temporary directory, so the outputs hold
+no local paths; the user's home and the host name are checked anyway. The files the parsers
+read go into ``<case>.tar.gz``, laid out as ``steps/<name>/…`` like a workflow directory:
+
+- every step's input, output and ``kpath.json``;
+- the ``data-file-schema.xml`` of the SCF and bands steps;
+- dos.x's file, projwfc.x's files and pp.x's cube files.
+
+The settings are coarse on purpose (small files); the numbers are pinned in
+``tests/unit/qe/test_post_out.py`` and ``tests/unit/qe/test_electronic.py``: update them after
+regenerating.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import io
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from ase.build import bulk, diamond111
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from make_pw_out_fixtures import FE, SI, check_private
+
+from pwgui.config import Config
+from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.run.export import export_workflow_deck
+from pwgui.core.run.local import RunSpec, run_environment
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.recipes import plan_workflow
+
+ROOT = Path(__file__).resolve().parents[1]
+#: files kept from each step directory (glob patterns)
+KEEP = (
+    "*.in",
+    "*.out",
+    "kpath.json",
+    "*.dos",
+    "*.pdos_*",
+    "*.cube",
+)
+#: steps whose XML is kept
+KEEP_XML = ("scf", "bands")
+
+
+def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
+    """The workflow with extra namelist values for one post-processing step."""
+    steps = []
+    for s in workflow.steps:
+        if s.name == step:
+            options = dict(s.options)
+            options["parameters"] = {namelist: dict(values)}
+            s = dataclasses.replace(s, options=options)
+        steps.append(s)
+    return dataclasses.replace(workflow, steps=tuple(steps))
+
+
+def coarse(workflow: Workflow, window: tuple[float, float] | None = None) -> Workflow:
+    """A 0.05 eV energy step for dos.x and projwfc.x, and an energy window (eV) if given:
+    smaller files."""
+    values: dict[str, Any] = {"DeltaE": 0.05}
+    if window is not None:
+        values.update(Emin=window[0], Emax=window[1])
+    names = {s.name for s in workflow.steps}
+    if "dos" in names:
+        workflow = with_parameters(workflow, "dos", "dos", values)
+    if "pdos" in names:
+        workflow = with_parameters(workflow, "pdos", "projwfc", values)
+    return workflow
+
+
+def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
+    def si() -> Workflow:
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+            post=PostOptions(path_density=8.0, nscf_kspacing=0.3),
+        )
+        calc = build_pw(s, {"Si": lib.get(SI)}, options)
+        props = ["bands", "dos", "pdos", "charge_density"]
+        return coarse(plan_workflow(calc, props, options.post, name="Si"))
+
+    def fe() -> Workflow:
+        atoms = bulk("Fe", "bcc", a=2.83)
+        atoms.set_initial_magnetic_moments([2.5])
+        options = CalcOptions(
+            precision="low",
+            kspacing=0.4,
+            overrides={"system": {"ecutwfc": 25.0, "ecutrho": 200.0}},
+            post=PostOptions(path_density=6.0, nscf_kspacing=0.35),
+        )
+        calc = build_pw(Structure.from_ase(atoms, label="Fe"), {"Fe": lib.get(FE)}, options)
+        props = ["bands", "dos", "pdos", "spin_density"]
+        # without the 3s/3p semicore states (E_F is near 17.7 eV)
+        return coarse(plan_workflow(calc, props, options.post, name="Fe"), (5.0, 25.0))
+
+    def si_slab() -> Workflow:
+        atoms = diamond111("Si", size=(1, 1, 4), a=5.431, vacuum=7.0)
+        options = CalcOptions(
+            precision="low",
+            kspacing=0.4,
+            overrides={"system": {"ecutwfc": 15.0, "ecutrho": 60.0}},
+        )
+        s = Structure.from_ase(atoms, label="Si(111)")
+        calc = build_pw(s, {"Si": lib.get(SI)}, options)
+        return plan_workflow(calc, ["work_function"], name="Si(111)")
+
+    return {"si": si, "fe": fe, "si-slab": si_slab}
+
+
+def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]:
+    """Run the workflow's deck; return the kept files (relative path → bytes)."""
+    with tempfile.TemporaryDirectory(prefix="pwgui-post-fixture-") as tmp:
+        deck = export_workflow_deck(workflow, Path(tmp) / "deck", run_spec=spec, config=cfg)
+        proc = subprocess.run(
+            ["bash", str(deck / "run.sh")],
+            env=run_environment(cfg, spec),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise SystemExit(f"{workflow.name}: run.sh failed:\n{proc.stdout}\n{proc.stderr}")
+        kept: dict[str, bytes] = {}
+        for step in workflow.steps:
+            stepdir = deck / "steps" / step.name
+            paths = {p for pattern in KEEP for p in stepdir.glob(pattern)}
+            if step.name in KEEP_XML:
+                paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
+            for path in sorted(paths):
+                kept[str(path.relative_to(deck))] = path.read_bytes()
+        return kept
+
+
+def write_tar(path: Path, files: Mapping[str, bytes]) -> None:
+    """A reproducible tar.gz (sorted members, no times or owners)."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name in sorted(files):
+            info = tarfile.TarInfo(name)
+            info.size = len(files[name])
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(files[name]))
+    import gzip
+
+    path.write_bytes(gzip.compress(buffer.getvalue(), mtime=0))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("pseudo_dir", type=Path)
+    parser.add_argument("--mpirun", help="MPI launcher; default: serial")
+    parser.add_argument("--np", type=int, default=2)
+    parser.add_argument("--out", type=Path, default=ROOT / "tests" / "data" / "qe" / "post")
+    parser.add_argument("--only", nargs="*", help="case names (default: all)")
+    args = parser.parse_args(argv)
+    pw = shutil.which("pw.x")
+    if pw is None:
+        print("pw.x is not on PATH.", file=sys.stderr)
+        return 1
+    lib = PseudoLibrary([args.pseudo_dir])
+    lib.refresh()
+    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=args.mpirun)
+    spec = RunSpec(nprocs=args.np if args.mpirun else 1)
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, make in cases(lib).items():
+        if args.only and name not in args.only:
+            continue
+        files = run_case(make(), cfg, spec)
+        for member, data in files.items():
+            check_private(f"{name}: {member}", data.decode(errors="replace"))
+        target = args.out / f"{name}.tar.gz"
+        write_tar(target, files)
+        size = sum(len(d) for d in files.values())
+        print(
+            f"{name}: {len(files)} files, {size // 1024} KiB → {target.stat().st_size // 1024} KiB"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

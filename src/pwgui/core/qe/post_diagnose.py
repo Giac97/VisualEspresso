@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Why a post-processing run (dos.x, projwfc.x, pp.x) failed.
+
+The programs stop through ``errore``, which writes the ``CRASH`` file that
+:class:`~pwgui.core.run.local.RunResult` condenses into ``crash_message``. The rules below
+match the exact message texts of QE 7.5's sources (``PW/src/pw_restart_new.f90``,
+``PP/src/projwfc.f90``, ``PP/src/postproc.f90``, ``PP/src/dos.f90``).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pwgui.core.qe.pw_out import Diagnosis
+
+if TYPE_CHECKING:
+    from pwgui.core.run.local import RunResult
+
+#: (message text, code, explanation, suggestion)
+_RULES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "fatal error reading xml file",
+        "post.missing_save",
+        "The program could not read the parent run's data-file-schema.xml.",
+        "Check that the parent pw.x step finished and that its outdir (out/pwgui.save) is "
+        "still there; run the workflow again if it was removed.",
+    ),
+    (
+        "Cannot project on zero atomic wavefunctions!",
+        "post.no_atomic_wfc",
+        "The pseudopotentials have no atomic wavefunctions (PP_CHI) to project on.",
+        "Choose pseudopotentials that include atomic wavefunctions (e.g. from SSSP or "
+        "pslibrary) for a projected DOS, or ask only for the total DOS.",
+    ),
+    (
+        "Wrong plot_num",
+        "post.plot_num",
+        "pp.x does not know the quantity asked for (plot_num).",
+        "Use one of the plot_num values of the pp.x documentation; PWGui asks for 0 (density), "
+        "6 (spin density), 8 (ELF) and 11 (electrostatic potential).",
+    ),
+    (
+        "tetrahedra integration only with automatic",
+        "post.tetra_mesh",
+        "dos.x was asked for tetrahedra on a run without an automatic k-point mesh.",
+        "Run the nscf step with an automatic mesh (the default) or use Gaussian broadening.",
+    ),
+    (
+        "Post-processing with constrained magnetization is not available yet",
+        "post.constrained_magnetization",
+        "pp.x cannot post-process this quantity for a run with constrained magnetization or "
+        "two Fermi energies.",
+        "Plot the charge or spin density instead, or rerun without the constraint.",
+    ),
+)
+
+
+def diagnose_post(run: RunResult) -> list[Diagnosis]:
+    """Diagnoses of a failed dos.x/projwfc.x/pp.x run (empty when nothing matches or it
+    succeeded; its summary still carries the crash message)."""
+    if run.status != "failed":
+        return []
+    text = run.crash_message or run.stderr_message or ""
+    for needle, code, explanation, suggestion in _RULES:
+        if needle in text:
+            return [Diagnosis(code, f"{explanation} ({text.strip()})", suggestion)]
+    return []
+
+
+__all__ = ["diagnose_post"]

@@ -19,6 +19,7 @@ same) with each step's state and outcome.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from collections.abc import Collection, Mapping, Sequence
@@ -217,7 +218,9 @@ def check_workflow(
     single run (:func:`~pwgui.core.run.local.collect`). File I/O: off the GUI thread.
 
     ``(None, None)`` if the directory has no workflow job."""
+    from pwgui.core.qe.post_diagnose import diagnose_post
     from pwgui.core.qe.pw_out import diagnose_run
+    from pwgui.core.workflow.analysis import analyze_step
 
     job = attach_workflow(workdir)
     if job is None:
@@ -226,6 +229,7 @@ def check_workflow(
     entries: dict[str, dict[str, Any]] = info.get("steps", {})
     states = job.step_states()
     outcomes: dict[str, RunOutcome] = {}
+    workflow: Workflow | None = None
     for name, state in states.items():
         if name in known or state not in STEP_FINAL_STATES | {"interrupted"}:
             continue
@@ -234,11 +238,24 @@ def check_workflow(
             continue
         entry = entries.get(name, {})
         if entry.get("kind") in _RESULT_KINDS:
-            outcomes[name] = collect(run, pbc)
+            outcome = collect(run, pbc)
         elif entry.get("program") == "pw.x":
-            outcomes[name] = RunOutcome(run, None, None, tuple(diagnose_run(run)))
+            outcome = RunOutcome(run, None, None, tuple(diagnose_run(run)))
         else:
-            outcomes[name] = RunOutcome(run, None, None, ())
+            outcome = RunOutcome(run, None, None, tuple(diagnose_post(run)))
+        if run.ok and entry.get("kind") not in _RESULT_KINDS:
+            try:
+                workflow = workflow or job.workflow()
+                analysis = analyze_step(
+                    job.workdir / STEPS_DIR,
+                    workflow.step(name),
+                    workflow.root.structure.kinds,
+                    entries,
+                )
+                outcome = dataclasses.replace(outcome, analysis=analysis)
+            except (OSError, ValueError, KeyError, PwguiError) as exc:
+                outcome = dataclasses.replace(outcome, analysis_error=str(exc))
+        outcomes[name] = outcome
     errors = {n: str(e["error"]) for n, e in entries.items() if e.get("error")}
     return job, WorkflowCheck(job.status(), states, outcomes, errors)
 
@@ -258,7 +275,7 @@ def supervise_workflow(
     """Run every step of the workflow in ``workdir`` (called by the supervisor process)."""
     from pwgui.core.qe.results import read_pw_xml
     from pwgui.core.run.supervisor import execute
-    from pwgui.core.workflow.render import render_step
+    from pwgui.core.workflow.render import KPATH_FILE, render_step
 
     steps: dict[str, dict[str, Any]] = job["steps"]
     job.update(state="running", started=now())
@@ -299,6 +316,8 @@ def supervise_workflow(
                 outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
                 copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
             (stepdir / step.input_name).write_text(rendered.text)
+            if rendered.kpath is not None:
+                (stepdir / KPATH_FILE).write_text(json.dumps(rendered.kpath.to_dict()) + "\n")
         except (OSError, PwguiError) as exc:
             entry.update(state="failed", finished=now(), error=f"Cannot prepare the step: {exc}")
             write_job(workdir, job)

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pwgui.core.qe.kpath import KPathError, kpath, kpath_issues
+from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import PostOptions, build_bands, build_nscf
 from pwgui.core.qe.post import NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
@@ -24,6 +24,9 @@ from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
 from pwgui.errors import WorkflowError
 
+#: the band path of a bands step (KPath.to_dict), next to its input: plots use its distances and
+#: labels instead of reading the points back from QE
+KPATH_FILE = "kpath.json"
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -37,6 +40,7 @@ class RenderedStep:
     issues: tuple[Issue, ...]
     copy_from: str | None  # the step whose outdir is copied into this step's directory first
     calculation: PwCalculation | None = None  # for pw.x steps
+    kpath: KPath | None = None  # for bands steps: written next to the input as KPATH_FILE
 
     @property
     def ok(self) -> bool:
@@ -63,6 +67,7 @@ class _Renderer:
         self.workflow = workflow
         self.structures = structures
         self._calcs: dict[str, PwCalculation] = {}
+        self._paths: dict[str, KPath] = {}
 
     def calculation(self, name: str) -> PwCalculation:
         """The pw.x calculation of a pw.x step (raises KPathError for an impossible path)."""
@@ -80,6 +85,7 @@ class _Renderer:
             elif step.kind == "bands":
                 post = _post(step.options)
                 path = kpath(parent.structure, post.path_density, post.path)
+                self._paths[name] = path
                 calc = build_bands(parent, path.to_klist(), post)
             elif step.kind == "nscf":
                 calc = build_nscf(parent, _post(step.options))
@@ -107,7 +113,8 @@ class _Renderer:
             return RenderedStep(step, None, (issue,), None)
         issues += calc.validate()
         copy_from = step.parent if step.kind in STARTS_FROM_PARENT else None
-        return RenderedStep(step, calc.to_text(force=True), tuple(issues), copy_from, calc)
+        text = calc.to_text(force=True)
+        return RenderedStep(step, text, tuple(issues), copy_from, calc, self._paths.get(step.name))
 
     def _render_post(self, step: Step) -> RenderedStep:
         if step.parent is None:
@@ -158,4 +165,11 @@ def workflow_issues(workflow: Workflow) -> list[tuple[str, Issue]]:
     return [(name, i) for name, r in render_all(workflow).items() for i in r.issues]
 
 
-__all__ = ["RenderedStep", "render_all", "render_step", "scf_after", "workflow_issues"]
+__all__ = [
+    "KPATH_FILE",
+    "RenderedStep",
+    "render_all",
+    "render_step",
+    "scf_after",
+    "workflow_issues",
+]

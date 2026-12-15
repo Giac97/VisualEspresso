@@ -219,6 +219,7 @@ def test_workflow_deck_contents_and_round_trip(lib, tmp_path) -> None:
         [
             "steps/scf/pw.in",
             "steps/bands/pw.in",
+            "steps/bands/kpath.json",
             "steps/nscf/pw.in",
             "steps/dos/dos.in",
             "steps/pdos/projwfc.in",

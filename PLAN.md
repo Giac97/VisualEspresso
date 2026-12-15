@@ -489,6 +489,18 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - **Results:** summaries in the database; bulky arrays (bands, DOS, PDOS, averages) in a gzipped
       JSON file per step.
     - **Planar averages** are computed in core from `pp.x`'s cube; `average.x` isn't used.
+24. **M2 WP5 as built (2026-12-15),** electronic-structure analysis:
+    - **Steps are analyzed once, when recorded.** `check_workflow` writes each step's
+      `results.json.gz` and returns its summary, which the project keeps as `electronic` in the
+      step's results JSON. A failed analysis is a note (`analysis_error`), never a failed step.
+    - **The bands step's path is stored with it** (`kpath.json`), and a bands XML whose
+      k-points differ from it is refused rather than plotted on the wrong axis.
+    - **Gaps:** by electron count without spin, at the Fermi energy per channel with spin. The
+      gap is the one along the path (it says so), not a Brillouin-zone minimum.
+    - **Vacuum level:** the mean of the planar average over the middle half of the widest gap
+      between atomic layers, with max − min there as its uncertainty.
+    - **Cube data stays in pp.x's file.** Copying it into `results.json.gz` would double the
+      bulkiest output for nothing.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

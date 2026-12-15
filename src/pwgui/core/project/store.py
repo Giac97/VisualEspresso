@@ -21,7 +21,7 @@ import logging
 import shutil
 import sqlite3
 import uuid as _uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -647,6 +647,8 @@ class Project:
         results: PwResults | None,
         diagnoses: Sequence[Diagnosis] | None = None,
         final_structure: bool = True,
+        analysis: Mapping[str, Any] | None = None,
+        analysis_error: str | None = None,
     ) -> None:
         """Store the outcome of a run. The final structure (if any, and if ``final_structure``)
         is added as a child of the input structure. ``diagnoses`` default to
@@ -655,6 +657,10 @@ class Project:
         if diagnoses is None:
             diagnoses = diagnose_run(run)
         data = results_to_dict(run, results, diagnoses)
+        if analysis is not None:  # a workflow step's summary (gap, work function, …)
+            data["electronic"] = dict(analysis)
+        if analysis_error is not None:
+            data["analysis_error"] = analysis_error
         original = self.get_structure(record.structure_id)
         if results is not None and results.structure.nat != original.nat:
             data["note"] = (
@@ -982,6 +988,8 @@ class Project:
                     outcome.results,
                     outcome.diagnoses,
                     final_structure=name == root,
+                    analysis=outcome.analysis,
+                    analysis_error=outcome.analysis_error,
                 )
                 continue
             if calc.results is not None:

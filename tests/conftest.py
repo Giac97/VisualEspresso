@@ -55,6 +55,22 @@ def data_dir() -> Path:
     return DATA
 
 
+@pytest.fixture
+def post_run(tmp_path):
+    """``post_run("si")`` unpacks ``tests/data/qe/post/si.tar.gz`` (real pw.x, dos.x, projwfc.x
+    and pp.x 7.5 outputs from ``tools/make_post_fixtures.py``) into ``tmp_path`` and returns
+    its ``steps`` directory."""
+    import tarfile
+
+    def unpack(case: str) -> Path:
+        dest = tmp_path / "post" / case
+        with tarfile.open(DATA / "qe" / "post" / f"{case}.tar.gz") as tar:
+            tar.extractall(dest, filter="data")
+        return dest / "steps"
+
+    return unpack
+
+
 def _script(path: Path, body: str) -> Path:
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)

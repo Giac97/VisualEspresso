@@ -131,7 +131,7 @@ def export_workflow_deck(
     is refused (ExportError). Raises ValidationError when a step has error-level issues,
     unless ``force``."""
     from pwgui.core.run.workflow import SERIAL_PROGRAMS, STEPS_DIR
-    from pwgui.core.workflow.render import render_all
+    from pwgui.core.workflow.render import KPATH_FILE, render_all
 
     dest = Path(dest)
     spec = run_spec or RunSpec()
@@ -164,6 +164,10 @@ def export_workflow_deck(
         stepdir.mkdir(parents=True, exist_ok=True)
         (stepdir / step.input_name).write_text(str(rendered[step.name].text))
         files.append(f"{STEPS_DIR}/{step.name}/{step.input_name}")
+        band_path = rendered[step.name].kpath
+        if band_path is not None:  # the band path, for plots of the results
+            (stepdir / KPATH_FILE).write_text(json.dumps(band_path.to_dict()) + "\n")
+            files.append(f"{STEPS_DIR}/{step.name}/{KPATH_FILE}")
     md5s = {kind: (info, file_md5(info.path)) for kind, info in calc.pseudos.items()}
     if copy_pseudos:
         files += _copy_pseudos(md5s, dest)

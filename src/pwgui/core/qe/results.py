@@ -9,7 +9,7 @@ ASE's sign convention (tensile positive, the negative of QE's); ``pressure_gpa``
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -329,7 +329,48 @@ def results_table(data: Mapping[str, Any]) -> list[ResultRow]:
     add("Functional", data.get("functional"), "")
     add("Wall time", data.get("wall_time_s"), "s", ".1f")
     add("QE version", data.get("qe_version"), "")
+    _electronic_rows(data.get("electronic") or {}, add)
+    add("Analysis", data.get("analysis_error"), "")
     return rows
+
+
+def _electronic_rows(e: Mapping[str, Any], add: Callable[..., None]) -> None:
+    """Rows of a workflow step's analysis (``core.workflow.analysis``)."""
+    kind = e.get("kind")
+    if kind == "bands":
+        add("Fermi energy (bands run)", e.get("fermi_ev"), "eV", ".4f")
+        if e.get("metal"):
+            add("Band gap", "none: bands cross the Fermi energy", "")
+            return
+        nature = "direct" if e.get("direct") else "indirect"
+        add(f"Band gap ({nature}, along the path)", e.get("gap_ev"), "eV", ".4f")
+        if not e.get("direct"):
+            add("Smallest direct gap", e.get("direct_gap_ev"), "eV", ".4f")
+        for edge, name in (("vbm", "Valence band maximum"), ("cbm", "Conduction band minimum")):
+            value = e.get(f"{edge}_ev")
+            if value is not None:
+                at = e.get(f"{edge}_label")
+                add(name + (f" (at {at})" if at else ""), value, "eV", ".4f")
+    elif kind == "dos":
+        at = e.get("dos_at_fermi")
+        if at:
+            add("DOS at the Fermi energy", "  ".join(f"{v:.4f}" for v in at), "states/eV")
+    elif kind == "pdos":
+        add("Spilling parameter", e.get("spilling"), "", ".4f")
+        charges = e.get("charges") or []
+        if charges:
+            add(
+                "Löwdin charges",
+                ", ".join(f"{c.get('element', '')}{c['atom']} {c['total']:.3f}" for c in charges),
+                "e",
+            )
+    elif kind == "work_function":
+        add("Work function", e.get("work_function_ev"), "eV", ".4f")
+        add("Vacuum level", e.get("vacuum_level_ev"), "eV", ".4f")
+        add("Vacuum level spread", e.get("spread_ev"), "eV", ".4f")
+    elif kind == "volume" and e.get("integral") is not None:
+        label = "Electrons in the cell" if e.get("quantity") == "density" else "Integrated moment"
+        add(label, e.get("integral"), "e" if e.get("quantity") == "density" else "μB", ".4f")
 
 
 __all__ = ["PwResults", "ResultRow", "ResultsError", "read_pw_xml", "results_table"]

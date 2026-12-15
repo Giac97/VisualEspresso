@@ -185,6 +185,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   file: dos.x and projwfc.x take `degauss` in Ry but energies in eV.
 - **projwfc.x projects on the pseudopotentials' atomic wavefunctions (`PP_CHI`)**, counted by
   `PseudoInfo.n_wfc`. With none at all it stops: "Cannot project on zero atomic wavefunctions!".
+- **pp.x cubes are in bohr and Rydberg units** (density e/bohr³, potential Ry); `read_cube` converts
+  them to Å, e/Å³ and eV. projwfc.x's PDOS grid can have one point more than dos.x's for the same
+  window. A workflow step's analysis (`core/workflow/analysis.py`) runs in `check_workflow`, and
+  its failures are notes (`analysis_error`), never exceptions.
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
@@ -232,6 +236,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - The pw.out fixtures in `tests/data/qe/out/` are real pw.x 7.5 runs made by `tools/make_pw_out_fixtures.py`
   (relative `pseudo_dir`; it refuses to write outputs that contain your home path or host name). After
   regenerating them, update the values pinned in `test_pw_out.py`.
+- The post-processing fixtures `tests/data/qe/post/*.tar.gz` are real workflow decks run with QE 7.5 by
+  `tools/make_post_fixtures.py` (same privacy check, reproducible tarballs). Tests unpack them with the
+  `post_run` fixture. After regenerating them, update the values pinned in `test_post_out.py`,
+  `test_electronic.py` and `tests/unit/workflow/test_analysis.py`.
 - Run diagnoses (`core/qe/pw_out.py` `diagnose`) are `Diagnosis(code, message, suggestion)`. Tests assert on
   the code. Each code has a test from a real output or from pw.x's exact message text (taken from the QE
   sources, not invented).

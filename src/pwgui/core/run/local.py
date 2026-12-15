@@ -486,6 +486,9 @@ class RunOutcome:
     results: PwResults | None
     results_error: str | None  # the XML exists but cannot be read
     diagnoses: tuple[Diagnosis, ...]
+    #: a workflow step's analysis (core.workflow.analysis.analyze_step), or why it failed
+    analysis: Mapping[str, Any] | None = None
+    analysis_error: str | None = None
 
 
 def collect(run: RunResult, pbc: Sequence[bool] | None = None) -> RunOutcome:

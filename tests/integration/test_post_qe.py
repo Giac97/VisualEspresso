@@ -167,6 +167,14 @@ def test_workflow_runs_detached(scf, tmp_path) -> None:
         assert [c.status for c in recorded] == ["finished"] * 6
         assert recorded[0].energy_ev is not None
         assert project.get_workflow(wf_id).status == "finished"
+        # every post-processing step was analyzed (WP5)
+        by_step = {c.step: c.results for c in recorded}
+        for name in ("bands", "dos", "pdos", "density"):
+            assert "analysis_error" not in by_step[name], by_step[name]["analysis_error"]
+        assert by_step["bands"]["electronic"]["metal"] is False
+        assert 0.3 < by_step["bands"]["electronic"]["gap_ev"] < 1.0  # Si, PBE
+        assert by_step["pdos"]["electronic"]["fermi_ev"] is not None  # from the nscf XML
+        assert by_step["density"]["electronic"]["integral"] == pytest.approx(8.0, abs=0.01)
 
 
 def test_workflow_deck_runs_with_the_real_programs(scf, tmp_path) -> None:

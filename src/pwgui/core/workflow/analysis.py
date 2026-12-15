@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What a finished workflow step computed (M2 decision D2).
+
+:func:`analyze_step` reads a step's files once and returns a small summary (the gap, the Fermi
+energy, Löwdin charges, the work function, …) that projects keep in the step's results JSON.
+The arrays behind it (eigenvalues along the path, DOS and PDOS curves, planar averages) go into
+``steps/<name>/results.json.gz`` (:data:`RESULTS_FILE`), which viewers read with
+:func:`load_step_results`. Volumetric data stays in pp.x's cube file, named in the summary.
+
+File I/O: call it off the GUI thread (``check_workflow`` does).
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from pwgui.core.qe.electronic import band_edges, read_bands, work_function
+from pwgui.core.qe.kpath import KPath
+from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
+from pwgui.core.structure.model import element_of_kind
+from pwgui.core.workflow.model import Step
+from pwgui.core.workflow.render import KPATH_FILE
+from pwgui.errors import PwguiError
+from pwgui.units import HA_EV
+
+RESULTS_FILE = "results.json.gz"
+RESULTS_FORMAT = 1
+#: data-file-schema.xml of a pw.x step, relative to its directory (outdir ./out, prefix pwgui)
+_XML = Path("out") / "pwgui.save" / "data-file-schema.xml"
+
+
+class StepAnalysisError(PwguiError):
+    """A step's outputs cannot be analyzed."""
+
+
+def step_xml(stepdir: Path, entry: Mapping[str, Any] | None = None) -> Path:
+    """A pw.x step's XML: from its job entry, else the default location."""
+    xml = (entry or {}).get("xml")
+    return stepdir / str(xml) if xml else stepdir / _XML
+
+
+def read_fermi(xml: Path) -> float | None:
+    """The Fermi energy (or the highest occupied level) in eV from a pw.x XML."""
+    try:
+        band = ET.parse(xml).getroot().find("output/band_structure")
+    except (OSError, ET.ParseError) as exc:
+        raise StepAnalysisError(f"{xml}: cannot read the pw.x XML ({exc}).") from None
+    if band is None:
+        return None
+    text = band.findtext("fermi_energy") or band.findtext("highestOccupiedLevel")
+    return float(text) * HA_EV if text else None
+
+
+def _tolist(value: Any) -> Any:
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    return value
+
+
+def write_step_results(stepdir: Path, kind: str, arrays: Mapping[str, Any]) -> Path:
+    """Write ``results.json.gz`` (reproducible: no time stamp in the gzip header)."""
+    data = {"format": RESULTS_FORMAT, "kind": kind, **{k: _tolist(v) for k, v in arrays.items()}}
+    path = stepdir / RESULTS_FILE
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(gzip.compress(json.dumps(data).encode(), mtime=0))
+    tmp.replace(path)
+    return path
+
+
+def load_step_results(stepdir: str | Path) -> dict[str, Any]:
+    """The arrays a step's analysis wrote (lists; ``kind`` says which)."""
+    path = Path(stepdir) / RESULTS_FILE
+    try:
+        data: dict[str, Any] = json.loads(gzip.decompress(path.read_bytes()))
+    except FileNotFoundError:
+        raise StepAnalysisError(f"{path}: no results (the step has not been analyzed).") from None
+    except (OSError, ValueError) as exc:
+        raise StepAnalysisError(f"{path}: unreadable ({exc}).") from None
+    if data.get("format") != RESULTS_FORMAT:
+        raise StepAnalysisError(
+            f"{path}: results format {data.get('format')!r}, expected {RESULTS_FORMAT}."
+        )
+    return data
+
+
+def analyze_step(
+    steps: Path,
+    step: Step,
+    kinds: Sequence[str],
+    entries: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Analyze the finished ``step``, whose files are in ``steps/<step.name>``: write its
+    ``results.json.gz`` and return its summary (None for steps with nothing to analyze: the
+    root, scf and nscf runs, which are read as SCF results or only feed other steps).
+
+    ``kinds`` are the structure's species labels per atom; ``entries`` the steps' job entries
+    (for their XML paths). Raises StepAnalysisError (or another PwguiError from a parser) when
+    the outputs are missing or malformed."""
+    steps = Path(steps)
+    stepdir = steps / step.name
+    entries = entries or {}
+    if step.kind == "bands":
+        return _bands(stepdir, entries.get(step.name))
+    if step.kind == "dos":
+        return _dos(stepdir)
+    if step.kind == "projwfc":
+        return _pdos(stepdir, step, kinds, steps, entries)
+    if step.kind == "pp":
+        return _pp(stepdir, step, steps, entries)
+    return None
+
+
+def _bands(stepdir: Path, entry: Mapping[str, Any] | None) -> dict[str, Any]:
+    path = None
+    if (stepdir / KPATH_FILE).is_file():
+        path = KPath.from_dict(json.loads((stepdir / KPATH_FILE).read_text()))
+    bands = read_bands(step_xml(stepdir, entry), path)
+    edges = band_edges(bands)
+    write_step_results(
+        stepdir,
+        "bands",
+        {
+            "energies_ev": bands.energies_ev,
+            "distances": bands.distances,
+            "kpoints": bands.kpoints,
+            "ticks": [list(t) for t in bands.ticks],
+            "fermi_ev": bands.fermi_ev,
+        },
+    )
+    summary: dict[str, Any] = {
+        "kind": "bands",
+        "nspin": bands.nspin,
+        "nk": bands.nk,
+        "nbands": bands.nbands,
+        "fermi_ev": bands.fermi_ev,
+        "metal": edges.metal,
+        "gap_ev": edges.gap_ev,
+    }
+    if not edges.metal:
+        summary.update(
+            vbm_ev=edges.vbm_ev,
+            cbm_ev=edges.cbm_ev,
+            direct=edges.direct,
+            direct_gap_ev=edges.direct_gap_ev,
+            vbm_label=bands.label_at(edges.vbm_k) if edges.vbm_k is not None else None,
+            cbm_label=bands.label_at(edges.cbm_k) if edges.cbm_k is not None else None,
+        )
+    return summary
+
+
+def _one(stepdir: Path, pattern: str, what: str) -> Path:
+    found = sorted(stepdir.glob(pattern))
+    if len(found) != 1:
+        raise StepAnalysisError(
+            f"{stepdir}: {'no' if not found else 'more than one'} {what} ({pattern})."
+        )
+    return found[0]
+
+
+def _dos(stepdir: Path) -> dict[str, Any]:
+    dos = read_dos(_one(stepdir, "*.dos", "dos.x file"))
+    write_step_results(
+        stepdir,
+        "dos",
+        {
+            "energies_ev": dos.energies_ev,
+            "dos": dos.dos,
+            "integrated": dos.integrated,
+            "fermi_ev": dos.fermi_ev,
+        },
+    )
+    at_fermi = None
+    if dos.fermi_ev is not None and dos.energies_ev[0] <= dos.fermi_ev <= dos.energies_ev[-1]:
+        at_fermi = [float(np.interp(dos.fermi_ev, dos.energies_ev, d)) for d in dos.dos]
+    return {"kind": "dos", "nspin": dos.nspin, "fermi_ev": dos.fermi_ev, "dos_at_fermi": at_fermi}
+
+
+def _pdos(
+    stepdir: Path,
+    step: Step,
+    kinds: Sequence[str],
+    steps: Path,
+    entries: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    elements = {k: element_of_kind(k) or k for k in set(kinds)}
+    pdos = read_pdos(stepdir, prefix=None, elements=elements)
+    out = read_projwfc_out(stepdir / step.output_name)
+    fermi = None
+    if step.parent is not None:  # the nscf run the projections come from
+        xml = step_xml(steps / step.parent, entries.get(step.parent))
+        fermi = read_fermi(xml) if xml.is_file() else None
+    charges = [
+        {
+            "atom": c.atom,
+            "element": elements.get(kinds[c.atom - 1], "") if c.atom <= len(kinds) else "",
+            "total": c.total,
+            "by_l": dict(c.by_l),
+            "polarization": None if c.polarization is None else c.polarization["total"],
+        }
+        for c in out.charges
+    ]
+    write_step_results(
+        stepdir,
+        "pdos",
+        {
+            "energies_ev": pdos.energies_ev,
+            "dos": pdos.dos,
+            "pdos": pdos.pdos,
+            "fermi_ev": fermi,
+            "channels": [
+                {
+                    "atom": c.atom,
+                    "kind": c.kind,
+                    "element": c.element,
+                    "wfc": c.wfc,
+                    "l": c.l,
+                    "j": c.j,
+                    "ldos": c.ldos.tolist(),
+                }
+                for c in pdos.channels
+            ],
+            "charges": charges,
+        },
+    )
+    return {
+        "kind": "pdos",
+        "nspin": pdos.nspin,
+        "fermi_ev": fermi,
+        "spilling": out.spilling,
+        "charges": charges,
+    }
+
+
+def _pp(
+    stepdir: Path, step: Step, steps: Path, entries: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    plot_num = step.options.get("plot_num")
+    quantity = cube_quantity(int(plot_num) if plot_num is not None else None)
+    cube = _one(stepdir, "*.cube", "pp.x cube file")
+    volume = read_cube(cube, quantity)
+    summary: dict[str, Any] = {
+        "kind": "volume",
+        "quantity": quantity,
+        "file": cube.name,
+        "grid": list(volume.shape),
+        "unit": volume.unit,
+    }
+    if quantity in ("density", "spin_density"):
+        summary["integral"] = volume.integral()  # electrons, or μB for the spin density
+    if not step.options.get("work_function"):
+        return summary
+    if step.parent is None:
+        raise StepAnalysisError(f"Step {step.name!r} has no SCF to take the Fermi energy from.")
+    fermi = read_fermi(step_xml(steps / step.parent, entries.get(step.parent)))
+    if fermi is None:
+        raise StepAnalysisError(f"The SCF step {step.parent!r} wrote no Fermi energy.")
+    axis = step.options.get("axis")
+    wf = work_function(volume, fermi, None if axis is None else int(axis))
+    write_step_results(
+        stepdir,
+        "work_function",
+        {
+            "z": wf.z,
+            "planar": wf.planar,
+            "macroscopic": wf.macroscopic,
+            "period_ang": wf.period_ang,
+            "vacuum_region": list(wf.vacuum_region),
+            "vacuum_level_ev": wf.vacuum_level_ev,
+            "fermi_ev": wf.fermi_ev,
+            "axis": wf.axis,
+        },
+    )
+    summary.update(
+        kind="work_function",
+        work_function_ev=wf.work_function_ev,
+        vacuum_level_ev=wf.vacuum_level_ev,
+        spread_ev=wf.spread_ev,
+        fermi_ev=wf.fermi_ev,
+        axis=wf.axis,
+        period_ang=wf.period_ang,
+    )
+    return summary
+
+
+__all__ = [
+    "RESULTS_FILE",
+    "RESULTS_FORMAT",
+    "StepAnalysisError",
+    "analyze_step",
+    "load_step_results",
+    "read_fermi",
+    "step_xml",
+    "write_step_results",
+]

@@ -3,6 +3,7 @@
 deletion as a unit, and migration 3."""
 
 import json
+import shutil
 import sqlite3
 import sys
 import time
@@ -113,8 +114,31 @@ def test_finished_workflow_is_recorded_step_by_step(lib, cfg, tmp_path) -> None:
         # bands/nscf XMLs have no total energy: only the run is recorded (WP5 parses them)
         assert steps["bands"].energy_ev is None
         assert steps["dos"].results["run_status"] == "done"
+        # the fake programs write dummy files: their analysis fails as a note, not an error
+        assert "electronic" not in steps["dos"].results
+        assert "no '#' header" in steps["dos"].results["analysis_error"]
         assert len(p.list_structures()) == 1
         assert p.sync_jobs().workflows_recorded == []  # nothing left to do
+
+
+@posix
+def test_step_analysis_is_stored_with_the_step(lib, cfg, tmp_path, post_run) -> None:
+    from pwgui.core.qe.results import results_table
+    from pwgui.core.workflow.analysis import load_step_results
+
+    real = post_run("si") / "dos" / "pwgui.dos"
+    with Project.create(tmp_path / "p") as p:
+        wf_id = run_in(p, plan_workflow(si_calc(lib), ["dos"]), cfg)
+        workdir = p.get_workflow(wf_id).workdir
+        shutil.copy(real, workdir / "steps" / "dos" / "pwgui.dos")  # as if dos.x had run
+        p.sync_jobs()
+        dos = {c.step: c for c in p.workflow_steps(wf_id)}["dos"]
+        assert dos.results["electronic"]["kind"] == "dos"
+        assert dos.results["electronic"]["fermi_ev"] == 6.671
+        assert "analysis_error" not in dos.results
+        assert load_step_results(workdir / "steps" / "dos")["kind"] == "dos"
+        labels = [r.label for r in results_table(dos.results)]
+        assert "DOS at the Fermi energy" in labels
 
 
 @posix
