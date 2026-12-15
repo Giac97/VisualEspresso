@@ -45,11 +45,14 @@ class KGamma:
 
 @dataclass(frozen=True, eq=False)
 class KList:
-    """Explicit list (bands paths in M2): ``K_POINTS tpiba|crystal`` (+ ``_b`` for paths)."""
+    """Explicit list: ``K_POINTS tpiba|crystal``. With ``path`` it is a band path
+    (``crystal_b``/``tpiba_b``): the points are the path's vertices and each weight is the number
+    of points from that vertex to the next."""
 
     kpts: NDArray[np.float64]
     weights: NDArray[np.float64]
     units: Literal["tpiba", "crystal"] = "crystal"
+    path: bool = False
 
 
 KPoints = KMesh | KGamma | KList

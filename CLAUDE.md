@@ -7,10 +7,11 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M1, MVP: SCF/relax locally**. Its detailed plan is
-  [`docs/implementation/M1.md`](docs/implementation/M1.md). Follow its work-package order (WP1 → WP10) and its
-  API sketches. If the implementation has to deviate, update the plan in the same change. M0 (Foundations,
-  [`M0.md`](docs/implementation/M0.md)) is done, except its first CI run on GitHub.
+- Current milestone: **M2, Electronic structure** (bands, DOS/PDOS, densities, work function). Its detailed
+  plan is [`docs/implementation/M2.md`](docs/implementation/M2.md). Follow its work-package order (WP1 →
+  WP10) and its decisions. If the implementation has to deviate, update the plan in the same change. M0
+  ([`M0.md`](docs/implementation/M0.md)) and M1 ([`M1.md`](docs/implementation/M1.md)) are done, except
+  the first CI run on GitHub.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 
@@ -163,6 +164,15 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   with NC files: `ecutfock` isn't implemented for US/PAW files or for stress.
 - **MD needs `nosym`.** Otherwise pw.x aborts in `checkallsym` once thermostat velocities break the
   symmetry.
+- **Tetrahedron occupations need an automatic mesh.** With a k-list or path, pw.x stops with
+  "tetrahedra need automatic k-point grid", so `bands` children of a tetrahedron SCF use smearing.
+- **`bands` and `nscf` runs overwrite the wavefunctions in `outdir/prefix.save`.** Each branch
+  starts from its own copy of the SCF's outdir (M2 decision D3).
+- **Post-processing inputs** (`core/qe/post.py` `NamelistInput`) take `prefix`, `outdir` and the
+  output file names from their parent calculation; users never set them. Units follow each `.def`
+  file: dos.x and projwfc.x take `degauss` in Ry but energies in eV.
+- **projwfc.x projects on the pseudopotentials' atomic wavefunctions (`PP_CHI`)**, counted by
+  `PseudoInfo.n_wfc`. With none at all it stops: "Cannot project on zero atomic wavefunctions!".
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.

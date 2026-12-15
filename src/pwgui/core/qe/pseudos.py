@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 
 PseudoType = Literal["NC", "SL", "US", "PAW"]
 Relativistic = Literal["no", "scalar", "full"]
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2  # 2: PseudoInfo.n_wfc
 _CHUNK = 65536
 _MAX_HEADER_SCAN = 8 * 1024 * 1024  # give up if PP_HEADER is not within the first 8 MB
 
@@ -99,6 +99,8 @@ class PseudoInfo:
     upf_version: str
     library_hint: str | None = None
     md5: str | None = None  # computed lazily (PseudoLibrary.md5)
+    #: atomic wavefunctions (PP_CHI) in the file, which projwfc.x projects on; None: not stated
+    n_wfc: int | None = None
 
     @property
     def filename(self) -> str:
@@ -247,7 +249,23 @@ def _from_v2(path: Path, a: Mapping[str, str], version: str) -> PseudoInfo:
         rho_cutoff_ry=rho,
         upf_version=version,
         library_hint=library_hint(path.name),
+        n_wfc=_int(a.get("number_of_wfc")),
     )
+
+
+def _int(text: str | None) -> int | None:
+    try:
+        return int(str(text).strip()) if text is not None else None
+    except ValueError:
+        return None
+
+
+def _v1_wavefunctions(lines: list[list[str]]) -> int | None:
+    """UPF v1: the count before "Number of Wavefunctions, Number of Projectors"."""
+    for words in lines:
+        if "Wavefunctions," in words and words and words[0].isdigit():
+            return int(words[0])
+    return None
 
 
 def _from_v1(path: Path, header: str) -> PseudoInfo:
@@ -270,6 +288,7 @@ def _from_v1(path: Path, header: str) -> PseudoInfo:
         rho_cutoff_ry=rho,
         upf_version="1",
         library_hint=library_hint(path.name),
+        n_wfc=_v1_wavefunctions(lines),
     )
 
 

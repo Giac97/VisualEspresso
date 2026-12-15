@@ -16,10 +16,17 @@ from pwgui.errors import SchemaError
 
 log = logging.getLogger(__name__)
 
-Program = Literal["pw", "ph", "pp"]
-PROGRAMS: tuple[Program, ...] = ("pw", "ph", "pp")
+Program = Literal["pw", "ph", "pp", "bands", "dos", "projwfc"]
+PROGRAMS: tuple[Program, ...] = ("pw", "ph", "pp", "bands", "dos", "projwfc")
 #: .def file of each program inside a QE source tree / our vendored defs directory
-DEF_FILES: dict[Program, str] = {"pw": "INPUT_PW.def", "ph": "INPUT_PH.def", "pp": "INPUT_PP.def"}
+DEF_FILES: dict[Program, str] = {
+    "pw": "INPUT_PW.def",
+    "ph": "INPUT_PH.def",
+    "pp": "INPUT_PP.def",
+    "bands": "INPUT_BANDS.def",
+    "dos": "INPUT_DOS.def",
+    "projwfc": "INPUT_PROJWFC.def",
+}
 
 _DATA = "pwgui.core.qe.schema"
 
@@ -70,7 +77,7 @@ def resolve_version(qe_version: str | None = None) -> str:
 
 
 def load_schema(program: Program, qe_version: str | None = None) -> ProgramSchema:
-    """Input schema of ``program`` (``"pw"``, ``"ph"``, ``"pp"``) for a QE version."""
+    """Input schema of ``program`` (one of :data:`PROGRAMS`) for a QE version."""
     if program not in PROGRAMS:
         raise SchemaError(f"Unknown program {program!r}; expected one of {', '.join(PROGRAMS)}.")
     return _load(program, resolve_version(qe_version))

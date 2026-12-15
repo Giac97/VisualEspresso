@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -33,6 +33,7 @@ from pwgui.core.structure.model import MAX_NUMBERED_KINDS, moment_groups
 
 if TYPE_CHECKING:
     from pwgui.core.qe.pw_input import PwCalculation
+    from pwgui.core.qe.schema.registry import Program
 
 #: interatomic distances (Å) below this are an error: almost certainly duplicated atoms
 MIN_DISTANCE = 0.5
@@ -90,26 +91,41 @@ def _schema_checks(calc: PwCalculation, schema: ProgramSchema) -> Iterator[Issue
                 namelist,
             )
         for name, value in values.items():
-            yield from _check_variable(schema, namelist, name, value, sizes)
+            yield from check_variable(schema, namelist, name, value, sizes)
 
 
-def _check_variable(
-    schema: ProgramSchema, namelist: str, name: str, value: Any, sizes: dict[str, int]
+def _pw_managed(base: str) -> str | None:
+    if not is_managed(base):
+        return None
+    return (
+        f"{base} is computed by PWGui (cells are written with ibrav=0 and CELL_PARAMETERS; "
+        "pseudo_dir is the pseudopotentials' directory). Remove it from the parameters."
+    )
+
+
+def check_variable(
+    schema: ProgramSchema,
+    namelist: str,
+    name: str,
+    value: Any,
+    sizes: Mapping[str, int],
+    *,
+    program: Program = "pw",
+    managed: Callable[[str], str | None] = _pw_managed,
 ) -> Iterator[Issue]:
+    """Schema checks of one namelist entry: name, managed key, array indices, type and options.
+
+    ``managed(base)`` returns why a variable is computed by PWGui, or None when users may set it.
+    ``sizes`` gives the array bounds named in the schema (``ntyp``, ``nfile``, …)."""
     where = f"{namelist}.{name}"
     match = _NAME.match(name)
     if match is None:
         yield Issue("error", "schema.bad_name", f"{name!r} is not a valid variable name.", where)
         return
     base, index_text = match.group(1), match.group(2)
-    if is_managed(base):
-        yield Issue(
-            "error",
-            "schema.managed",
-            f"{base} is computed by PWGui (cells are written with ibrav=0 and CELL_PARAMETERS; "
-            "pseudo_dir is the pseudopotentials' directory). Remove it from the parameters.",
-            where,
-        )
+    reason = managed(base)
+    if reason is not None:
+        yield Issue("error", "schema.managed", reason, where)
         return
     var = schema.find(base, namelist)
     if var is None:
@@ -119,7 +135,7 @@ def _check_variable(
         else:
             from pwgui.core.qe.schema.registry import suggest
 
-            close = suggest("pw", base, qe_version=schema.qe_version)
+            close = suggest(program, base, qe_version=schema.qe_version)
             hint = f" Did you mean {', '.join(close)}?" if close else ""
         yield Issue(
             "error",
@@ -133,7 +149,7 @@ def _check_variable(
 
 
 def _check_indices(
-    var: Variable, index_text: str | None, sizes: dict[str, int], where: str
+    var: Variable, index_text: str | None, sizes: Mapping[str, int], where: str
 ) -> Iterator[Issue]:
     if var.kind == "scalar":
         if index_text is not None:
@@ -182,7 +198,7 @@ def _check_indices(
             )
 
 
-def _bound(text: str, sizes: dict[str, int]) -> int | None:
+def _bound(text: str, sizes: Mapping[str, int]) -> int | None:
     text = text.strip().lower()
     if text.isdigit():
         return int(text)
@@ -587,6 +603,16 @@ def _occupation_checks(calc: PwCalculation) -> Iterator[Issue]:
 
 
 def _kpoint_checks(calc: PwCalculation) -> Iterator[Issue]:
+    occupations = str(calc.get("system", "occupations", "smearing"))
+    if occupations.startswith("tetrahedra") and not isinstance(calc.kpoints, KMesh):
+        yield Issue(
+            "error",
+            "kpoints.tetrahedra_mesh",
+            f"occupations = '{occupations}' integrates over an automatic k-point mesh, and the "
+            "k-points here are a list (pw.x: 'tetrahedra need automatic k-point grid'). Use a "
+            "mesh, or smearing.",
+            "system.occupations",
+        )
     if not isinstance(calc.kpoints, KMesh):
         return
     axes = "abc"

@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Post-processing inputs against the real programs (qe marker): after a Si SCF, bands.x, dos.x,
+projwfc.x and pp.x read the inputs PWGui writes and produce the files the parsers will read.
+
+Needs pw.x and the post-processing programs on PATH and PWGUI_TEST_PSEUDO_DIR with
+Si.pbe-n-kjpaw_psl.1.0.0.UPF. PWGUI_TEST_MPIRUN runs them on 2 ranks.
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.kpoints import KList
+from pwgui.core.qe.options import build_bands, build_nscf
+from pwgui.core.qe.post import NamelistInput
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_setup import apply_settings
+from pwgui.core.run.local import RunSpec, build_command, run_environment, run_pw
+from pwgui.core.structure.model import Structure
+
+pytestmark = pytest.mark.qe
+
+PSEUDO = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+PROGRAMS = ("pw.x", "bands.x", "dos.x", "projwfc.x", "pp.x")
+
+
+@pytest.fixture(scope="module")
+def scf(tmp_path_factory):
+    """A converged Si SCF (Low-precision settings): its directory, calculation and config."""
+    missing = [p for p in PROGRAMS if shutil.which(p) is None]
+    pseudo_dir = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    if missing or not pseudo_dir:
+        pytest.skip(f"needs {', '.join(missing) or 'PWGUI_TEST_PSEUDO_DIR'}")
+    lib = PseudoLibrary([Path(pseudo_dir)])
+    lib.refresh()
+    try:
+        pseudo = lib.get(PSEUDO)
+    except Exception:
+        pytest.skip(f"{PSEUDO} not in PWGUI_TEST_PSEUDO_DIR")
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = apply_settings(
+        PwCalculation.default_scf(s, {"Si": pseudo}, kspacing=0.4),
+        ["ecutwfc=30", "ecutrho=240", "occupations=fixed", "nbnd=8"],
+    )
+    mpirun = os.environ.get("PWGUI_TEST_MPIRUN")
+    cfg = Config(qe_bin_dir=Path(shutil.which("pw.x") or "").parent, mpirun=mpirun)
+    spec = RunSpec(nprocs=2 if mpirun else 1)
+    workdir = tmp_path_factory.mktemp("si-scf")
+    result = run_pw(calc, workdir, cfg, spec)
+    assert result.ok, result.summary()
+    return workdir, calc, cfg, spec
+
+
+def run_post(scf, inp: NamelistInput, workdir: Path | None = None) -> str:
+    workdir = workdir or scf[0]
+    _, _, cfg, spec = scf
+    name = f"{inp.program}.in"
+    (workdir / name).write_text(inp.to_text())
+    done = subprocess.run(
+        build_command(cfg, f"{inp.program}.x", spec, input_name=name),
+        cwd=workdir,
+        env=run_environment(cfg, spec),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    out = done.stdout + done.stderr
+    assert done.returncode == 0, out[-3000:]
+    assert "JOB DONE" in out, out[-3000:]
+    return out
+
+
+@pytest.mark.parametrize(
+    ("program", "parameters", "produced"),
+    [
+        ("dos", {"dos": {"degauss": 0.01, "DeltaE": 0.05}}, ["pwgui.dos"]),
+        ("projwfc", {"projwfc": {"degauss": 0.01, "DeltaE": 0.05}}, ["pwgui.pdos_tot"]),
+        ("bands", {}, ["pwgui.bands"]),
+        ("pp", {"inputpp": {"plot_num": 0}}, ["pwgui.plot0.cube"]),
+        ("pp", {"inputpp": {"plot_num": 11}}, ["pwgui.plot11.cube"]),
+    ],
+)
+def test_program_reads_the_input(scf, program, parameters, produced) -> None:
+    workdir, calc, _, _ = scf
+    inp = NamelistInput(program, parameters, parent=calc)
+    assert not [i for i in inp.validate() if i.level == "error"]
+    run_post(scf, inp)
+    for name in produced:
+        path = workdir / name
+        assert path.is_file(), f"{program}.x did not write {name}"
+        assert path.stat().st_size > 0
+
+
+def branch(scf, name: str) -> Path:
+    """A step's directory, starting from a copy of the SCF's outdir (decision D3)."""
+    workdir, calc, _, _ = scf
+    target = workdir.parent / f"{workdir.name}-{name}"
+    shutil.copytree(workdir / calc.params()["control"]["outdir"], target / "out")
+    return target
+
+
+def test_bands_and_nscf_steps(scf) -> None:
+    """pw.x runs the bands and nscf inputs from a copy of the SCF; dos.x and projwfc.x then read
+    the nscf (tetrahedra, no smearing width)."""
+    _, calc, cfg, spec = scf
+    path = KList(
+        np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.5], [0.5, 0.25, 0.75]]),
+        np.array([8, 4, 1]),
+        path=True,
+    )
+    for name, child in (("bands", build_bands(calc, path)), ("nscf", build_nscf(calc))):
+        assert not [i for i in child.validate() if i.level == "error"]
+        workdir = branch(scf, name)
+        result = run_pw(child, workdir, cfg, spec)
+        assert result.ok, result.summary() + "\n" + result.stdout_path.read_text()[-2000:]
+        out = result.stdout_path.read_text()
+        if name == "bands":
+            assert "Band Structure Calculation" in out
+            assert out.count("bands (ev)") == 13  # every point of the path
+        else:
+            for program, produced in (("dos", "pwgui.dos"), ("projwfc", "pwgui.pdos_tot")):
+                run_post(scf, NamelistInput(program, {}, parent=child), workdir)
+                assert (workdir / produced).stat().st_size > 0

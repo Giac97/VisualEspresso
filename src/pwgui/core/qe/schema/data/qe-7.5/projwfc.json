@@ -1,0 +1,225 @@
+{
+ "cards": [],
+ "intro": "Purpose of projwfc.x:\n    projects wavefunctions onto orthogonalized atomic wavefunctions,\n    calculates Lowdin charges, spilling parameter, projected DOS\n    (separated into up and down components for LSDA). Alternatively:\n    computes the local DOS(E) integrated in volumes given in input\n    (see tdosinboxes) or k-resolved DOS (see kresolveddos).\n    Atomic projections are written to file \"atomic_proj.xml\".\n\nStructure of the input data:\n============================\n\n   &PROJWFC\n     ...\n   /",
+ "namelists": [
+  {
+   "name": "PROJWFC",
+   "variables": [
+    {
+     "default": "pwscf",
+     "default_text": "'pwscf'",
+     "info": "prefix of input file produced by pw.x (wavefunctions are needed)",
+     "kind": "scalar",
+     "name": "prefix",
+     "namelist": "PROJWFC",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "value of the ESPRESSO_TMPDIR environment variable if set;\ncurrent directory ('./') otherwise",
+     "info": "directory containing the input data, i.e. the same as in pw.x",
+     "kind": "scalar",
+     "name": "outdir",
+     "namelist": "PROJWFC",
+     "type": "CHARACTER"
+    },
+    {
+     "default": 0,
+     "default_text": "0",
+     "info": "Type of gaussian broadening:\n  0 ... Simple Gaussian (default)\n  1 ... Methfessel-Paxton of order 1\n -1 ... \"cold smearing\" (Marzari-Vanderbilt-DeVita-Payne)\n-99 ... Fermi-Dirac function",
+     "kind": "scalar",
+     "name": "ngauss",
+     "namelist": "PROJWFC",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0.0,
+     "default_text": "0.0",
+     "info": "gaussian broadening, Ry (not eV!)",
+     "kind": "scalar",
+     "name": "degauss",
+     "namelist": "PROJWFC",
+     "type": "REAL"
+    },
+    {
+     "default_text": "(band extrema)",
+     "info": "min & max energy (eV) for DOS plot",
+     "kind": "scalar",
+     "name": "Emin",
+     "namelist": "PROJWFC",
+     "type": "REAL"
+    },
+    {
+     "default_text": "(band extrema)",
+     "info": "min & max energy (eV) for DOS plot",
+     "kind": "scalar",
+     "name": "Emax",
+     "namelist": "PROJWFC",
+     "type": "REAL"
+    },
+    {
+     "info": "energy grid step (eV)",
+     "kind": "scalar",
+     "name": "DeltaE",
+     "namelist": "PROJWFC",
+     "type": "REAL"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "if .true.  the projections are symmetrized,\n           the partial density of states are computed\nif .false. the projections are not symmetrized, the partial\n           DOS can be computed only in the k-resolved case",
+     "kind": "scalar",
+     "name": "lsym",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .false. the projections of Kohn-Sham states are\n             done on the orthogonalized atomic orbitals\n             in the global XYZ coordinate frame.\nif .true. the projections of Kohn-Sham states are\n             done on the orthogonalized atomic orbitals\n             that are rotated to the basis in which the\n             atomic occupation matrix is diagonal\n             (i.e. local XYZ coordinate frame).",
+     "kind": "scalar",
+     "name": "diag_basis",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true. use PAW projectors and all-electron PAW basis\nfunctions to calculate weight factors for the partial\ndensities of states. Following Bloechl, PRB 50, 17953 (1994),\nEq. (4 & 6), the weight factors thus approximate the real\ncharge within the augmentation sphere of each atom.\nOnly for PAW, not implemented in the noncolinear case.",
+     "kind": "scalar",
+     "name": "pawproj",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default_text": "(value of prefix variable)",
+     "info": "prefix for output files containing PDOS(E)",
+     "kind": "scalar",
+     "name": "filpdos",
+     "namelist": "PROJWFC",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "(standard output)",
+     "info": "file containing the projections",
+     "kind": "scalar",
+     "name": "filproj",
+     "namelist": "PROJWFC",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true., the overlap matrix of the atomic orbitals\nprior to orthogonalization is written to \"atomic_proj.xml\".\nDoes not work together with parallel diagonalization:\nfor parallel runs, use \"mpirun -np N projwfc.x -nd 1 ... \"",
+     "kind": "scalar",
+     "name": "lwrite_overlaps",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "CURRENTLY DISABLED.\nif .true., write atomic projections to a binary file.",
+     "kind": "scalar",
+     "name": "lbinary_data",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true. the k-resolved DOS is computed: not summed over\nall k-points but written as a function of the k-point index.\nIn this case all k-point weights are set to unity",
+     "kind": "scalar",
+     "name": "kresolveddos",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true. compute the local DOS integrated in volumes\n\nVolumes are defined as boxes with edges parallel to the unit cell,\ncontaining the points of the (charge density) FFT grid included within\nirmin and irmax, in the three dimensions:\n\nfrom irmin(j,n) to irmax(j,n) for j=1,2,3 (n=1,n_proj_boxes).",
+     "kind": "scalar",
+     "name": "tdosinboxes",
+     "namelist": "PROJWFC",
+     "refs": [
+      "irmin",
+      "irmax",
+      "n_proj_boxes"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "info": "number of boxes where the local DOS is computed",
+     "kind": "scalar",
+     "name": "n_proj_boxes",
+     "namelist": "PROJWFC",
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "1 for each box",
+     "end": [
+      "3",
+      "n_proj_boxes"
+     ],
+     "indexes": [
+      "i",
+      "n_proj_boxes"
+     ],
+     "info": "first point of the given box\n\nBEWARE: irmin is a 2D array of the form: irmin(3,n_proj_boxes)",
+     "kind": "multiarray",
+     "name": "irmin",
+     "namelist": "PROJWFC",
+     "refs": [
+      "n_proj_boxes"
+     ],
+     "start": [
+      "1",
+      "1"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "0 for each box",
+     "end": [
+      "3",
+      "n_proj_boxes"
+     ],
+     "indexes": [
+      "i",
+      "n_proj_boxes"
+     ],
+     "info": "last point of the given box;\n( 0 stands for the last point in the FFT grid )\n\nBEWARE: irmax is a 2D array of the form: irmax(3,n_proj_boxes)",
+     "kind": "multiarray",
+     "name": "irmax",
+     "namelist": "PROJWFC",
+     "refs": [
+      "n_proj_boxes"
+     ],
+     "start": [
+      "1",
+      "1"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true., the boxes are written in output as xsf files with\n3D datagrids, valued 1.0 inside the box volume and 0 outside\n(visualize them as isosurfaces with isovalue 0.5)",
+     "kind": "scalar",
+     "name": "plotboxes",
+     "namelist": "PROJWFC",
+     "type": "LOGICAL"
+    }
+   ]
+  }
+ ],
+ "package": "PWscf",
+ "program": "projwfc.x",
+ "qe_version": "7.5",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_PROJWFC.def",
+  "sha256": "530306dfd7dd52204cb88e9eb2bd7706b7c031f25bf5a44c28af6d681d5adc6d"
+ }
+}

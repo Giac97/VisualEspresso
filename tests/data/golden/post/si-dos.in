@@ -1,0 +1,7 @@
+&DOS
+  prefix = 'pwgui'
+  outdir = './out'
+  degauss = 0.01
+  deltae = 0.02
+  fildos = 'pwgui.dos'
+/

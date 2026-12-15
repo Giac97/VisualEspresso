@@ -1,0 +1,14 @@
+&INPUTPP
+  prefix = 'pwgui'
+  outdir = './out'
+  filplot = 'pwgui.plot0'
+  plot_num = 0
+/
+&PLOT
+  nfile = 1
+  filepp(1) = 'pwgui.plot0'
+  weight(1) = 1.0
+  iflag = 3
+  output_format = 6
+  fileout = 'pwgui.plot0.cube'
+/

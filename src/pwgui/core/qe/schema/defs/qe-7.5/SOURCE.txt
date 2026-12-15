@@ -1,8 +1,11 @@
 Quantum ESPRESSO input definitions for QE 7.5
 Tag: qe-7.5
-Fetched: 2026-12-14
+Fetched: 2026-12-15
 License: GNU GPL (same as Quantum ESPRESSO); files are unmodified upstream copies.
 
 pw  INPUT_PW.def  sha256=3652c7782541781b436d77a14ff6626dca97d64c0381d75e792cd677abf8a1b7  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PW/Doc/INPUT_PW.def
 ph  INPUT_PH.def  sha256=347037924168d8015366b2daef7ee68f0223d6929252b2cd51cfa62deb5be7ed  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_PH.def
 pp  INPUT_PP.def  sha256=e2f88193976d483d4cae9f381dc61d0af71b8ca384c05731fce26ed0108299d3  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_PP.def
+bands  INPUT_BANDS.def  sha256=9012c57c589c984a456a708ee08348f3ceaf6a9c7e50f707892fc45777e666a6  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_BANDS.def
+dos  INPUT_DOS.def  sha256=f16145daf59283326f8db1f2e90795a8c28f836d394cd3718ba2a2740e70cb99  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_DOS.def
+projwfc  INPUT_PROJWFC.def  sha256=530306dfd7dd52204cb88e9eb2bd7706b7c031f25bf5a44c28af6d681d5adc6d  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_PROJWFC.def

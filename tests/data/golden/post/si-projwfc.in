@@ -1,0 +1,6 @@
+&PROJWFC
+  prefix = 'pwgui'
+  outdir = './out'
+  degauss = 0.01
+  filpdos = 'pwgui'
+/

@@ -10,17 +10,22 @@ import pytest
 from ase.build import bulk
 from ase.io import read
 
-from pwgui.core.qe.kpoints import KGamma, KMesh
+from pwgui.core.qe.kpoints import KGamma, KList, KMesh
 from pwgui.core.qe.options import (
     DEFAULT_DEGAUSS_EV,
     PRECISION_LEVELS,
     CalcOptions,
     MdOptions,
     OptionsError,
+    PostOptions,
     RelaxOptions,
     ScfOptions,
+    bands_with_empty,
+    build_bands,
+    build_nscf,
     build_pw,
     irreducible_kpoints,
+    occupied_bands,
     options_from,
     prefer_norm_conserving,
     pseudo_functional,
@@ -349,3 +354,101 @@ def test_none_overrides_leave_no_empty_namelist(lib) -> None:
     calc = build(lib, CalcOptions(calculation="relax", overrides={"ions": {"ion_dynamics": None}}))
     assert "ions" not in calc.params()
     assert "&IONS\n/" in calc.to_text()  # pw.x still reads the namelist for a relaxation
+
+
+# ---------------------------------------------------------------------- bands and nscf steps
+#: Γ–X–W of the FCC primitive cell (crystal coordinates), 20 and 10 points per segment
+SI_PATH = KList(
+    np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.5], [0.5, 0.25, 0.75]]),
+    np.array([20, 10, 1]),
+    path=True,
+)
+
+
+def step_cases(lib) -> dict[str, PwCalculation]:
+    scf = build(lib, CalcOptions())
+    return {"si-bands": build_bands(scf, SI_PATH), "si-nscf": build_nscf(scf)}
+
+
+@pytest.mark.parametrize("name", ["si-bands", "si-nscf"])
+def test_golden_steps(lib, name) -> None:
+    calc = step_cases(lib)[name]
+    text = calc.to_text()
+    path = GOLDEN / f"{name}.pw.in"
+    if os.environ.get("PWGUI_UPDATE_GOLDEN"):
+        path.write_text(text)
+    assert text == path.read_text(), f"{name}: regenerate with PWGUI_UPDATE_GOLDEN=1 and review"
+    assert calc.validate() == []
+
+
+def test_band_counts(lib) -> None:
+    si_calc = build(lib, CalcOptions())
+    assert occupied_bands(si_calc) == 4  # 2 atoms × 4 valence electrons, 2 per band
+    assert bands_with_empty(si_calc) == 12  # 4 + 8 beats ⌈1.2·4⌉
+    charged = build(lib, CalcOptions(charge=1.0))
+    assert occupied_bands(charged) == 4  # 7 electrons: the last band is half full
+    noncollinear = build(lib, CalcOptions(spin="noncollinear"))
+    assert occupied_bands(noncollinear) == 8
+    big = build(
+        lib,
+        CalcOptions(),
+        structure=Structure.from_ase(bulk("Si", "diamond", a=5.431, cubic=True) * (3, 3, 3)),
+    )
+    assert occupied_bands(big) == 432
+    assert bands_with_empty(big) == 519  # ⌈1.2·432⌉ beats 432 + 8
+
+
+def test_bands_step(lib) -> None:
+    relax = build(lib, CalcOptions(calculation="relax"))
+    bands = build_bands(relax, SI_PATH)
+    params = bands.params()
+    assert params["control"]["calculation"] == "bands"
+    assert not {"tprnfor", "tstress", "forc_conv_thr", "etot_conv_thr"} & set(params["control"])
+    assert "ions" not in params
+    assert params["system"]["nbnd"] == 12
+    assert params["electrons"]["diago_full_acc"] is True
+    assert params["system"]["ecutwfc"] == relax.params()["system"]["ecutwfc"]
+    assert bands.kpoints is SI_PATH
+    assert bands.structure is relax.structure
+    assert bands.pseudos == relax.pseudos
+    assert "K_POINTS crystal_b" in bands.to_text()
+    with pytest.raises(OptionsError, match="k-path"):
+        build_bands(relax, KList(np.eye(3), np.ones(3)))
+
+
+def test_bands_step_keeps_more_bands_and_leaves_tetrahedra(lib) -> None:
+    scf = build(lib, CalcOptions(occupations="tetrahedra_opt", overrides={"system": {"nbnd": 20}}))
+    bands = build_bands(scf, SI_PATH)
+    assert bands.params()["system"]["nbnd"] == 20
+    assert bands.params()["system"]["occupations"] == "smearing"  # tetrahedra need a mesh
+    assert not [i for i in bands.validate() if i.level == "error"]
+    assert build_bands(scf, SI_PATH, PostOptions(nbnd=30)).params()["system"]["nbnd"] == 30
+
+
+def test_nscf_step(lib) -> None:
+    scf = build(lib, CalcOptions())
+    nscf = build_nscf(scf)
+    assert isinstance(scf.kpoints, KMesh)
+    assert isinstance(nscf.kpoints, KMesh)
+    assert nscf.kpoints.mesh == tuple(2 * n for n in scf.kpoints.mesh)
+    system = nscf.params()["system"]
+    assert system["occupations"] == "tetrahedra_opt"
+    assert "smearing" not in system
+    assert "degauss" not in system
+    assert nscf.params()["control"]["calculation"] == "nscf"
+    spaced = build_nscf(scf, PostOptions(nscf_kspacing=0.5))
+    assert spaced.kpoints == KMesh((5, 5, 5))
+    smeared = build_nscf(
+        build(lib, CalcOptions(occupations="fixed")), PostOptions(nscf_occupations="smearing")
+    )
+    assert smeared.params()["system"]["occupations"] == "smearing"
+    assert smeared.params()["system"]["degauss"] == pytest.approx(0.01)
+
+
+def test_nscf_mesh_stays_one_along_vacuum(lib) -> None:
+    slab = si().replace(op="slab", pbc=np.array([True, True, False]))
+    scf = build(lib, CalcOptions(), structure=slab)
+    assert isinstance(scf.kpoints, KMesh)
+    nscf = build_nscf(scf)
+    assert nscf.kpoints.mesh[2] == 1
+    assert nscf.kpoints.mesh[:2] == tuple(2 * n for n in scf.kpoints.mesh[:2])

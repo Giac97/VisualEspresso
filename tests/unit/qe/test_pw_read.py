@@ -113,8 +113,14 @@ def test_namelists_on_one_line_and_bands_paths() -> None:
         "K_POINTS crystal_b\n  2\n  0 0 0 10\n  0.5 0 0 1\n"
     )
     assert parsed.parameters["control"] == {"calculation": "scf", "tprnfor": True}
-    assert parsed.kpoints is None
-    assert "crystal_b" in parsed.notes[0]
+    assert isinstance(parsed.kpoints, KList)
+    assert parsed.kpoints.path  # a band path: the weights are point counts
+    assert parsed.kpoints.units == "crystal"
+    assert parsed.kpoints.weights.tolist() == [10.0, 1.0]
+    assert not parsed.notes
+    tpiba = read_pw_parameters("&control /\nK_POINTS tpiba_b\n  2\n  0 0 0 5\n  1 0 0 1\n")
+    assert tpiba.kpoints.path
+    assert tpiba.kpoints.units == "tpiba"
 
 
 @pytest.mark.parametrize(

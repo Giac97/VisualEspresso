@@ -232,12 +232,15 @@ def _kpoints_to_dict(kpoints: KPoints) -> dict[str, Any]:
         return {"type": "gamma"}
     if isinstance(kpoints, KMesh):
         return {"type": "automatic", "mesh": list(kpoints.mesh), "shift": list(kpoints.shift)}
-    return {
+    data: dict[str, Any] = {
         "type": "list",
         "units": kpoints.units,
         "kpts": np.asarray(kpoints.kpts, float).tolist(),
         "weights": np.asarray(kpoints.weights, float).tolist(),
     }
+    if kpoints.path:
+        data["path"] = True
+    return data
 
 
 def _kpoints_from_dict(data: Mapping[str, Any]) -> KPoints:
@@ -252,6 +255,7 @@ def _kpoints_from_dict(data: Mapping[str, Any]) -> KPoints:
             np.array(data["kpts"], float),
             np.array(data["weights"], float),
             data.get("units", "crystal"),
+            path=bool(data.get("path", False)),
         )
     raise PwguiError(f"Unknown k-points type {kind!r}.")
 
@@ -415,9 +419,11 @@ def _kpoint_lines(kpoints: KPoints) -> list[str]:
         m, sh = kpoints.mesh, kpoints.shift
         return ["K_POINTS automatic", f"  {m[0]} {m[1]} {m[2]} {sh[0]} {sh[1]} {sh[2]}"]
     if isinstance(kpoints, KList):
-        lines = [f"K_POINTS {kpoints.units}", f"  {len(kpoints.kpts)}"]
+        option = f"{kpoints.units}_b" if kpoints.path else kpoints.units
+        lines = [f"K_POINTS {option}", f"  {len(kpoints.kpts)}"]
         for k, w in zip(kpoints.kpts, kpoints.weights, strict=True):
-            lines.append(f"  {_fmt(k[0])} {_fmt(k[1])} {_fmt(k[2])} {float(w):.10g}")
+            weight = str(round(float(w))) if kpoints.path else f"{float(w):.10g}"
+            lines.append(f"  {_fmt(k[0])} {_fmt(k[1])} {_fmt(k[2])} {weight}")
         return lines
     raise TypeError(f"unknown k-points specification {kpoints!r}")
 

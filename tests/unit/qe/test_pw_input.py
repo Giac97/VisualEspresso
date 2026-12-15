@@ -204,6 +204,26 @@ def test_kpoint_list(lib) -> None:
     assert "K_POINTS crystal\n  2\n" in calc.to_text()
 
 
+def test_kpoint_path(lib) -> None:
+    """Band paths are written as ``crystal_b``: each weight is the number of points to the next
+    vertex (an integer), and the path survives the JSON round trip."""
+    path = KList(
+        np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.5], [0.5, 0.25, 0.75]]),
+        np.array([20, 7, 1]),
+        path=True,
+    )
+    calc = dataclasses.replace(cases(lib)["si-paw"], kpoints=path)
+    text = calc.to_text()
+    assert "K_POINTS crystal_b\n  3\n" in text
+    assert "      0.5000000000     0.0000000000     0.5000000000 7\n" in text
+    again = PwCalculation.from_dict(calc.to_dict(), calc.structure, lib)
+    assert isinstance(again.kpoints, KList)
+    assert again.kpoints.path
+    assert again.to_text() == text
+    plain = KList(np.eye(3), np.ones(3))
+    assert "path" not in dataclasses.replace(calc, kpoints=plain).to_dict()["kpoints"]
+
+
 def test_refuses_to_write_with_errors(lib) -> None:
     calc = dataclasses.replace(cases(lib)["si-paw"], pseudos={})
     with pytest.raises(ValidationError, match="No pseudopotential for kind Si") as err:

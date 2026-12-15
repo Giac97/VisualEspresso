@@ -28,6 +28,9 @@ FILES = {
     "pw": "PW/Doc/INPUT_PW.def",
     "ph": "PHonon/Doc/INPUT_PH.def",
     "pp": "PP/Doc/INPUT_PP.def",
+    "bands": "PP/Doc/INPUT_BANDS.def",
+    "dos": "PP/Doc/INPUT_DOS.def",
+    "projwfc": "PP/Doc/INPUT_PROJWFC.def",
 }
 
 

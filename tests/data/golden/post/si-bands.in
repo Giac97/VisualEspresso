@@ -1,0 +1,5 @@
+&BANDS
+  prefix = 'pwgui'
+  outdir = './out'
+  filband = 'pwgui.bands'
+/

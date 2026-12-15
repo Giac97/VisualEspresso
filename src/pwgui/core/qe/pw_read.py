@@ -140,10 +140,13 @@ def _kpoints(option: str, rows: list[list[str]], notes: list[str]) -> KPoints | 
         if option == "automatic":
             values = [int(v) for v in rows[0][:6]]
             return KMesh((values[0], values[1], values[2]), (values[3], values[4], values[5]))
-        if option in ("tpiba", "crystal", ""):
+        if option in ("tpiba", "crystal", "", "tpiba_b", "crystal_b"):
             n = int(rows[0][0])
             data = np.array([[float(v) for v in row[:4]] for row in rows[1 : n + 1]])
-            return KList(data[:, :3], data[:, 3], "crystal" if option == "crystal" else "tpiba")
+            path = option.endswith("_b")
+            if option.startswith("crystal"):
+                return KList(data[:, :3], data[:, 3], "crystal", path=path)
+            return KList(data[:, :3], data[:, 3], "tpiba", path=path)
     except (IndexError, ValueError) as exc:
         raise PwReadError(
             f"The K_POINTS {option} card is incomplete or not numeric ({exc})."
@@ -230,7 +233,7 @@ def _tpiba_for_written_alat(kpoints: KPoints, alat_bohr: float | None, cell: np.
         return kpoints
     # k_cart = k_tpiba · 2π/alat; crystal component i = k_cart · a_i / 2π
     crystal = kpoints.kpts @ np.asarray(cell).T / alat_ang
-    return KList(crystal, kpoints.weights, "crystal")
+    return KList(crystal, kpoints.weights, "crystal", path=kpoints.path)
 
 
 def _pseudo_dirs(path: Path, pseudo_dir: str | None) -> list[Path]:

@@ -1,0 +1,139 @@
+{
+ "cards": [],
+ "intro": "Purpose of bands.x:\n   Re-order bands, computes band-related properties. Currently,\n   re-ordering can be done with two different algorithms:\n   (a) by maximising the overlap with bands at previous k-point\n   (b) by computing symmetry properties of each wavefunction\n   Bands-related properties that can be computed are currently\n   (a) The expectation value of the spin operator on each spinor\n       wave-function (noncolinear case only)\n   (b) The expectation value of p\n\nThe input data can be read from standard input or from file using\ncommand-line options \"bands.x -i file-name\" (same syntax as for pw.x)\n\nOutput files:\n- file filband containing the band structure, in a format\n  suitable for plotting code \"plotband.x\"\n- file \"filband\".rap (if lsym is .t.)  with symmetry information,\n  to be read by plotting code \"plotband.x\"\n- if (lsigma(i)): file \"filband\".i, i=1,2,3, with expectation values\n  of the spin operator in the noncolinear case\n- file \"filband\".gnu with bands in eV, directly plottable using gnuplot\n- file filp with matrix elements of p (including the nonlocal potential\n  contribution i*m*[V_nl,x])\n\nStructure of the input data:\n============================\n\n   &BANDS\n     ...\n   /",
+ "namelists": [
+  {
+   "name": "BANDS",
+   "variables": [
+    {
+     "default": "pwscf",
+     "default_text": "'pwscf'",
+     "info": "prefix of files saved by program pw.x",
+     "kind": "scalar",
+     "name": "prefix",
+     "namelist": "BANDS",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "value of the ESPRESSO_TMPDIR environment variable if set;\ncurrent directory ('./') otherwise",
+     "info": "directory containing the input data, i.e. the same as in pw.x",
+     "kind": "scalar",
+     "name": "outdir",
+     "namelist": "BANDS",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "bands.out",
+     "default_text": "'bands.out'",
+     "info": "file name for band output (to be read by \"plotband.x\")",
+     "kind": "scalar",
+     "name": "filband",
+     "namelist": "BANDS",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "In the lsda case select:\n\n1 = spin-up\n2 = spin-down",
+     "kind": "scalar",
+     "name": "spin_component",
+     "namelist": "BANDS",
+     "type": "INTEGER"
+    },
+    {
+     "end": [
+      "3"
+     ],
+     "info": "If true computes expectation values of the spin operator\non the spinor wave-functions (only in the noncollinear case),\nwrites them to a file \"filband\".i, i=1,2,3",
+     "kind": "array",
+     "name": "lsigma",
+     "namelist": "BANDS",
+     "start": [
+      "1"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. matrix elements of the momentum operator p between\nconduction and valence bands are computed and written to file\nspecified in filp.\nThe matrix elements include the contribution from the nonlocal\npotential, i*m*[V_nl, x]. In other words, the calculated matrix elements\nare those of the velocity operator i*m*[H, x] times mass, not those of\nthe true momentum operator.",
+     "kind": "scalar",
+     "name": "lp",
+     "namelist": "BANDS",
+     "refs": [
+      "filp"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": "p_avg.dat",
+     "default_text": "'p_avg.dat'",
+     "info": "If lp is set to .true., file name for matrix elements of p",
+     "kind": "scalar",
+     "name": "filp",
+     "namelist": "BANDS",
+     "refs": [
+      "lp"
+     ],
+     "type": "CHARACTER"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "If .true. the bands are classified according to the\nirreducible representations of the small group of k.\nA file \"filband\".rap with the same format of \"filband\"\nis written, for usage by \"plotband.x\"",
+     "kind": "scalar",
+     "name": "lsym",
+     "namelist": "BANDS",
+     "type": "LOGICAL"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "If .false., and if lsym is .false., writes the eigenvalues\nin the order that maximises overlap with the neighbor k-points",
+     "kind": "scalar",
+     "name": "no_overlap",
+     "namelist": "BANDS",
+     "refs": [
+      "lsym"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. writes the eigenvalues in the output file\nin a 2D format readable by gnuplot. Band ordering is not\nchanged. Each band is written in a different file called\nfilband.# with the format:\n\n   xk, yk, energy\n   xk, yk, energy\n   ..  ..  ..\n\nenergies are written in eV and xk in units 2\\pi/a.",
+     "kind": "scalar",
+     "name": "plot_2d",
+     "namelist": "BANDS",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if lsym=.true. makes the symmetry analysis only for k\npoints between firstk to lastk",
+     "kind": "scalar",
+     "name": "firstk",
+     "namelist": "BANDS",
+     "refs": [
+      "lsym"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "if lsym=.true. makes the symmetry analysis only for k\npoints between firstk to lastk",
+     "kind": "scalar",
+     "name": "lastk",
+     "namelist": "BANDS",
+     "refs": [
+      "lsym"
+     ],
+     "type": "INTEGER"
+    }
+   ]
+  }
+ ],
+ "package": "PWscf",
+ "program": "bands.x",
+ "qe_version": "7.5",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_BANDS.def",
+  "sha256": "9012c57c589c984a456a708ee08348f3ceaf6a9c7e50f707892fc45777e666a6"
+ }
+}

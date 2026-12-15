@@ -131,6 +131,16 @@ class MdOptions:
 
 
 @dataclass(frozen=True)
+class PostOptions:
+    """Steps that reuse an SCF's charge density: the band structure (pw.x ``bands``) and the
+    denser ``nscf`` run behind DOS and PDOS. See :func:`build_bands` and :func:`build_nscf`."""
+
+    nbnd: int | None = None  # None: occupied bands plus empty ones (:func:`bands_with_empty`)
+    nscf_kspacing: float | None = None  # Å⁻¹ incl. 2π; None: twice the SCF's mesh
+    nscf_occupations: Literal["tetrahedra_opt", "smearing"] = "tetrahedra_opt"
+
+
+@dataclass(frozen=True)
 class CalcOptions:
     """What to compute, in PWGui units. Every field has a sensible default; see :func:`build_pw`."""
 
@@ -155,6 +165,7 @@ class CalcOptions:
     scf: ScfOptions = field(default_factory=ScfOptions)
     relax: RelaxOptions = field(default_factory=RelaxOptions)
     md: MdOptions = field(default_factory=MdOptions)
+    post: PostOptions = field(default_factory=PostOptions)
     kpoints: KPoints | None = None  # explicit k-points; win over kspacing
     #: Expert settings, {namelist: {variable: value}} in QE units; they win over everything.
     #: None removes the variable (it is not written, so pw.x uses its default).
@@ -373,11 +384,103 @@ def build_pw(
     )
 
 
+# ---------------------------------------------------------------------- bands and nscf steps
+#: control variables of an SCF that a non-self-consistent run does not use
+_SCF_ONLY_CONTROL = frozenset(
+    {"tprnfor", "tstress", "forc_conv_thr", "etot_conv_thr", "nstep", "dt", "lfcp", "trism"}
+)
+
+
+def occupied_bands(calc: PwCalculation) -> int:
+    """Bands that hold the valence electrons: ⌈N_e/2⌉ per spin channel, N_e when noncollinear.
+
+    N_e is the pseudopotentials' valence charge of every atom minus ``tot_charge``."""
+    by_kind = calc.pseudos
+    valence = sum(by_kind[k].z_valence for k in calc.structure.kinds if k in by_kind)
+    electrons = valence - float(calc.get("system", "tot_charge", 0.0) or 0.0)
+    if calc.get("system", "noncolin") is True:
+        return max(1, math.ceil(electrons - 1e-6))
+    return max(1, math.ceil(electrons / 2 - 1e-6))
+
+
+def bands_with_empty(calc: PwCalculation) -> int:
+    """``nbnd`` for band structures and DOS: max(⌈1.2·N_occ⌉, N_occ + 8), the occupied bands plus
+    enough empty ones to show the conduction bands (pw.x's own metal default is 1.2·N_occ)."""
+    n = occupied_bands(calc)
+    return max(math.ceil(1.2 * n), n + 8)
+
+
+def _non_scf(
+    scf: PwCalculation, calculation: str, kpoints: KPoints, post: PostOptions
+) -> dict[str, dict[str, Any]]:
+    params = {
+        nl: dict(values)
+        for nl, values in scf.params().items()
+        if nl in ("control", "system", "electrons")
+    }
+    control = {k: v for k, v in params.get("control", {}).items() if k not in _SCF_ONLY_CONTROL}
+    control["calculation"] = calculation
+    params["control"] = control
+    system = params.setdefault("system", {})
+    wanted = post.nbnd if post.nbnd is not None else bands_with_empty(scf)
+    existing = system.get("nbnd")
+    system["nbnd"] = max(wanted, existing) if isinstance(existing, int) else wanted
+    # empty states as accurate as occupied ones (pw.x converges them loosely otherwise)
+    params.setdefault("electrons", {})["diago_full_acc"] = True
+    if str(system.get("occupations", "")).startswith("tetrahedra") and not isinstance(
+        kpoints, KMesh
+    ):
+        system["occupations"] = "smearing"  # tetrahedra need a mesh (kpoints.tetrahedra_mesh)
+        system.setdefault("smearing", "mv")
+        system.setdefault("degauss", _sig3(DEFAULT_DEGAUSS_EV / RY_EV))
+    return params
+
+
+def build_bands(scf: PwCalculation, path: KList, post: PostOptions | None = None) -> PwCalculation:
+    """The pw.x ``bands`` run along ``path`` (a ``crystal_b`` k-path) after ``scf``.
+
+    Same structure, pseudopotentials, cutoffs, functional and spin as the SCF; more bands."""
+    if not path.path:
+        raise OptionsError("A band structure needs a k-path (K_POINTS crystal_b), not a k-list.")
+    params = _non_scf(scf, "bands", path, post or PostOptions())
+    return dataclasses.replace(scf, kpoints=path, parameters=params)
+
+
+def build_nscf(scf: PwCalculation, post: PostOptions | None = None) -> PwCalculation:
+    """The pw.x ``nscf`` run for DOS and PDOS after ``scf``: a denser mesh (twice the SCF's along
+    the periodic directions, or ``post.nscf_kspacing``) and, by default, the optimized
+    tetrahedron method, which needs no smearing width."""
+    post = post or PostOptions()
+    structure = scf.structure
+    kpoints: KPoints
+    if post.nscf_kspacing is not None:
+        kpoints = KMesh(mesh_from_spacing(structure.cell, post.nscf_kspacing, structure.pbc))
+    elif isinstance(scf.kpoints, KMesh):
+        mesh = tuple(
+            2 * n if p else n for n, p in zip(scf.kpoints.mesh, structure.pbc, strict=True)
+        )
+        kpoints = KMesh((mesh[0], mesh[1], mesh[2]))
+    else:
+        kpoints = scf.kpoints
+    params = _non_scf(scf, "nscf", kpoints, post)
+    system = params["system"]
+    if post.nscf_occupations == "tetrahedra_opt" and isinstance(kpoints, KMesh):
+        system["occupations"] = "tetrahedra_opt"
+        system.pop("smearing", None)
+        system.pop("degauss", None)
+    elif system.get("occupations") != "smearing":
+        system["occupations"] = "smearing"
+        system["smearing"] = "mv"
+        system.setdefault("degauss", _sig3(DEFAULT_DEGAUSS_EV / RY_EV))
+    return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
+
+
 def same_kpoints(a: KPoints, b: KPoints) -> bool:
     """Equal k-point specifications (KList compares by value here)."""
     if isinstance(a, KList) and isinstance(b, KList):
         return (
             a.units == b.units
+            and a.path == b.path
             and np.array_equal(a.kpts, b.kpts)
             and np.array_equal(a.weights, b.weights)
         )
@@ -660,13 +763,18 @@ __all__ = [
     "CalcOptions",
     "MdOptions",
     "OptionsError",
+    "PostOptions",
     "PrecisionLevel",
     "RelaxOptions",
     "ScfOptions",
+    "bands_with_empty",
+    "build_bands",
+    "build_nscf",
     "build_pw",
     "cutoffs",
     "irreducible_kpoints",
     "kpoints_for",
+    "occupied_bands",
     "options_from",
     "prefer_norm_conserving",
     "pseudo_functional",

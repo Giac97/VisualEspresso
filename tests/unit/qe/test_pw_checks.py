@@ -10,7 +10,7 @@ import pytest
 from ase import Atoms
 from ase.build import bulk
 
-from pwgui.core.qe.kpoints import KMesh
+from pwgui.core.qe.kpoints import KGamma, KList, KMesh
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
 from pwgui.core.qe.validate import Issue, has_errors
@@ -393,6 +393,19 @@ def test_kpoints_nonperiodic(base) -> None:
     good = dataclasses.replace(base, structure=slab, kpoints=KMesh((4, 4, 1)))
     assert "kpoints.nonperiodic" in codes(bad)
     assert "kpoints.nonperiodic" not in codes(good)
+
+
+@pytest.mark.parametrize("occupations", ["tetrahedra", "tetrahedra_opt", "tetrahedra_lin"])
+def test_tetrahedra_need_a_mesh(base, occupations) -> None:
+    """pw.x: 'tetrahedra need automatic k-point grid' (setup.f90)."""
+    tetra = with_params(without(base, "system", "smearing"), "system", occupations=occupations)
+    tetra = dataclasses.replace(tetra, kpoints=KMesh((4, 4, 4)))
+    assert "kpoints.tetrahedra_mesh" not in codes(tetra)
+    path = KList(np.array([[0.0, 0, 0], [0.5, 0, 0.5]]), np.array([10, 1]), path=True)
+    for kpoints in (path, KGamma()):
+        assert "kpoints.tetrahedra_mesh" in codes(dataclasses.replace(tetra, kpoints=kpoints))
+    smearing = dataclasses.replace(base, kpoints=path)
+    assert "kpoints.tetrahedra_mesh" not in codes(smearing)
 
 
 def test_levels(base) -> None:

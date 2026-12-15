@@ -39,6 +39,7 @@ def test_v2_paw(data_dir) -> None:
     assert p.upf_version == "2.0.1"
     assert p.library_hint == "pslibrary-1.0.0"
     assert p.describe() == "PAW · PBE · 4 e⁻ · 44/175 Ry"
+    assert p.n_wfc == 2  # number_of_wfc: atomic wavefunctions (PP_CHI), what projwfc.x projects on
 
 
 def test_oncv_radius_is_not_a_cutoff(data_dir) -> None:
@@ -55,6 +56,12 @@ def test_v1_header(data_dir) -> None:
     assert p.relativistic is None
     assert p.z_valence == 6.0
     assert (p.wfc_cutoff_ry, p.rho_cutoff_ry) == (30.0, 240.0)
+    assert p.n_wfc == 2  # "Number of Wavefunctions, Number of Projectors"
+
+
+def test_wavefunction_count_unknown_when_missing(data_dir) -> None:
+    p = read_upf_header(data_dir / "pseudos" / "Fe.pbe-spn-rrkjus_psl.1.0.0.UPF")
+    assert p.n_wfc is None  # not in this header: unknown, never 0
 
 
 def test_zero_rho_and_full_relativistic(data_dir) -> None:

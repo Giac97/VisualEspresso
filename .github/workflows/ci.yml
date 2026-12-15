@@ -60,7 +60,8 @@ jobs:
   integration:
     # Real pw.x (conda-forge `qe`, Open MPI) in the documented conda env: SCF reference energies,
     # pw.x accepting the writer's inputs, an exported deck run with `bash run.sh`, a project record,
-    # and the M1 acceptance (a detached Si vc-relax converging to the pinned lattice).
+    # the M1 acceptance (a detached Si vc-relax converging to the pinned lattice), and bands.x,
+    # dos.x, projwfc.x and pp.x reading PWGui's post-processing inputs after bands/nscf steps.
     runs-on: ubuntu-latest
     defaults:
       run:
