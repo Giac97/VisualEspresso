@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -48,7 +47,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -86,13 +84,12 @@ from pwgui.core.qe.pw_rules import is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
-from pwgui.core.run.export import export_deck
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
 from pwgui.errors import SchemaError
+from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
-from pwgui.gui.workers import run_in_background
 from pwgui.units import RY_EV
 
 # (value, label, milestone). A milestone marks an entry that is shown but not available yet.
@@ -1063,56 +1060,32 @@ class CalculationSetupDialog(QDialog):
         self.refresh()
         if has_errors(self.current_issues):
             return
-        start = str(Path.home())
-        chosen = QFileDialog.getExistingDirectory(self, "Export Input Deck To", start)
-        if not chosen:
-            return
-        dest = Path(chosen)
-        overwrite = False
-        if any(dest.iterdir()):
-            answer = QMessageBox.question(
-                self,
-                "Directory not empty",
-                f"{dest} is not empty. Write the deck into it anyway? Files with the same names "
-                "are replaced; other files are kept.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-            overwrite = True
-        self.export_to(dest, overwrite=overwrite)
+        chosen = ask_export_directory(self)
+        if chosen is not None:
+            self.export_to(chosen[0], overwrite=chosen[1])
 
     def export_to(
         self, dest: Path, overwrite: bool = False, on_done: Callable[[Path], None] | None = None
     ) -> None:
         """Write the deck in the background; report the outcome in a message box."""
-        calc, spec, config = self.calculation(), self.run_spec(), self.config
+        calc, spec = self.calculation(), self.run_spec()
         self.export_button.setEnabled(False)
 
-        def done(deck: Path) -> None:
+        def written(deck: Path) -> None:
             self.last_export = deck
-            self._update_export_button()
-            log.info("Input deck written to %s", deck)
             if on_done is not None:
                 on_done(deck)
-            else:
-                QMessageBox.information(
-                    self,
-                    "Deck exported",
-                    f"The input deck was written to\n{deck}\n\nRun it there with:  bash run.sh\n"
-                    "For Slurm, edit job.slurm (lines marked EDIT) and submit it with sbatch.",
-                )
 
-        def failed(exc: BaseException) -> None:
-            self._update_export_button()
-            QMessageBox.warning(self, "Export failed", str(exc))
-
-        run_in_background(
-            lambda: export_deck(calc, dest, run_spec=spec, config=config, overwrite=overwrite),
-            done,
-            failed,
-            owner=self,
+        export_in_background(
+            self,
+            calc,
+            dest,
+            spec,
+            self.config,
+            overwrite=overwrite,
+            on_written=written,
+            report=on_done is None,
+            on_finished=self._update_export_button,
         )
 
     def _update_run_button(self) -> None:

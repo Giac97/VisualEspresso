@@ -50,9 +50,10 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
-from pwgui.core.project.store import CalculationRecord, Project
+from pwgui.core.project.store import CalculationRecord, Project, results_to_dict
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_setup import continue_relaxation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
 from pwgui.core.run.local import (
     KILL_GRACE_S,
@@ -72,10 +73,13 @@ from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.monitor import MonitorDocument
+from pwgui.gui.documents.results import ResultsDocument, ResultsSource
+from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.viewer3d.structure_view import StructureView
+from pwgui.gui.widgets.jobs_panel import STATUS_TEXT as JOB_STATUS_TEXT
 from pwgui.gui.widgets.jobs_panel import JobsPanel
 from pwgui.gui.widgets.log_panel import LogPanel
 from pwgui.gui.widgets.project_explorer import STATUS_TEXT, ProjectExplorer
@@ -543,17 +547,155 @@ class MainWindow(QMainWindow):
                 self.documents.setCurrentWidget(doc)
                 return doc
         doc = MonitorDocument(job, self.job_manager, self)
+        doc.results_requested.connect(self.open_job_results)
         index = self.documents.addTab(doc, f"Monitor: {job.name}")
         self.documents.setTabToolTip(index, str(job.workdir))
         self.documents.setCurrentIndex(index)
         return doc
+
+    def results_documents(self) -> list[ResultsDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), ResultsDocument)
+        ]
+
+    def open_results(self, source: ResultsSource) -> ResultsDocument:
+        """The results tab of a calculation (one per calculation or work directory)."""
+        for doc in self.results_documents():
+            same = doc.source.project_calc == source.project_calc
+            if same and (source.project_calc is not None or doc.source.workdir == source.workdir):
+                self.documents.setCurrentWidget(doc)
+                return doc
+        doc = ResultsDocument(source, self)
+        doc.open_structure_requested.connect(self._open_result_structure)
+        doc.new_calculation_requested.connect(self._new_calculation_for)
+        doc.continue_requested.connect(self.continue_relaxation)
+        doc.export_requested.connect(self.export_results)
+        index = self.documents.addTab(doc, f"Results: {source.name}")
+        self.documents.setTabToolTip(index, str(source.workdir))
+        self.documents.setCurrentIndex(index)
+        return doc
+
+    def project_results_source(self, calc_id: str) -> ResultsSource | None:
+        """A project calculation with results, ready for :meth:`open_results`."""
+
+        def build(p: Project) -> ResultsSource | None:
+            record = p.get_calculation(calc_id)
+            if record.results is None:
+                return None
+            final_id = record.results.get("final_structure_id")
+            spec = (record.job or {}).get("spec")
+            return ResultsSource(
+                name=record.label,
+                status=STATUS_TEXT.get(record.status, record.status),
+                data=record.results,
+                workdir=record.workdir,
+                input_structure=p.get_structure(record.structure_id),
+                final_structure=p.get_structure(final_id) if final_id else None,
+                input=p.calculation_input(calc_id),
+                project_calc=(p.root, calc_id),
+                spec=spec_from_dict(spec) if spec else None,
+            )
+
+        return self._project_call(build)
+
+    def open_job_results(self, job: Job) -> ResultsDocument | None:
+        """Results of a finished job: its project calculation, or the job itself (session)."""
+        project = self.project
+        if (
+            job.project_calc is not None
+            and project is not None
+            and job.project_calc[0] == project.root
+        ):
+            source = self.project_results_source(job.project_calc[1])
+            return self.open_results(source) if source is not None else None
+        if job.run is None or job.calc is None:
+            return None
+        calc = job.calc
+        data = results_to_dict(job.run, job.results, job.diagnoses)
+        return self.open_results(
+            ResultsSource(
+                name=job.name,
+                status=JOB_STATUS_TEXT[job.status],
+                data=data,
+                workdir=job.workdir,
+                input_structure=calc.structure,
+                final_structure=job.results.structure if job.results is not None else None,
+                input=calc.to_dict(md5=lambda info: info.md5 or ""),
+                calc=calc,
+                spec=job.spec,
+            )
+        )
+
+    def _calculation_of(self, source: ResultsSource) -> PwCalculation | None:
+        """The calculation behind a results document (loaded from the project on demand)."""
+        if source.calc is not None:
+            return source.calc
+        if source.project_calc is None or self.project is None:
+            return None
+        root, calc_id = source.project_calc
+        if root != self.project.root:
+            return None
+        library = self.pseudo_library()
+        calc = self._project_call(lambda p: p.load_calculation(calc_id, library))
+        if calc is not None:
+            source.calc = calc
+        return calc
+
+    def _open_result_structure(self, structure: Structure) -> None:
+        if self.project is not None and self.project.has_structure(structure.id):
+            self.open_project_structure(structure.id)
+        else:
+            self.open_structure(structure, "calculation result")
+
+    def _new_calculation_for(self, structure: Structure) -> None:
+        self._open_result_structure(structure)
+        if self.current_structure() is not None:
+            self.new_calculation()
+
+    def continue_relaxation(self, doc: ResultsDocument) -> Job | None:
+        """Run the relaxation again from its last geometry, as a new calculation."""
+        calc = self._calculation_of(doc.source)
+        geometry = doc.continuation_geometry()
+        if calc is None or geometry is None:
+            QMessageBox.warning(
+                self,
+                "Cannot continue",
+                f"The input of {doc.source.name} could not be loaded"
+                if calc is None
+                else f"{doc.source.name} has no geometry to continue from.",
+            )
+            return None
+        try:
+            new = continue_relaxation(calc, geometry)
+        except PwguiError as exc:
+            QMessageBox.warning(self, "Cannot continue", str(exc))
+            return None
+        name = doc.source.name.removesuffix(" (continued)") + " (continued)"
+        spec = doc.source.spec or RunSpec(nprocs=self.config.default_nprocs)
+        log.info("Continuing %s from its last geometry", doc.source.name)
+        return self.submit_job(new, spec, name)
+
+    def export_results(self, doc: ResultsDocument) -> None:
+        calc = self._calculation_of(doc.source)
+        if calc is None:
+            QMessageBox.warning(
+                self, "Cannot export", f"The input of {doc.source.name} could not be loaded."
+            )
+            return
+        chosen = ask_export_directory(self)
+        if chosen is None:
+            return
+        spec = doc.source.spec or RunSpec(nprocs=self.config.default_nprocs)
+        export_in_background(self, calc, chosen[0], spec, self.config, overwrite=chosen[1])
 
     def close_tab(self, index: int) -> None:
         widget = self.documents.widget(index)
         self.documents.removeTab(index)
         if isinstance(widget, StructureDocument) and self.project is None:
             self.explorer.remove_structure(widget.doc_id)
-        if isinstance(widget, (StructureDocument, MonitorDocument)):
+        if isinstance(widget, (StructureDocument, MonitorDocument, ResultsDocument)):
             widget.dispose()
         if widget is not None:
             widget.deleteLater()
@@ -785,6 +927,10 @@ class MainWindow(QMainWindow):
     def close_project(self) -> None:
         if self.project is None:
             return
+        for index in reversed(range(self.documents.count())):  # results need their project
+            widget = self.documents.widget(index)
+            if isinstance(widget, ResultsDocument) and widget.source.project_calc is not None:
+                self.close_tab(index)
         log.info("Project %s closed", self.project.name)
         self.project.close()
         self.project = None
@@ -850,11 +996,15 @@ class MainWindow(QMainWindow):
             if job is not None and job.status == "running":
                 self.open_monitor(job)
                 return
+        source = self.project_results_source(calc_id)
+        if source is not None:
+            self.open_results(source)
         record = self._project_call(lambda p: p.get_calculation(calc_id))
         if record is None:
             return
         results = record.results or {}
-        self.open_project_structure(results.get("final_structure_id") or record.structure_id)
+        if source is None:
+            self.open_project_structure(record.structure_id)
         summary = results.get("summary") or STATUS_TEXT.get(record.status, record.status)
         if record.energy_ev is not None:
             summary = f"E = {record.energy_ev:.6f} eV ({summary})"
@@ -929,6 +1079,8 @@ class MainWindow(QMainWindow):
             apply_theme(app, mode)
         for monitor in self.monitor_documents():
             monitor.restyle()
+        for results in self.results_documents():
+            results.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -1004,5 +1156,7 @@ class MainWindow(QMainWindow):
             doc.dispose()
         for monitor in self.monitor_documents():
             monitor.dispose()
+        for results in self.results_documents():
+            results.dispose()
         self.log_panel.uninstall()
         super().closeEvent(event)

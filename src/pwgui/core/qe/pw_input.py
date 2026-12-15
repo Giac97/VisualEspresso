@@ -197,6 +197,36 @@ class PwCalculation:
         return build_pw(structure, pseudos, CalcOptions(kspacing=kspacing), qe_version=qe_version)
 
 
+def input_rows(data: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """A compact read-only view of a stored calculation (:meth:`PwCalculation.to_dict`):
+    ``(name, value)`` rows for the parameters (``namelist.variable``), per-kind values,
+    k-points and pseudopotentials. For results views and ``pwgui project show``."""
+    rows: list[tuple[str, str]] = []
+    for namelist, values in (data.get("parameters") or {}).items():
+        for name, value in values.items():
+            text = repr(value) if isinstance(value, str) else str(value)
+            rows.append((f"{namelist}.{name}", text))
+    for name, by_kind in (data.get("per_kind") or {}).items():
+        for kind, value in by_kind.items():
+            rows.append((f"{name}({kind})", str(value)))
+    hubbard = data.get("hubbard")
+    if hubbard:
+        for kind, manifold, u in hubbard.get("u", []):
+            rows.append((f"Hubbard U {kind}-{manifold}", f"{u} eV ({hubbard.get('projector')})"))
+    k = data.get("kpoints") or {}
+    if k.get("type") == "automatic":
+        mesh = " × ".join(str(n) for n in k["mesh"])
+        shift = " ".join(str(n) for n in k.get("shift", [0, 0, 0]))
+        rows.append(("K-points", f"{mesh} (shift {shift})"))
+    elif k.get("type") == "gamma":
+        rows.append(("K-points", "Γ only"))
+    elif k.get("type") == "list":
+        rows.append(("K-points", f"{len(k.get('kpts', []))} listed ({k.get('units')})"))
+    for kind, pseudo in (data.get("pseudos") or {}).items():
+        rows.append((f"Pseudopotential {kind}", str(pseudo.get("filename"))))
+    return rows
+
+
 def _kpoints_to_dict(kpoints: KPoints) -> dict[str, Any]:
     if isinstance(kpoints, KGamma):
         return {"type": "gamma"}
@@ -395,6 +425,7 @@ def _kpoint_lines(kpoints: KPoints) -> list[str]:
 __all__ = [
     "HubbardSpec",
     "PwCalculation",
+    "input_rows",
     "pseudos_by_kind",
     "starting_magnetization",
 ]

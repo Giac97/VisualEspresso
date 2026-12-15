@@ -428,3 +428,32 @@ def test_run_detach_and_jobs(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -
     assert "already done" in out
     code, out, _ = run(capsys, "jobs")
     assert "no jobs in" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake pw.x is a POSIX script")
+def test_project_show_calculation(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    from pwgui.core.project.store import Project
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    monkeypatch.setenv("PWGUI_FAKE", f"replay:{data_dir / 'qe' / 'out' / 'si-relax.out'}")
+    monkeypatch.setenv("PWGUI_FAKE_DELAY", "0")
+    cif = str(data_dir / "structures" / "si-diamond.cif")
+    proj = tmp_path / "Study"
+    code, _, err = run(capsys, "run", cif, "--project", str(proj), "--calc", "relax", "-q")
+    assert code == 0, err
+    with Project.open(tmp_path / "Study.pwgui") as p:
+        (record,) = p.list_calculations()
+    code, out, err = run(capsys, "project", "show", str(tmp_path / "Study.pwgui"), record.id[:8])
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[0].endswith(f"({record.id})")
+    assert any(line.split()[:2] == ["Total", "energy"] for line in lines)
+    assert "ionic steps:" in out
+    steps = lines[lines.index("ionic steps:") + 2 :]
+    assert [line.split()[0] for line in steps[:4]] == ["1", "2", "3", "4"]
+    assert "  control.calculation = 'relax'" in lines
+    assert any(line.startswith("  K-points = ") for line in lines)
+    code, _, err = run(capsys, "project", "show", str(tmp_path / "Study.pwgui"), "zzz")
+    assert code == 1
+    assert "No calculation" in err

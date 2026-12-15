@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ase import Atoms
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -154,6 +154,8 @@ def _table(columns: Sequence[str], name: str, parent: QWidget) -> QTableWidget:
 class MonitorDocument(QWidget):
     """Live view of one job. Call :meth:`dispose` before discarding it (3D view)."""
 
+    results_requested = Signal(object)  # Job: open its results document
+
     def __init__(self, job: Job, manager: JobManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.job = job
@@ -177,6 +179,9 @@ class MonitorDocument(QWidget):
         self.stop_button = QPushButton("Stop", self)
         self.stop_button.setToolTip("Stop this job (terminates pw.x and its MPI ranks)")
         self.stop_button.clicked.connect(lambda: self.manager.stop(self.job))
+        self.results_button = QPushButton("Results", self)
+        self.results_button.setToolTip("Open the results: summary, trajectory and next steps")
+        self.results_button.clicked.connect(lambda: self.results_requested.emit(self.job))
         self.open_button = QPushButton("Open Folder", self)
         self.open_button.setToolTip(f"Open {job.workdir}")
         self.open_button.clicked.connect(self.open_folder)
@@ -187,9 +192,10 @@ class MonitorDocument(QWidget):
         header.addWidget(self.energy, 0, 2)
         header.setColumnStretch(3, 1)
         header.addWidget(self.stop_button, 0, 4)
-        header.addWidget(self.open_button, 0, 5)
-        header.addWidget(self.detail, 1, 0, 1, 6)
-        header.addWidget(self.problems, 2, 0, 1, 6)
+        header.addWidget(self.results_button, 0, 5)
+        header.addWidget(self.open_button, 0, 6)
+        header.addWidget(self.detail, 1, 0, 1, 7)
+        header.addWidget(self.problems, 2, 0, 1, 7)
 
         # -------------------------------------------------------------- plots
         self.plots = {
@@ -294,6 +300,8 @@ class MonitorDocument(QWidget):
         step = job.progress.last_step if job.progress is not None else None
         self.energy.setText(f"E = {step.energy_ev:.6f} eV" if step is not None else "")
         self.stop_button.setEnabled(not job.finished)
+        self.results_button.setVisible(job.finished)
+        self.results_button.setEnabled(job.run is not None)
         if job.finished and (job.diagnoses or (job.message and job.status != "done")):
             lines = [f"Problem: {d.message} Fix: {d.suggestion}" for d in job.diagnoses]
             if not lines:

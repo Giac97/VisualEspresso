@@ -203,8 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
     prsub = proj.add_subparsers(dest="action", metavar="ACTION", required=True)
     pcreate = prsub.add_parser("create", help="create an empty project")
     pcreate.add_argument("path", type=Path, help="project directory (.pwgui is appended)")
-    pshow = prsub.add_parser("show", help="list a project's structures and calculations")
+    pshow = prsub.add_parser(
+        "show", help="list a project's structures and calculations, or show one calculation"
+    )
     pshow.add_argument("path", type=Path, help="project directory")
+    pshow.add_argument("calc", nargs="?", help="a calculation id (prefix): its results in detail")
     padd = prsub.add_parser("add", help="add structure files to a project")
     padd.add_argument("path", type=Path, help="project directory")
     padd.add_argument("structures", nargs="+", type=Path, help="structure files")
@@ -553,16 +556,7 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
     if action == "cancel":
         if project_path is not None:
             with Project.open(project_path) as p:
-                matches = [c for c in p.list_calculations() if c.id.startswith(args.target)]
-                if len(matches) != 1:
-                    what = "No" if not matches else "More than one"
-                    print(
-                        f"error: {what} calculation in {p.name} starts with {args.target!r} "
-                        "(see `pwgui jobs list --project`).",
-                        file=sys.stderr,
-                    )
-                    return 1
-                workdir = matches[0].workdir
+                workdir = p.find_calculation(args.target).workdir
         else:
             workdir = Path(args.target)
         job = attach(workdir)
@@ -602,6 +596,67 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show_calculation(project: Project, calc_id: str) -> None:
+    from pwgui.core.qe.pw_input import input_rows
+    from pwgui.core.qe.results import results_table
+    from pwgui.core.structure.compare import geometry_change
+
+    c = project.get_calculation(calc_id)
+    data = c.results or {}
+    print(f"{c.label}  ({c.id})")
+    print(f"  status     {c.status}" + (f": {data['summary']}" if data.get("summary") else ""))
+    print(f"  directory  {c.workdir}")
+    rows = results_table(data)
+    if rows:
+        print("results:")
+        width = max(len(r.label) for r in rows)
+        for r in rows:
+            print(f"  {r.label:<{width}}  {r.text} {r.unit}".rstrip())
+    for d in data.get("diagnoses", []):
+        print(f"diagnosis: {d['message']} [{d['code']}]\n  fix: {d['suggestion']}")
+    steps = data.get("steps") or []
+    if len(steps) > 1:
+        print("ionic steps:")
+        print(
+            f"  {'step':>4}  {'E (eV)':>16}  {'ΔE (eV)':>10}  {'max F (eV/Å)':>12}  {'P (GPa)':>8}"
+        )
+        previous = None
+        for i, s in enumerate(steps, 1):
+            delta = "" if previous is None else f"{s['energy_ev'] - previous:+.2e}"
+            previous = s["energy_ev"]
+            force = s.get("max_force_ev_ang")
+            pressure = s.get("pressure_gpa")
+            print(
+                f"  {i:>4}  {s['energy_ev']:16.6f}  {delta:>10}  "
+                f"{'' if force is None else f'{force:12.6f}':>12}  "
+                f"{'' if pressure is None else f'{pressure:8.3f}':>8}"
+            )
+    final_id = data.get("final_structure_id")
+    if final_id and final_id != c.structure_id:
+        change = geometry_change(
+            project.get_structure(c.structure_id), project.get_structure(final_id)
+        )
+        b, a = change.before, change.after
+        print(f"final structure {final_id[:12]}:")
+        print(
+            f"  a b c        {b[0]:.4f} {b[1]:.4f} {b[2]:.4f} → {a[0]:.4f} {a[1]:.4f} {a[2]:.4f} Å"
+        )
+        print(
+            f"  α β γ        {b[3]:.2f} {b[4]:.2f} {b[5]:.2f} → {a[3]:.2f} {a[4]:.2f} {a[5]:.2f}°"
+        )
+        print(
+            f"  volume       {change.volume_before:.3f} → {change.volume_after:.3f} Å³ "
+            f"({change.volume_change:+.2%})"
+        )
+        print(
+            f"  max move     {change.max_displacement:.4f} Å "
+            f"(atom {change.max_displacement_atom + 1})"
+        )
+    print("input:")
+    for name, value in input_rows(project.calculation_input(calc_id)):
+        print(f"  {name} = {value}")
+
+
 def _cmd_project(args: argparse.Namespace) -> int:
     from pwgui.core.project.store import Project
     from pwgui.core.structure.io import read_structure
@@ -615,6 +670,9 @@ def _cmd_project(args: argparse.Namespace) -> int:
             for path in args.structures:
                 s = read_structure(path)
                 print(f"{p.add_structure(s)[:12]}  {s.label or s.formula}  ({path})")
+            return 0
+        if args.calc:
+            _show_calculation(p, p.find_calculation(args.calc).id)
             return 0
         structures = p.list_structures()
         calcs = p.list_calculations()

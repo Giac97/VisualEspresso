@@ -108,3 +108,44 @@ def test_steps_from_pw_out(xml_dir, data_dir) -> None:
     plain = read_pw_xml(xml_dir / "si-scf.xml")
     assert plain.steps == ()
     assert not any(line.startswith("Ionic steps") for line in plain.summary_lines())
+
+
+# ------------------------------------------------------------------ results table (M1 WP5)
+def table(rows) -> dict[str, tuple]:
+    return {row.label: (row.value, row.unit, row.text) for row in rows}
+
+
+def test_results_table_insulator(xml_dir) -> None:
+    from pwgui.core.qe.results import results_table
+
+    r = read_pw_xml(xml_dir / "si-fixed.xml")
+    t = table(r.to_table())
+    assert t["Total energy"][1:] == ("eV", f"{r.energy_ev:.6f}")
+    assert t["Energy per atom"][0] == pytest.approx(r.energy_ev / 2)
+    assert t["Band gap"] == (pytest.approx(0.7087, abs=1e-4), "eV", "0.7087")
+    assert "Fermi energy" not in t  # an insulator: HOMO/LUMO instead
+    assert t["Symmetry operations"][2] == "48"
+    assert "Site moments" not in t
+    assert "SCF" not in t  # converged: no warning row
+    # the stored JSON (a project's results) gives the same table
+    assert results_table(r.to_dict()) == r.to_table()
+
+
+def test_results_table_spin_and_old_records(xml_dir) -> None:
+    from pwgui.core.qe.results import results_table
+
+    r = read_pw_xml(xml_dir / "fe-spin.xml")
+    t = table(r.to_table())
+    assert t["Site moments"][1:] == ("μB", "Fe +2.149")
+    assert t["Total magnetization"][2] == f"{r.total_magnetization:.4f}"
+    assert t["Pressure (QE's P)"][0] == pytest.approx(-702.912, abs=1e-3)
+    stress = t["Stress xx yy zz yz xz xy (tensile +)"]
+    assert stress[1] == "GPa"
+    assert len(stress[2].split()) == 6
+    old = {k: v for k, v in r.to_dict().items() if k not in ("nat", "kinds")}
+    t = table(results_table(old))
+    assert "Energy per atom" not in t
+    assert t["Site moments"][2] == "#1 +2.149"
+    assert table(results_table({"energy_ev": -1.0, "converged": False}))["SCF"][0].startswith(
+        "not converged"
+    )

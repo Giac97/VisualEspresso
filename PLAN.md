@@ -400,6 +400,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - Live plots use pyqtgraph without SI prefixes (units are in the axis labels). Energies are shown as
       E − E₀ in meV.
 
+16. **M1 WP5 as built (2026-12-15),** results document:
+    - One results mapping (`PwResults.to_dict()`, the project's results JSON) feeds every summary view:
+      `results_table()` serves the GUI and `pwgui project show PATH CALC`.
+    - "Continue relaxation" restarts from the last pw.out step (9–10-decimal cards), or else from the
+      XML's final structure. It is a new calculation with the same settings and run spec, never a pw.x
+      `restart_mode='restart'`.
+    - Displacements are measured through periodic boundaries in the final cell.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

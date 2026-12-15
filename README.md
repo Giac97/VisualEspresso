@@ -53,6 +53,7 @@ pwgui run si.cif work/ --np 2        # run pw.x locally and summarize the result
 pwgui run si.cif --project Study     # …or keep it in a project (Study.pwgui/)
 pwgui run si.cif --project Study --detach   # start it and return; it outlives the shell
 pwgui jobs list --project Study.pwgui        # see it (finished runs are recorded); `jobs cancel ID`
+pwgui project show Study.pwgui 5eefca37      # one calculation: results, steps, geometry change, input
 pwgui project show Study.pwgui       # structures and calculations, with status and energy
 pwgui export si.cif deck/            # portable deck: pw.in, pseudo/, run.sh, job.slurm, README.txt
 ```
@@ -75,6 +76,9 @@ pwgui-gui            # or: python -m pwgui.gui
 - The Jobs panel streams pw.x output and shows the energy when the run is done. **Monitor** (or a
   double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
   their thresholds, the current geometry, and the same data as tables.
+- Double-click a finished calculation in the project tree (or **Results** in the monitor) for its
+  results: summary, geometry change, parameters, the relaxation trajectory with a step slider, and
+  actions (open the final structure, a new calculation from it, continue the relaxation, export a deck).
 - Runs are detached: quitting can leave them running. Reopening the project picks them up again (or
   records them, if they finished meanwhile). **Preferences → Parallel jobs** sets how many run at once.
 

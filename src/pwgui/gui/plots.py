@@ -43,6 +43,7 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
         self._ys: list[float] = []
         self._thresholds: dict[str, tuple[float, pg.InfiniteLine]] = {}
         self._all_zero = False
+        self._marker: pg.InfiniteLine | None = None
         item = self.getPlotItem()
         item.setLabel("bottom", x_label)
         item.setLabel("left", y_label)
@@ -137,6 +138,27 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
         self._style_threshold(line)
         self._fit_y()
 
+    def set_marker(self, x: float | None) -> None:
+        """A vertical line at ``x`` (e.g. the step shown in 3D); None removes it."""
+        item = self.getPlotItem()
+        if x is None:
+            if self._marker is not None:
+                item.removeItem(self._marker)
+                self._marker = None
+            return
+        if self._marker is None:
+            self._marker = pg.InfiniteLine(angle=90, movable=False)
+            item.addItem(self._marker, ignoreBounds=True)
+            self._style_marker()
+        self._marker.setValue(x)
+
+    def marker(self) -> float | None:
+        return None if self._marker is None else float(self._marker.value())
+
+    def _style_marker(self) -> None:
+        if self._marker is not None:
+            self._marker.setPen(pg.mkPen(QColor(tokens().text_muted), width=1))
+
     def thresholds(self) -> dict[str, float]:
         return {name: value for name, (value, _) in self._thresholds.items()}
 
@@ -159,6 +181,7 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
         self._curve.setSymbolPen(pen)
         self._curve.setSymbolBrush(QColor(t.accent))
         self.note.setColor(QColor(t.text_muted))
+        self._style_marker()
         for _, line in self._thresholds.values():
             self._style_threshold(line)
 

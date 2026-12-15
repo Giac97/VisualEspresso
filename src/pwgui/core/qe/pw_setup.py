@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Building a :class:`PwCalculation` from user choices: pseudopotential selection and
-``namelist.variable=value`` settings. Shared by the CLI (``input``, ``export``, ``run``).
+"""Building a :class:`PwCalculation` from user choices: pseudopotential selection,
+``namelist.variable=value`` settings, and continuing a relaxation from its last geometry.
+Shared by the CLI (``input``, ``export``, ``run``) and the GUI.
 """
 
 from __future__ import annotations
@@ -12,11 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary, read_upf_header
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.core.qe.pw_rules import is_managed
+from pwgui.core.qe.pw_out import IonicStep
+from pwgui.core.qe.pw_rules import is_managed, run_targets
 from pwgui.core.structure.model import Structure
-from pwgui.errors import PseudoError, SchemaError
+from pwgui.errors import PseudoError, PwguiError, SchemaError
 
 _ASSIGNMENT = re.compile(
     r"^\s*(?:&?(?P<nl>[A-Za-z]+)\.)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
@@ -139,4 +143,50 @@ def apply_settings(calc: PwCalculation, assignments: Iterable[str]) -> PwCalcula
     return dataclasses.replace(calc, parameters=params, per_kind=per_kind)
 
 
-__all__ = ["PseudoChoice", "apply_settings", "select_pseudos"]
+def structure_from_step(original: Structure, step: IonicStep) -> Structure:
+    """The geometry of an ionic step (from pw.out) as a new version of the run's input
+    structure: same atoms, kinds, constraints and initial moments; the step's cell and positions.
+    Raises PwguiError if the step has no geometry or its atoms are not the input's."""
+    if step.positions_ang is None:
+        raise PwguiError(f"Ionic step {step.index + 1} has no atomic positions in pw.out.")
+    species = tuple(step.species)
+    if len(step.positions_ang) != original.nat or (species and species != tuple(original.kinds)):
+        raise PwguiError(
+            f"The run's atoms ({len(step.positions_ang)}: {' '.join(species[:8])}…) are not "
+            f"those of its input structure ({original.nat}: {original.formula}); was pw.out "
+            "overwritten by another run?"
+        )
+    cell = original.cell if step.cell_ang is None else np.array(step.cell_ang, dtype=float)
+    return original.replace(
+        op=f"pw.x ionic step {step.index + 1}",
+        cell=cell,
+        positions=np.array(step.positions_ang, dtype=float),
+    )
+
+
+def continue_relaxation(calc: PwCalculation, last: IonicStep | Structure) -> PwCalculation:
+    """The same relaxation, started again from its last geometry (an ionic step from pw.out, or
+    the final structure from the XML). Raises PwguiError for other calculation types."""
+    targets = run_targets(calc.params())
+    if not targets.relaxes:
+        raise PwguiError(
+            f"Only relaxations can be continued; this is a {targets.calculation} calculation."
+        )
+    structure = last if isinstance(last, Structure) else structure_from_step(calc.structure, last)
+    if isinstance(last, Structure) and last.nat != calc.structure.nat:
+        raise PwguiError(
+            f"The final structure has {last.nat} atoms but the calculation has "
+            f"{calc.structure.nat}; it cannot be continued from it."
+        )
+    parameters = {nl: dict(values) for nl, values in calc.params().items()}
+    parameters.get("control", {}).pop("restart_mode", None)  # a new run, from scratch
+    return dataclasses.replace(calc, structure=structure, parameters=parameters)
+
+
+__all__ = [
+    "PseudoChoice",
+    "apply_settings",
+    "continue_relaxation",
+    "select_pseudos",
+    "structure_from_step",
+]

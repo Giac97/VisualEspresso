@@ -91,6 +91,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
   the frozen `Job.progress`. Every plotted series also appears in a table. Tests assert on `series()`
   and `thresholds()`, not pixels. Disable pyqtgraph's SI prefixes: the axis label carries the unit.
+- Results (`gui/documents/results.py`) come from a `ResultsSource`: the stored results JSON (core
+  `results_table`, `input_rows`), never a re-parse in the GUI thread. pw.out and pw.in are read in the
+  background. Document actions are signals that `MainWindow` carries out. Deck export goes through
+  `gui/export.py`.
 - Never block the GUI thread on subprocesses or I/O. Use `gui/workers.run_in_background(fn, on_done,
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and

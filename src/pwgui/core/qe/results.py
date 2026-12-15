@@ -9,9 +9,10 @@ ASE's sign convention (tensile positive, the negative of QE's); ``pressure_gpa``
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -71,6 +72,46 @@ class PwResults:
         if self.homo_ev is None or self.lumo_ev is None:
             return None
         return max(0.0, self.lumo_ev - self.homo_ev)
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON form of the results (what a project stores; read by :func:`results_table`)."""
+        return {
+            "qe_version": self.qe_version,
+            "converged": self.converged,
+            "n_scf_steps": self.n_scf_steps,
+            "energy_ev": self.energy_ev,
+            "nat": self.structure.nat,
+            "kinds": list(self.structure.kinds),
+            "fermi_ev": self.fermi_ev,
+            "homo_ev": self.homo_ev,
+            "lumo_ev": self.lumo_ev,
+            "gap_ev": self.gap_ev,
+            "pressure_gpa": self.pressure_gpa,
+            "max_force_ev_ang": self.max_force_ev_ang,
+            "forces_ev_ang": None if self.forces_ev_ang is None else self.forces_ev_ang.tolist(),
+            "stress_gpa": None if self.stress_gpa is None else self.stress_gpa.tolist(),
+            "nsym": self.nsym,
+            "functional": self.functional,
+            "total_magnetization": self.total_magnetization,
+            "absolute_magnetization": self.absolute_magnetization,
+            "site_magnetizations": None
+            if self.site_magnetizations is None
+            else list(self.site_magnetizations),
+            "wall_time_s": self.wall_time_s,
+            "steps": [
+                {
+                    "energy_ev": s.energy_ev,
+                    "max_force_ev_ang": s.max_force_ev_ang,
+                    "pressure_gpa": s.pressure_gpa,
+                    "scf_iterations": s.scf_iterations,
+                }
+                for s in self.steps
+            ],
+        }
+
+    def to_table(self) -> list[ResultRow]:
+        """The summary table (see :func:`results_table`)."""
+        return results_table(self.to_dict())
 
     def summary_lines(self) -> list[str]:
         """Human-readable summary (CLI and GUI log)."""
@@ -221,4 +262,74 @@ def _structure(output: ET.Element, path: Path, pbc: Sequence[bool] | None) -> St
     return Structure.from_ase(atoms, label="", provenance={"op": "pw.x result"})
 
 
-__all__ = ["PwResults", "ResultsError", "read_pw_xml"]
+class ResultRow(NamedTuple):
+    """One line of a results table: the value as a number (or text) and as display text."""
+
+    label: str
+    value: float | int | str
+    unit: str
+    text: str
+
+
+def _voigt(stress: Sequence[Sequence[float]]) -> list[float]:
+    s = stress
+    return [s[0][0], s[1][1], s[2][2], s[1][2], s[0][2], s[0][1]]
+
+
+def results_table(data: Mapping[str, Any]) -> list[ResultRow]:
+    """Summary rows from a results mapping (:meth:`PwResults.to_dict`, or a project's stored
+    results JSON, which has the same keys plus the run's). Missing values give no row, so older
+    records without ``nat`` or ``kinds`` simply show less."""
+    rows: list[ResultRow] = []
+
+    def add(label: str, value: float | int | str | None, unit: str, fmt: str = "") -> None:
+        if value is None:
+            return
+        text = format(value, fmt) if fmt and not isinstance(value, str) else str(value)
+        rows.append(ResultRow(label, value, unit, text))
+
+    energy = data.get("energy_ev")
+    add("Total energy", energy, "eV", ".6f")
+    nat = data.get("nat")
+    if energy is not None and nat:
+        add("Energy per atom", float(energy) / int(nat), "eV", ".6f")
+    if data.get("converged") is False:
+        add("SCF", "not converged: the values are not reliable", "")
+    if data.get("homo_ev") is None:
+        add("Fermi energy", data.get("fermi_ev"), "eV", ".4f")
+    else:
+        add("Highest occupied level", data.get("homo_ev"), "eV", ".4f")
+        add("Lowest unoccupied level", data.get("lumo_ev"), "eV", ".4f")
+        add("Band gap", data.get("gap_ev"), "eV", ".4f")
+    add("Max force", data.get("max_force_ev_ang"), "eV/Å", ".6f")
+    add("Pressure (QE's P)", data.get("pressure_gpa"), "GPa", ".4f")
+    stress = data.get("stress_gpa")
+    if stress is not None:
+        voigt = _voigt(stress)
+        add(
+            "Stress xx yy zz yz xz xy (tensile +)",
+            "  ".join(f"{v:.3f}" for v in voigt),
+            "GPa",
+        )
+    add("Total magnetization", data.get("total_magnetization"), "μB/cell", ".4f")
+    add("Absolute magnetization", data.get("absolute_magnetization"), "μB/cell", ".4f")
+    sites = data.get("site_magnetizations")
+    if sites:
+        kinds = data.get("kinds") or [f"#{i + 1}" for i in range(len(sites))]
+        add(
+            "Site moments",
+            ", ".join(f"{k} {m:+.3f}" for k, m in zip(kinds, sites, strict=False)),
+            "μB",
+        )
+    steps = data.get("steps") or []
+    if len(steps) > 1:
+        add("Ionic steps", len(steps), "", "d")
+    add("SCF iterations", data.get("n_scf_steps"), "", "d")
+    add("Symmetry operations", data.get("nsym"), "", "d")
+    add("Functional", data.get("functional"), "")
+    add("Wall time", data.get("wall_time_s"), "s", ".1f")
+    add("QE version", data.get("qe_version"), "")
+    return rows
+
+
+__all__ = ["PwResults", "ResultRow", "ResultsError", "read_pw_xml", "results_table"]

@@ -92,37 +92,7 @@ def results_to_dict(
         ],
     }
     if results is not None:
-        data.update(
-            qe_version=results.qe_version,
-            converged=results.converged,
-            n_scf_steps=results.n_scf_steps,
-            energy_ev=results.energy_ev,
-            fermi_ev=results.fermi_ev,
-            homo_ev=results.homo_ev,
-            lumo_ev=results.lumo_ev,
-            gap_ev=results.gap_ev,
-            pressure_gpa=results.pressure_gpa,
-            max_force_ev_ang=results.max_force_ev_ang,
-            forces_ev_ang=None if results.forces_ev_ang is None else results.forces_ev_ang.tolist(),
-            stress_gpa=None if results.stress_gpa is None else results.stress_gpa.tolist(),
-            nsym=results.nsym,
-            functional=results.functional,
-            total_magnetization=results.total_magnetization,
-            absolute_magnetization=results.absolute_magnetization,
-            site_magnetizations=None
-            if results.site_magnetizations is None
-            else list(results.site_magnetizations),
-            wall_time_s=results.wall_time_s,
-            steps=[
-                {
-                    "energy_ev": s.energy_ev,
-                    "max_force_ev_ang": s.max_force_ev_ang,
-                    "pressure_gpa": s.pressure_gpa,
-                    "scf_iterations": s.scf_iterations,
-                }
-                for s in results.steps
-            ],
-        )
+        data.update(results.to_dict())
     return data
 
 
@@ -446,6 +416,27 @@ class Project:
                 (structure_id,),
             )
         return [self._record(r) for r in rows]
+
+    def calculation_input(self, calc_id: str) -> dict[str, Any]:
+        """The stored input (:meth:`PwCalculation.to_dict`), without loading pseudopotentials."""
+        row = self._conn.execute(
+            "SELECT input_json FROM calculations WHERE id = ?", (calc_id,)
+        ).fetchone()
+        if row is None:
+            raise ProjectError(f"No calculation {calc_id} in project {self.name}.")
+        data: dict[str, Any] = json.loads(row["input_json"])
+        return data
+
+    def find_calculation(self, prefix: str) -> CalculationRecord:
+        """The calculation whose id starts with ``prefix`` (as printed by ``project show``)."""
+        matches = [c for c in self.list_calculations() if c.id.startswith(prefix)]
+        if len(matches) != 1:
+            what = "No" if not matches else "More than one"
+            raise ProjectError(
+                f"{what} calculation in project {self.name} starts with {prefix!r}; "
+                "`pwgui project show` lists them."
+            )
+        return matches[0]
 
     def load_calculation(self, calc_id: str, library: PseudoLibrary) -> PwCalculation:
         """Rebuild the stored input (pseudopotentials from ``library``, md5-checked)."""
