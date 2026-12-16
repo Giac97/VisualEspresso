@@ -330,6 +330,12 @@ class Structure:
             changes["kinds"] = ()  # relabel from the new elements
         return dataclasses.replace(self, **changes, provenance={"parent": self.id, "op": op})
 
+    def with_params(self, **params: Any) -> Structure:
+        """The same structure with ``params`` added to its provenance (a builder's settings, so
+        the structure can be rebuilt). The id does not change."""
+        merged = dict(self.provenance.get("params") or {}) | params
+        return dataclasses.replace(self, provenance={**self.provenance, "params": merged})
+
     def with_kinds(self, kinds: Sequence[str]) -> Structure:
         return self.replace(op="set_kinds", kinds=tuple(kinds))
 

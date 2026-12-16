@@ -666,3 +666,44 @@ def test_export_properties_writes_workflow_deck(capsys, data_dir, monkeypatch, t
     )
     assert code == 1
     assert "relaxed structure" in err
+
+
+def test_build_crystal_supercell_and_standard_cells(capsys, tmp_path) -> None:
+    from pwgui.core.project.store import Project
+    from pwgui.core.structure.io import read_structure
+
+    zno = tmp_path / "zno.xyz"
+    code, out, err = run(
+        capsys, "build", "crystal", str(zno), "--spacegroup", "P6_3mc",
+        "--lattice", "a=3.25", "--lattice", "c=5.21",
+        "--site", "Zn,1/3,2/3,0", "--site", "O,1/3,2/3,0.382",
+    )  # fmt: skip
+    assert (code, err) == (0, "")
+    assert "ZnO (P6_3mc): O2Zn2, 4 atoms" in out
+    big = tmp_path / "big.xyz"
+    project = tmp_path / "T.pwgui"
+    code, out, _ = run(
+        capsys, "build", "supercell", str(zno), str(big), "--matrix", "2,2,1",
+        "--project", str(project),
+    )  # fmt: skip
+    assert code == 0
+    assert read_structure(big).nat == 16
+    with Project.open(project) as p:
+        [child] = [s for s in p.list_structures() if s.nat == 16]
+        assert child.parent_id is not None
+    code, _, _ = run(capsys, "build", "primitive", str(big), str(tmp_path / "p.cif"))
+    assert code == 0
+    assert read_structure(tmp_path / "p.cif").nat == 4
+
+
+def test_build_reports_issues(capsys, tmp_path) -> None:
+    code, _, err = run(
+        capsys, "build", "crystal", str(tmp_path / "x.cif"), "--spacegroup", "225",
+        "--lattice", "a=5.6", "--site", "Na,0,0,0", "--site", "Na,1/2,1/2,0",
+    )  # fmt: skip
+    assert code == 1
+    assert "Error: Sites 1 and 2 are equivalent in Fm-3m" in err
+    assert not (tmp_path / "x.cif").exists()
+    code, _, err = run(capsys, "build", "crystal", "x.cif", "--spacegroup", "1", "--site", "H,a")
+    assert code == 1
+    assert "not a list of numbers" in err

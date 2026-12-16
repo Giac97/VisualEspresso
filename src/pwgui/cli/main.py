@@ -289,6 +289,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not add the directory to pseudos.dirs in the configuration file",
     )
 
+    build = sub.add_parser("build", help="build a structure: crystal, supercell, standard cells")
+    bsub = build.add_subparsers(dest="action", metavar="ACTION", required=True)
+    built = argparse.ArgumentParser(add_help=False)
+    built.add_argument("--project", type=Path, help="also store the result in this project")
+    built.add_argument("--label", help="name of the result")
+    from_file = argparse.ArgumentParser(add_help=False)
+    from_file.add_argument("structure", type=Path, help="the structure to start from")
+    from_file.add_argument("output", type=Path, help="file to write (.cif, .xyz, POSCAR, …)")
+    from_file.add_argument("--format", help="input format (ASE name), if not guessed")
+    bcrystal = bsub.add_parser(
+        "crystal", parents=[built], help="a crystal from its space group and asymmetric unit"
+    )
+    bcrystal.add_argument("output", type=Path, help="file to write (.cif, .xyz, POSCAR, …)")
+    bcrystal.add_argument(
+        "--spacegroup", required=True, help="number or Hermann–Mauguin symbol (Fm-3m, P6_3mc)"
+    )
+    bcrystal.add_argument(
+        "--lattice",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a=…, b=…, c=… (Å), alpha=…, beta=…, gamma=… (°); only those the group leaves free",
+    )
+    bcrystal.add_argument(
+        "--site",
+        action="append",
+        default=[],
+        metavar="EL,X,Y,Z",
+        help="a site of the asymmetric unit, fractional coordinates (repeat per site)",
+    )
+    bsuper = bsub.add_parser(
+        "supercell", parents=[from_file, built], help="a supercell or integer cell transform"
+    )
+    bsuper.add_argument(
+        "--matrix",
+        required=True,
+        help="three integers (2,2,1) or nine, row by row: the new lattice vectors",
+    )
+    for name, text in [
+        ("primitive", "the standardized primitive cell"),
+        ("conventional", "the standardized conventional cell"),
+    ]:
+        b = bsub.add_parser(name, parents=[from_file, built], help=text)
+        b.add_argument(
+            "--symprec", type=float, default=1e-5, help="symmetry tolerance in Å (default 1e-5)"
+        )
+
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -320,6 +367,79 @@ def _cmd_config(args: argparse.Namespace) -> int:
         print(f"{name} = {value!r}{note}")
     dirs = ", ".join(str(d) for d in effective.effective_pseudo_dirs())
     print(f"# pseudopotential directories in use: {dirs}")
+    return 0
+
+
+def _numbers(text: str, what: str) -> list[float]:
+    from fractions import Fraction
+
+    try:  # fractions too: crystallographers write 1/3
+        return [float(Fraction(v)) for v in text.replace(",", " ").split()]
+    except (ValueError, ZeroDivisionError):
+        raise PwguiError(f"{what}: {text!r} is not a list of numbers.") from None
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    import dataclasses
+
+    from pwgui.core.structure import build as b
+    from pwgui.core.structure.io import read_structure, write_structure
+
+    parent = None
+    if args.action == "crystal":
+        lattice = {}
+        for item in args.lattice:
+            name, sep, value = item.partition("=")
+            if not sep or name.strip() not in b.PARAMETERS:
+                raise PwguiError(
+                    f"--lattice {item!r}: use NAME=VALUE with NAME one of a, b, c, "
+                    "alpha, beta, gamma."
+                )
+            lattice[name.strip()] = _numbers(value, f"--lattice {name}")[0]
+        sites = []
+        for item in args.site:
+            element, _, rest = item.partition(",")
+            xyz = _numbers(rest, f"--site {item}")
+            if len(xyz) != 3:
+                raise PwguiError(
+                    f"--site {item!r}: give an element and three fractional "
+                    "coordinates, e.g. Na,0,0,0."
+                )
+            sites.append(b.CrystalSite(element.strip(), (xyz[0], xyz[1], xyz[2])))
+        spec = b.CrystalSpec(args.spacegroup, tuple(sites), lattice)
+        issues = b.crystal_issues(spec)
+        result = None if any(i.level == "error" for i in issues) else b.build_crystal(spec)
+    else:
+        parent = read_structure(args.structure, format=args.format)
+        if args.action == "supercell":
+            matrix = _numbers(args.matrix, "--matrix")
+            issues = b.supercell_issues(parent, matrix)
+            ok = not any(i.level == "error" for i in issues)
+            result = b.supercell(parent, matrix) if ok else None
+        else:
+            issues = b.standardize_issues(parent, args.symprec)
+            make = b.primitive_cell if args.action == "primitive" else b.conventional_cell
+            ok = not any(i.level == "error" for i in issues)
+            result = make(parent, args.symprec) if ok else None
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    if result is None:
+        return 1
+    if args.label:
+        result = dataclasses.replace(result, label=args.label)
+    elif parent is not None and parent.label:
+        result = dataclasses.replace(result, label=parent.label)
+    write_structure(result, args.output)
+    print(
+        f"{result.label or result.formula}: {result.formula}, {result.nat} atoms -> {args.output}"
+    )
+    if args.project is not None:
+        from pwgui.core.project.store import Project
+
+        with Project.open_or_create(args.project) as project:
+            if parent is not None:
+                project.add_structure(parent)
+            print(f"stored as {project.add_structure(result)[:12]} in {args.project}")
     return 0
 
 
@@ -1158,6 +1278,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_doc(args)
         if args.command == "info":
             return _cmd_info(args)
+        if args.command == "build":
+            return _cmd_build(args)
     except PwguiError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
