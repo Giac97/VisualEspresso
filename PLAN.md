@@ -41,8 +41,10 @@ locally or on a cluster → analyze the results**, with every step recorded and 
 | Equation of state | Volume series → `ev.x` / own fit | Birch–Murnaghan fit, V₀, B₀, B′ |
 | Transition states | `neb.x` (CI-NEB) | Endpoint mapping, interpolation (IDPP), energy profile |
 | Quasi-harmonic thermodynamics | Phonons at several volumes | QHA recipe (later) |
-| Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool | Later |
-| Electron–phonon, Wannier | `ph.x` elph, `epw.x`, `wannier90` | Out of scope for v1 |
+| Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool or critic2 | Bader/critic2 in M5 (§10); Fermi surface later |
+| Wannier functions | `wannier90.x` + `pw2wannier90.x` | Recipe with SCDM projections; interpolated bands (M5, §10) |
+| GW, BSE (beyond DFT) | Yambo (`p2y`, `yambo`) | Recipes for QP gaps, corrected bands and optical spectra (M6, §10) |
+| Electron–phonon | `ph.x` → `epw.x` | Mobility and T<sub>c</sub> recipes (M6, §10) |
 | JobServer / TaskServer | — | Local, SSH, Slurm/PBS backends (§3.7) |
 | Flowcharts | — | Workflow engine, then a visual editor (§3.6) |
 
@@ -270,8 +272,8 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M2 | **Electronic structure** | Workflow engine v1; bands (ASE `bandpath`), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance. See [`docs/implementation/M2.md`](docs/implementation/M2.md). | 4–6 |
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
-| M5 | **Mechanical and thermodynamic properties** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x` | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs | 3–5 |
-| M6 | **Phonons and NEB** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer | Si phonon dispersion; NEB of vacancy migration | 4–6 |
+| M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands | 8–12 |
+| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets; comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
 
@@ -561,6 +563,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       coordinates in the atom table.
     - M3 is done except the first CI run, which needs a GitHub repository.
 
+32. **Codes built on QE (2026-12-16),** detailed in §10:
+    - **In scope:** Wannier90, Yambo (GW and BSE), EPW, turboTDDFT, Bader/critic2, BoltzTraP2 and
+      Environ. They run as separate programs, never bundled or linked.
+    - **Split over M5 and M6** by dependency: the code registry, Wannier90, turboTDDFT and the
+      small codes in M5; Yambo (after M5's convergence tests) and EPW (after phonons) in M6.
+      Both milestones grow (8–12 and 12–17 weeks).
+    - **GW-ready preset:** GW and BSE pick a norm-conserving PseudoDojo family by default.
+    - **netCDF is an optional extra;** the core reads Yambo's text outputs.
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?
@@ -577,3 +587,107 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 - **custodian** (pymatgen): error-handler patterns.
 - **XCrySDen, VESTA**: visualization conventions users expect.
 - **SSSP, Materials Cloud SeeK-path**: verified defaults and k-paths.
+
+---
+
+## 10. Codes built on QE (decided 2026-12-16, §8 decision 32)
+
+Many codes start from a pw.x run: they read its `prefix.save` (or a converted copy) and compute
+what plain DFT can't. PWGui would drive them the way it drives `dos.x` and `pp.x` since M2, as
+workflow steps after an SCF. Their options live in core, each input is rendered just before its
+step runs, and the outputs become results and plots. All candidates below are in scope (WEST and
+BerkeleyGW aside), split over M5 and M6 (§10.3).
+
+### 10.1 Candidates
+
+| Code | What users get | Interface to QE | On the dev machine | Licence | Depends on |
+|---|---|---|---|---|---|
+| **Wannier90** (+ `pw2wannier90.x`) | Wannier functions: interpolated bands, tight-binding Hamiltonians, centres and spreads; the basis for EPW, WannierTools and Z2Pack | nscf on a full uniform mesh → `wannier90.x -pp` → `pw2wannier90.x` → `wannier90.x` | yes (with QE) | GPL-2 | — |
+| **Yambo** | GW quasiparticle gaps and corrected bands; BSE optical absorption with excitons | nscf with many empty bands → `p2y` (in `prefix.save`) → `yambo` setup → GW or BSE run | no | GPL-2 (since 5.0) | M5 convergence tests |
+| **turboTDDFT** (`turbo_lanczos.x`, `turbo_davidson.x`, `turbo_eels.x`, `turbo_magnon.x`; part of QE) | Optical absorption (TDDFPT), EELS, magnon spectra | Reads the SCF's `prefix.save` | yes | GPL-2 (QE) | — |
+| **EPW** (part of QE) | Electron–phonon coupling: mobilities, superconducting T<sub>c</sub>, phonon-limited lifetimes | `ph.x` on a coarse q-mesh + Wannier90 → `epw.x` | yes | GPL-2 (QE) | M6 phonons, Wannier90 |
+| **Bader** (Henkelman) / **critic2** | Atomic charges and volumes; QTAIM critical points | Cube files from `pp.x` (we have them since M2); `pw2critic.x` | critic2: no | Bader: check; critic2: GPL-3 | — |
+| **BoltzTraP2** | Transport: Seebeck coefficient, σ/τ, electronic thermal conductivity | Band energies on a dense mesh (nscf); Python package | no | GPL-3 | — |
+| **Environ** (pw.x plugin) | Implicit solvation and electrochemical interfaces (e.g. the M3 slabs in water) | `pw.x -environ` with `environ.in`; needs a pw.x built with Environ | check | GPL-2 | — |
+| **KCW** (`kcw.x`, part of QE) | Koopmans-compliant band gaps and alignment | After Wannier90 | yes | GPL-2 (QE) | Wannier90 |
+| **xspectra.x** (part of QE) | XANES/K-edge spectra | Core-hole pseudopotentials, supercell | yes | GPL-2 (QE) | core-hole pseudos |
+| **WannierTools**, **Z2Pack** | Topological invariants, surface states | Wannier90's `_hr.dat` (WannierTools); Z2Pack drives pw.x itself | no | GPL-3 | Wannier90 |
+
+WEST and BerkeleyGW (GW, also on QE) are left out for now. Yambo covers GW and BSE in one code.
+
+**Yambo facts to check before planning** (like M3's §0):
+- `p2y` refuses ultrasoft and PAW files: GW/BSE needs norm-conserving pseudopotentials (PseudoDojo
+  NC, SG15). Reported on Yambo's forum ([p2y error](https://www.yambo-code.eu/forum/viewtopic.php?p=8288),
+  [NC only](https://www.yambo-code.eu/forum/viewtopic.php?p=2245)).
+- Yambo writes its own input templates: `yambo -F gw.in -gw0 p -g n …` for GW and `-optics`
+  `-kernel` for BSE ([ENCCS tutorial](https://enccs.github.io/max-coe-workshop/day5-tutorials)).
+  The flags changed between 4.x and 5.x.
+- The latest release found is 5.3 (2025); fully GPL since 5.0
+  ([5.3](https://www.yambo-code.eu/2025/02/12/yambo-release-5-3/),
+  [GPL](https://yambo-code.org/2021/05/25/yambo-5-0-x-release/)).
+- To check: symmetry (fractional translations, `force_symmorphic`), spin-orbit, the text outputs
+  (`o-*.qp`, `o-*.eps*`) vs the netCDF databases, and MPI parallel variables.
+
+### 10.2 How: one pattern for every code
+
+1. **Code registry in core** (`core/codes/`): each code declares its executables, a version
+   probe (run in a temporary directory, like pw.x's), its licence, citation and web page. Its
+   location is in `Config` (`codes.<name>.bin_dir`, else QE's bin dir). A missing code disables
+   its properties, with a tooltip naming what to install, as the `builders` extra does for slabs.
+2. **Inputs from upstream where possible.** Yambo writes its own templates: PWGui runs
+   `yambo -F … <flags>` in a temporary directory, sets the variables it manages in that text and
+   pins the generated templates per Yambo version in tests. This follows the `.def` rule: never
+   a hand-written full template. Wannier90 has no machine-readable schema, so its keywords become
+   a typed subset plus Expert overrides, as in the pw.x dialog.
+3. **Options and properties in core:** new properties (`wannier_bands`, `gw_gap`,
+   `bse_absorption`, `optics_tddfpt`, `bader_charges`) and one options dataclass per code
+   (`WannierOptions`, `GwOptions`, `BseOptions`), in eV and Å. `plan_from_options` adds the steps,
+   e.g. GW: scf → nscf (enough empty bands) → p2y → yambo setup → yambo GW. Inputs are rendered
+   just before each step runs (existing rule), so they use the parent's real outputs.
+4. **Requirements as issues:** NC pseudopotentials for Yambo (`gw.pseudo_not_nc`), a full mesh
+   without symmetry for Wannier90 (`wannier.mesh`), enough bands (`gw.bands`). Each gets positive
+   and negative tests. Where a smart default exists, it is the default. Example: SCDM projections
+   (`pw2wannier90.x` `scdm_proj`) spare users from choosing Wannier projections by hand.
+5. **Runner:** steps already run programs other than pw.x (dos.x, projwfc.x, pp.x). Generalize
+   the step to any program with its own working directory, command line and inputs (`p2y` runs
+   inside `prefix.save`, Yambo takes `-F` and `-J`), with ranks per step.
+6. **Parsers and analysis** read text outputs first (`.wout`, `_band.dat`, Yambo's `o-*` files),
+   so the core needs no netCDF. Analysis runs in `check_workflow` as now. Plots reuse
+   `CurvesPlot`: DFT and GW-corrected bands overlaid, ε₂(ω) with excitons marked, Wannier centres
+   in the 3D view.
+7. **Decks:** exported decks include these steps. `run.sh` checks for each executable and names
+   any that is missing.
+8. **Tests:** fake `wannier90.x`, `p2y`, `yambo` in `fake_qe`, replaying real recorded runs
+   (`PWGUI_FAKE_STEPS` layout, fixtures from a `tools/make_*_fixtures.py` with the privacy
+   check). Integration markers per code (`-m wannier90`, `-m yambo`), skipped when a code is
+   missing.
+9. **Licences and credit:** codes run as separate programs and are never bundled or linked.
+   Results show what to cite for each code that produced them.
+10. **Convergence:** unconverged GW and BSE numbers are meaningless (bands, response cutoff,
+    k-mesh). GW therefore comes after M5's convergence-test recipe, generalized to any parameter.
+
+### 10.3 Order: split over M5 and M6
+
+Ordered by dependency (efforts ±50%; each milestone's plan, `docs/implementation/M<n>.md`, details
+them):
+
+| Milestone | Content | Effort | Why there |
+|---|---|---|---|
+| M5 | Code registry and generalized program steps | 3–5 days | Everything else uses them |
+| M5 | **Wannier90** (SCDM projections by default, interpolated bands vs DFT) | 2–3 weeks | Installed with QE, no new dependency; EPW, KCW and topology build on it |
+| M5 | **turboTDDFT** optics (ε(ω), EELS) | 1 week | Part of QE; the cheap optics baseline before BSE |
+| M5 | Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | 3–5 days each | Independent; use cubes and meshes we already make |
+| M6 | **Yambo GW** (QP gap, corrected bands, convergence scans) | 3–4 weeks | Needs M5's convergence-test recipe, generalized to any parameter |
+| M6 | **Yambo BSE** (absorption, excitons) | 2–3 weeks | Reuses GW's setup and screening |
+| M6 | **EPW** (mobility, T<sub>c</sub>) | 3–4 weeks | Needs M6's phonons and M5's Wannier90 |
+
+Later: KCW, xspectra.x, WannierTools and Z2Pack. GW and BSE are costly. While runs are local
+only, they suit small cells, and they raise M4's priority (remote execution).
+
+**Decisions (2026-12-16):**
+- **GW-ready pseudopotentials:** ticking GW or BSE selects a norm-conserving PseudoDojo family by
+  default (downloaded only on request, against pinned sha256 values, like every family). An
+  ultrasoft or PAW file in a Yambo workflow is an error naming the file and suggesting the family.
+- **netCDF is an optional extra** (like pymatgen for builders). The core reads Yambo's text
+  outputs (`o-*`: gaps, bands, spectra); netCDF4 is imported lazily, only for what needs Yambo's
+  databases (exciton analysis).
