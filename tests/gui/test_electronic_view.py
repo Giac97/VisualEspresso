@@ -235,7 +235,7 @@ def test_finished_bands_step_opens_the_plots(qtbot, window, project_with_bands) 
     qtbot.waitUntil(lambda: bool(window.electronic_documents()), timeout=10000)
     (doc,) = window.electronic_documents()
     assert window.documents.currentWidget() is doc
-    assert window.documents.tabText(window.documents.indexOf(doc)) == "Bands & DOS: Si electrons"
+    assert window.tab_title(doc) == "Bands & DOS: Si electrons"
     assert doc.data.gapped
     # the Analysis menu acts on the tree's selection; the open document is shown again
     window.documents.setCurrentIndex(0)
@@ -262,3 +262,15 @@ def test_nothing_to_plot_is_a_message(qtbot, window, project_with_bands) -> None
     window.open_electronic(wf.workdir, wf.label)
     qtbot.waitUntil(lambda: "nothing to plot" in window.statusBar().currentMessage(), timeout=5000)
     assert window.electronic_documents() == []
+
+
+def test_point_labels_at_the_ends_stay_inside(qtbot) -> None:
+    """A band edge at the path's first or last point: its label sits inward instead of
+    centered on the plot's edge (a VBM at the first Γ was cut to "BM")."""
+    from pwgui.gui.plots import Curve, CurvesPlot
+
+    plot = CurvesPlot("Bands", "k", "E")
+    qtbot.addWidget(plot)
+    plot.set_curves([Curve("Bands", [0.0, 5.0, 10.0], [0.0, 1.0, 0.0])])
+    plot.set_points("edges", [(0.0, 0.0), (5.0, 1.0), (10.0, 0.0)], ["VBM", "CBM", "X"])
+    assert plot.point_anchors()["edges"] == [(0.0, 1.3), (0.5, 1.3), (1.0, 1.3)]

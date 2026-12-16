@@ -134,6 +134,12 @@ class MdOptions:
     temperature_k: float = 300.0
 
 
+#: dos.x/projwfc.x energy step (eV). Their own default, 0.01 eV, made dos.x's tetrahedron DOS
+#: take 80 s for Si on a 22³ mesh (its cost grows with the number of energies); 0.05 eV is
+#: finer than a DOS plot shows.
+DEFAULT_DOS_STEP_EV = 0.05
+
+
 @dataclass(frozen=True)
 class PostOptions:
     """Steps that reuse an SCF's charge density: the band structure (pw.x ``bands``) and the
@@ -145,7 +151,7 @@ class PostOptions:
     nscf_kspacing: float | None = None  # Å⁻¹ incl. 2π; None: twice the SCF's mesh
     nscf_occupations: Literal["tetrahedra_opt", "smearing"] = "tetrahedra_opt"
     #: dos.x/projwfc.x energy step DeltaE (eV); None: the programs' default (0.01 eV)
-    dos_step_ev: float | None = None
+    dos_step_ev: float | None = DEFAULT_DOS_STEP_EV
     #: Gaussian broadening of DOS and PDOS (eV); None: tetrahedra, or the SCF's smearing width
     dos_broadening_ev: float | None = None
     #: cell axis (0, 1, 2) across the slab for the work function; None: the widest vacuum
@@ -773,6 +779,7 @@ def suggest_resources(calc: PwCalculation, cores: int) -> RunSpec:
 __all__ = [
     "CALCULATIONS",
     "DEFAULT_DEGAUSS_EV",
+    "DEFAULT_DOS_STEP_EV",
     "PRECISION_LEVELS",
     "CalcOptions",
     "MdOptions",

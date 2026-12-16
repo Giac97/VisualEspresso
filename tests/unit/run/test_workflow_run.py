@@ -80,7 +80,7 @@ def test_every_step_runs_in_its_directory(lib, cfg, tmp_path) -> None:
     assert nscf.xml_path == steps / "nscf" / "out" / "pwgui.save" / "data-file-schema.xml"
     commands = {n: e["command"] for n, e in job.info()["steps"].items()}
     assert commands["scf"][0].endswith("mpirun")
-    assert not commands["dos"][0].endswith("mpirun")  # dos.x runs serially
+    assert commands["dos"][0].endswith("mpirun")  # dos.x divides its tetrahedra over ranks
     assert commands["pdos"][-2:] == ["-in", "projwfc.in"]
     assert job.current_step() is None
     with pytest.raises(RunError, match="step_result"):

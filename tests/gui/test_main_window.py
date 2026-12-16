@@ -52,6 +52,19 @@ def test_import_structure_file(window, tmp_path) -> None:
     assert window.documents.tabText(window.documents.currentIndex()) == "nacl"
 
 
+def test_tab_titles_show_an_ampersand(window) -> None:
+    """A lone & in a tab title marks a shortcut in Qt (it vanished and underlined the next
+    letter, e.g. "Bands _DOS"): titles are escaped."""
+    from ase.build import bulk
+
+    from pwgui.core.structure.model import Structure
+
+    doc = window.open_structure(Structure.from_ase(bulk("Cu"), label="Cu & Au"), "test")
+    index = window.documents.indexOf(doc)
+    assert window.documents.tabText(index) == "Cu && Au"  # Qt shows one &
+    assert window.tab_title(doc) == "Cu & Au"
+
+
 def test_import_pw_input_shows_kinds(window, data_dir) -> None:
     doc = window.import_structure(data_dir / "structures" / "fe-afm.pw.in")
     assert doc is not None

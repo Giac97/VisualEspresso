@@ -7,11 +7,11 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M2, Electronic structure** (bands, DOS/PDOS, densities, work function). Its detailed
-  plan is [`docs/implementation/M2.md`](docs/implementation/M2.md). Follow its work-package order (WP1 →
-  WP10) and its decisions. If the implementation has to deviate, update the plan in the same change. M0
-  ([`M0.md`](docs/implementation/M0.md)) and M1 ([`M1.md`](docs/implementation/M1.md)) are done, except
-  the first CI run on GitHub.
+- M0 ([`M0.md`](docs/implementation/M0.md)), M1 ([`M1.md`](docs/implementation/M1.md)) and M2,
+  Electronic structure ([`M2.md`](docs/implementation/M2.md)), are done, except the first CI run on
+  GitHub. The next milestone is planned in a new `docs/implementation/M3.md` (PLAN.md §5) before
+  any code. Follow a milestone plan's work-package order and its decisions; if the implementation
+  has to deviate, update the plan in the same change.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 
@@ -139,6 +139,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `results_table`, `input_rows`), never a re-parse in the GUI thread. pw.out and pw.in are read in the
   background. Document actions are signals that `MainWindow` carries out. Deck export goes through
   `gui/export.py`.
+- Document tab titles go through `main_window.tab_label()`: a lone `&` is a Qt shortcut marker
+  (it vanishes). Tests read titles with `MainWindow.tab_title()`.
 - Never block the GUI thread on subprocesses or I/O. Use `gui/workers.run_in_background(fn, on_done,
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
@@ -206,6 +208,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - **Post-processing inputs** (`core/qe/post.py` `NamelistInput`) take `prefix`, `outdir` and the
   output file names from their parent calculation; users never set them. Units follow each `.def`
   file: dos.x and projwfc.x take `degauss` in Ry but energies in eV.
+- **dos.x's tetrahedron DOS costs time per energy point** (about 0.05 s each on a 22³ mesh), so
+  DOS steps use a 0.05 eV step (`DEFAULT_DOS_STEP_EV`), not dos.x's 0.01 eV. dos.x divides its
+  tetrahedra over MPI ranks (identical output, pools too): it runs on the job's ranks.
 - **projwfc.x projects on the pseudopotentials' atomic wavefunctions (`PP_CHI`)**, counted by
   `PseudoInfo.n_wfc`. With none at all it stops: "Cannot project on zero atomic wavefunctions!".
 - **pp.x cubes are in bohr and Rydberg units** (density e/bohr³, potential Ry); `read_cube` converts
@@ -245,7 +250,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
   `PWGUI_FAKE_PAUSE_AT` tune them, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
   Fake `dos.x`, `projwfc.x` and `pp.x` serve workflows. `PWGUI_FAKE_FAIL`/`PWGUI_FAKE_HOLD` crash or
-  hold one step, named by pw.x `calculation` or by program.
+  hold one step, named by pw.x `calculation` or by program. `PWGUI_FAKE_STEPS=<dir>` replays a real
+  workflow: each program prints `<dir>/<step>/<program>.out` and copies that step's files (the
+  `post_run` fixtures' layout).
   Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any

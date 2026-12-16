@@ -4,18 +4,22 @@ A graphical environment for [Quantum ESPRESSO](https://www.quantum-espresso.org)
 structures, set up `pw.x` calculations with sensible defaults, run them, analyze the results, and export
 ready-to-run input decks for use on other machines.
 
-> **Status: pre-alpha (milestone M1, SCF and relaxation locally).** The core works end to end for
-> `pw.x`:
+> **Status: pre-alpha (milestone M2, electronic structure, locally).** The core works end to end
+> for `pw.x` and its post-processing programs:
 > - a schema-driven input writer and validator, built from QE's own `.def` files;
 > - a pseudopotential library;
 > - local runs with results parsing;
+> - workflows: band structures, DOS and PDOS, densities and work functions from one calculation;
 > - portable input decks;
 > - a project store.
 >
-> The GUI covers import, calculation setup, live monitoring, results, projects and deck export. Start
-> with the tutorial, [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md).
-> See [`PLAN.md`](PLAN.md) for the roadmap and [`docs/implementation/M1.md`](docs/implementation/M1.md)
-> for what is built.
+> The GUI covers import, calculation setup, live monitoring, results, band structure and DOS plots,
+> volumetric data, projects and deck export. Start with the tutorials:
+> - [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md);
+> - [Band structure and DOS of silicon](docs/tutorial/silicon-bands-and-dos.md).
+>
+> See [`PLAN.md`](PLAN.md) for the roadmap, and [`M1.md`](docs/implementation/M1.md) and
+> [`M2.md`](docs/implementation/M2.md) for what is built.
 
 ## Install (development)
 
@@ -62,7 +66,14 @@ pwgui jobs list --project Study.pwgui        # see it (finished runs are recorde
 pwgui project show Study.pwgui 5eefca37      # one calculation: results, steps, geometry change, input
 pwgui project show Study.pwgui       # structures and calculations, with status and energy
 pwgui export si.cif deck/            # portable deck: pw.in, pseudo/, run.sh, job.slurm, README.txt
+pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands, DOS and PDOS
+pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`
+pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order
 ```
+
+Properties are `bands`, `dos`, `pdos`, `charge_density`, `spin_density`, `elf` and
+`work_function`. They run after the calculation as one workflow (after a relaxation, on its final
+structure), each step in its own directory.
 
 A deck runs unchanged with `bash deck/run.sh` on the machine that wrote it. Elsewhere, override the
 defaults (`PW=pw.x MPIRUN=mpirun NP=8 bash run.sh`), or edit the lines marked `EDIT` in `job.slurm` and
@@ -85,6 +96,13 @@ pwgui-gui            # or: python -m pwgui.gui
   Families** shows what the library covers. **Download Files…** gets a family's pseudopotentials
   from its publisher (Materials Cloud, pseudo-dojo.org) and adds them to the library. PWGui itself
   ships family metadata only.
+- The setup dialog's **Properties** page adds a band structure, DOS, PDOS, densities, ELF or a
+  slab's work function to the calculation. They run with it as one workflow, and the preview shows
+  one tab per step. The monitor lists the steps with their state, time and result.
+- **Analysis → Band Structure / Density of States** plots the bands next to the DOS (or the DOS
+  alone, by element, site or orbital), with the gap marked, spin up and down, and every value in a
+  table or CSV. **Analysis → Volumetric Data** shows densities and ELF as isosurfaces with a slice
+  plane, and a slab's averaged potential with its work function.
 - The Jobs panel streams pw.x output and shows the energy when the run is done. **Monitor** (or a
   double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
   their thresholds, the current geometry, and the same data as tables.

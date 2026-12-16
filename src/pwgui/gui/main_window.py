@@ -121,6 +121,13 @@ def _step_record_message(record: CalculationRecord) -> str:
 
 #: workflow step kinds whose results the band and DOS document shows
 ELECTRONIC_KINDS = frozenset({"bands", "dos", "projwfc"})
+
+
+def tab_label(text: str) -> str:
+    """``text`` for a tab: a lone & would mark a shortcut (and vanish), so it is doubled."""
+    return text.replace("&", "&&")
+
+
 VOLUME_KINDS = frozenset({"pp"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
@@ -587,7 +594,7 @@ class MainWindow(QMainWindow):
         doc.structure_changed.connect(lambda s, d=doc: self._on_structure_edited(d))
         doc.modified_changed.connect(lambda _m, d=doc: self._on_structure_edited(d))
         label = structure.label or structure.formula
-        index = self.documents.addTab(doc, label)
+        index = self.documents.addTab(doc, tab_label(label))
         self.documents.setTabToolTip(index, source)
         self.documents.setCurrentIndex(index)
         if self.project is not None:
@@ -622,7 +629,7 @@ class MainWindow(QMainWindow):
         doc = MonitorDocument(job, self.job_manager, self)
         doc.results_requested.connect(self.open_job_results)
         doc.step_requested.connect(self.open_workflow_step)
-        index = self.documents.addTab(doc, title or f"Monitor: {job.name}")
+        index = self.documents.addTab(doc, tab_label(title or f"Monitor: {job.name}"))
         self.documents.setTabToolTip(index, str(job.workdir))
         self.documents.setCurrentIndex(index)
         return doc
@@ -672,7 +679,7 @@ class MainWindow(QMainWindow):
                 return
             doc = VolumeDocument(name, workdir, steps, self)
             doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
-            index = self.documents.addTab(doc, f"Volumetric: {name}")
+            index = self.documents.addTab(doc, tab_label(f"Volumetric: {name}"))
             self.documents.setTabToolTip(index, str(workdir))
             self.documents.setCurrentIndex(index)
             if step:
@@ -734,7 +741,7 @@ class MainWindow(QMainWindow):
                 return
             doc = ElectronicDocument(data, workdir, self)
             doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
-            index = self.documents.addTab(doc, f"Bands & DOS: {name}")
+            index = self.documents.addTab(doc, tab_label(f"Bands & DOS: {name}"))
             self.documents.setTabToolTip(index, str(workdir))
             self.documents.setCurrentIndex(index)
 
@@ -764,7 +771,7 @@ class MainWindow(QMainWindow):
         )
         doc.continue_requested.connect(self.continue_relaxation)
         doc.export_requested.connect(self.export_results)
-        index = self.documents.addTab(doc, f"Results: {source.name}")
+        index = self.documents.addTab(doc, tab_label(f"Results: {source.name}"))
         self.documents.setTabToolTip(index, str(source.workdir))
         self.documents.setCurrentIndex(index)
         return doc
@@ -910,13 +917,17 @@ class MainWindow(QMainWindow):
             return []
         return [doc for doc in self.structure_documents() if doc.modified]
 
+    def tab_title(self, widget: QWidget) -> str:
+        """The title a document's tab shows."""
+        return self.documents.tabText(self.documents.indexOf(widget)).replace("&&", "&")
+
     def _on_structure_edited(self, doc: StructureDocument) -> None:
         s = doc.structure
         label = s.label or s.formula
         index = self.documents.indexOf(doc)
         if index >= 0:
             mark = " *" if doc.modified and self.project is not None else ""
-            self.documents.setTabText(index, label + mark)
+            self.documents.setTabText(index, tab_label(label + mark))
         if doc is self.current_structure():
             self.properties.show_structure(s)
             self._update_save_action()

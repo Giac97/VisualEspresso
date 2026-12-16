@@ -223,3 +223,32 @@ def test_monitor_from_jobs_panel_and_project(qtbot, fake_qe, tmp_path, monkeypat
     window.job_manager.stop(job)
     qtbot.waitUntil(lambda: job.finished, timeout=15000)
     window.close_project()
+
+
+def test_output_follows_its_end_unless_scrolled_up(qtbot, replay, tmp_path) -> None:
+    """The output pane shows the newest lines while the run goes on, also when the monitor
+    opens on a job that already printed a lot (before its layout settles); a user who
+    scrolled up stays where they are."""
+    manager, job, first = replay(qtbot, "si-relax.out", "relax", tmp_path / "w", pause_at=400)
+    manager.job_output.connect(manager.record_output)  # as the Jobs panel does
+    qtbot.waitUntil(lambda: len(job.output) >= 400, timeout=20000)  # held there
+    first.dispose()
+    doc = MonitorDocument(job, manager)  # opened on a job with 400 lines of output
+    qtbot.addWidget(doc)
+    doc.resize(900, 700)
+    doc.show()
+    qtbot.waitExposed(doc)
+    bar = doc.output.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0)
+    assert bar.value() == bar.maximum()  # at the end
+    doc._on_output(job, "a new line")
+    assert bar.value() == bar.maximum()  # following it
+    bar.setValue(0)  # the user reads the beginning
+    doc._on_output(job, "another line")
+    assert bar.value() == 0
+    bar.setValue(bar.maximum())  # back at the end: following again
+    doc._on_output(job, "a third line")
+    assert bar.value() == bar.maximum()
+    manager.stop(job)
+    qtbot.waitUntil(lambda: job.finished, timeout=20000)
+    doc.dispose()

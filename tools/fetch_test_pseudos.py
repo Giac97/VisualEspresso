@@ -26,6 +26,10 @@ FILES = {
     "Fe.pbe-spn-kjpaw_psl.0.2.1.UPF": (
         "9bd9be733c96fa58b1b3ae483036107f9cd2ad7f0301c0ec627472293734590b"
     ),
+    #: pinned 2026-12-16 (M2 WP10: the Al(111) work function)
+    "Al.pbe-n-kjpaw_psl.1.0.0.UPF": (
+        "450c947cbbf30c33a5a77685bbe9a270947816f8a93837c02c749d0ee4e3ab4a"
+    ),
 }
 
 

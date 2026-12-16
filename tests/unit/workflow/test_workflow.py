@@ -241,10 +241,15 @@ def test_plan_from_options_carries_the_dos_settings(lib) -> None:
         assert "deltae = 0.05" in text.lower()
         degauss = next(ln for ln in text.splitlines() if "degauss" in ln)
         assert float(degauss.split("=")[1].replace("d", "e")) == pytest.approx(0.1 / RY_EV)
-    # defaults leave the programs' own values (and the recipes as they were)
+    # by default a 0.05 eV step (dos.x's own 0.01 eV made its tetrahedron DOS slow)
     plain = plan_from_options(calc_for(lib), CalcOptions(properties=("dos",)))
-    assert dict(plain.step("dos").options) == {}
-    assert "DeltaE" not in (render_all(plain)["dos"].text or "")
+    assert dict(plain.step("dos").options) == {"dos_step_ev": 0.05}
+    assert "deltae = 0.05" in (render_all(plain)["dos"].text or "").lower()
+    # None keeps the program's default, as recipes made before WP10 do
+    own = PostOptions(dos_step_ev=None)
+    native = plan_from_options(calc_for(lib), CalcOptions(properties=("dos",), post=own))
+    assert dict(native.step("dos").options) == {}
+    assert "DeltaE" not in (render_all(native)["dos"].text or "")
 
 
 def test_work_function_axis_from_post_options(lib) -> None:

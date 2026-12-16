@@ -289,7 +289,13 @@ class MonitorDocument(QWidget):
         self.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.output.setAccessibleName("pw.x output")
         self.output.setPlainText("\n".join(job.output))
-        self.output.moveCursor(QTextCursor.MoveOperation.End)  # follow the output from its end
+        self.output.moveCursor(QTextCursor.MoveOperation.End)
+        # Follow the output's end until the user scrolls up (and again once they are back).
+        # The range also grows when the layout settles or lines arrive: stay at its end then.
+        self._following = True
+        bar = self.output.verticalScrollBar()
+        bar.valueChanged.connect(self._on_scrolled)
+        bar.rangeChanged.connect(self._on_output_range)
         self.steps_table = _table(STEP_COLUMNS, "Ionic steps", self)
         self.scf_table = _table(SCF_COLUMNS, "Current SCF", self)
         self.tabs = QTabWidget(self)
@@ -330,6 +336,13 @@ class MonitorDocument(QWidget):
     def _on_changed(self, job: Job) -> None:
         if job is self.job:
             self.refresh()
+
+    def _on_scrolled(self, value: int) -> None:
+        self._following = value >= self.output.verticalScrollBar().maximum()
+
+    def _on_output_range(self, _low: int, high: int) -> None:
+        if self._following:
+            self.output.verticalScrollBar().setValue(high)
 
     def _on_output(self, job: Job, line: str) -> None:
         if job is self.job:

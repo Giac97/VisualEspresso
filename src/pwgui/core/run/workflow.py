@@ -62,8 +62,9 @@ from pwgui.errors import PwguiError, RunError, ValidationError
 WORKFLOW_FILE = "workflow.json"
 STEPS_DIR = "steps"
 StepState = Literal["pending", "running", "done", "failed", "cancelled", "timeout", "skipped"]
-#: programs that run serially whatever the spec (dos.x does its work on one process)
-SERIAL_PROGRAMS = frozenset({"dos.x"})
+#: programs that run serially whatever the spec. None today: dos.x divides its tetrahedra
+#: over the ranks (identical output, checked with QE 7.5 on 1 and 2 ranks, with pools too)
+SERIAL_PROGRAMS: frozenset[str] = frozenset()
 #: files a copied outdir leaves out: wavefunctions and mixing history (decision D3)
 _NOT_COPIED = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*")
 

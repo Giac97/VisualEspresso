@@ -331,8 +331,14 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         scatter = pg.ScatterPlotItem([p[0] for p in points], [p[1] for p in points], size=9)
         item.addItem(scatter)
         texts = []
+        xs = [x for c, _ in self._curves for x in np.asarray(c.xs, dtype=float).ravel()]
+        finite = [x for x in xs if math.isfinite(x)]
+        lo, hi = (min(finite), max(finite)) if finite else (0.0, 0.0)
         for (x, y), label in zip(points, labels, strict=False):
-            text = pg.TextItem(label, anchor=(0.5, 1.3))
+            # centered above its point, except at the curves' ends: inward, so it isn't cut
+            edge = 0.05 * (hi - lo)
+            ax = 0.0 if x <= lo + edge else 1.0 if x >= hi - edge else 0.5
+            text = pg.TextItem(label, anchor=(ax, 1.3))
             text.setPos(x, y)
             item.addItem(text, ignoreBounds=True)
             texts.append(text)
@@ -344,6 +350,14 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
 
     def points(self) -> dict[str, list[tuple[float, float]]]:
         return {name: list(pts) for name, (pts, _, _) in self._points.items()}
+
+    def point_anchors(self) -> dict[str, list[tuple[float, float]]]:
+        """Where each label sits relative to its point (pyqtgraph anchors: (0.5, y) centered,
+        (0, y) to the right, (1, y) to the left)."""
+        return {
+            name: [(float(t.anchor.x()), float(t.anchor.y())) for t in texts]
+            for name, (_, _, texts) in self._points.items()
+        }
 
     def point_labels(self) -> dict[str, list[str]]:
         return {

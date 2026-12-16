@@ -78,6 +78,7 @@ from pwgui.core.qe.kpath import KPathError, kpath, pretty_label
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.options import (
     DEFAULT_DEGAUSS_EV,
+    DEFAULT_DOS_STEP_EV,
     PRECISION_LEVELS,
     PROPERTIES,
     CalcOptions,
@@ -767,8 +768,12 @@ class CalculationSetupDialog(QDialog):
             "A value broadens every state by a Gaussian of that width."
         )
         self._field(form, "Gaussian broadening (eV)", self.dos_broadening)
-        self.dos_step = _dspin(0.0, 1.0, 0.0, 0.005, 3, self)
-        self.dos_step.setSpecialValueText("Default (0.01 eV)")
+        self.dos_step = _dspin(0.0, 1.0, DEFAULT_DOS_STEP_EV, 0.005, 3, self)
+        self.dos_step.setSpecialValueText("Program default (0.01 eV)")
+        self.dos_step.setToolTip(
+            "Energy step of dos.x and projwfc.x. A finer step costs time: dos.x's tetrahedron "
+            "DOS grows with the number of energies."
+        )
         self._field(form, "Energy step (eV)", self.dos_step)
         column.addLayout(form)
         self.dos_form = form

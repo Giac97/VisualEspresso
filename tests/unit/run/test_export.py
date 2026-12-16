@@ -240,7 +240,7 @@ def test_workflow_deck_contents_and_round_trip(lib, tmp_path) -> None:
     script = (deck / "run.sh").read_text()
     assert subprocess.run(["bash", "-n", str(deck / "run.sh")], check=False).returncode == 0
     assert "copy_outdir scf bands ./out && run_step bands" in script
-    assert 'run_step dos "$DOS" dos.in dos.out 0' in script  # dos.x runs serially
+    assert 'run_step dos "$DOS" dos.in dos.out 1' in script  # dos.x runs on the ranks too
     assert "DOS=${DOS:-${BIN:+$BIN/}dos.x}" in script
     assert "NK=${NK:-2}" in script
     slurm = (deck / "job.slurm").read_text()
@@ -301,7 +301,7 @@ def test_workflow_run_sh_runs_steps_and_skips_after_failure(lib, tmp_path, fake_
     assert (steps / "density" / "pwgui.plot0.cube").is_file()
     assert (steps / "bands" / "out" / "pwgui.save" / "data-file-schema.xml").is_file()
     assert (steps / "scf" / "mpirun.txt").read_text().startswith("mpirun: -np 2 ")
-    assert not (steps / "dos" / "mpirun.txt").exists()
+    assert (steps / "dos" / "mpirun.txt").read_text().startswith("mpirun: -np 2 ")
 
     again = export_workflow_deck(si_workflow(lib), tmp_path / "again", config=cfg)
     failing = subprocess.run(

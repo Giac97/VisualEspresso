@@ -77,6 +77,20 @@ def _script(path: Path, body: str) -> Path:
     return path
 
 
+def replay_steps(output: str) -> str:
+    """The shell lines of ``PWGUI_FAKE_STEPS`` (see :func:`fake_qe`) for a program whose
+    output file is ``output``."""
+    return f"""if [ -n "$PWGUI_FAKE_STEPS" ]; then
+  src="$PWGUI_FAKE_STEPS/$(basename "$PWD")"
+  test -f "$src/{output}" || {{ echo "no recorded step in $src" >&2; exit 6; }}
+  (cd "$src" && find . -type f ! -name '*.in' ! -name '*.out') | while IFS= read -r f; do
+    mkdir -p "$(dirname "$f")" && cp "$src/$f" "$f"
+  done
+  cat "$src/{output}"
+  exit 0
+fi"""
+
+
 @pytest.fixture
 def fake_qe(tmp_path) -> Path:
     """A bin directory with fake ``pw.x`` and ``mpirun`` scripts (POSIX). ``PWGUI_FAKE`` selects
@@ -89,7 +103,11 @@ def fake_qe(tmp_path) -> Path:
     Workflows: fake ``dos.x``, ``projwfc.x`` and ``pp.x`` check that their input names an existing
     ``outdir`` and write the files it names. ``PWGUI_FAKE_FAIL`` crashes, and ``PWGUI_FAKE_HOLD``
     holds for 30 s, the runs it names: a pw.x ``calculation`` (``nscf``) or a program
-    (``dos.x``). pw.x ``bands``/``nscf`` runs fail without their parent's charge density."""
+    (``dos.x``). pw.x ``bands``/``nscf`` runs fail without their parent's charge density.
+
+    ``PWGUI_FAKE_STEPS=<dir>`` replays real workflow runs: every program prints the output of
+    the step it runs as (``<dir>/<step>/<program>.out``, the step being its directory's name)
+    and copies that step's other files except inputs (the ``post_run`` fixtures' layout)."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -105,6 +123,7 @@ case "$calc" in bands|nscf)
 esac
 if [ "$PWGUI_FAKE_HOLD" = "$calc" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$calc" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
+{replay_steps("pw.out")}
 case "$PWGUI_FAKE" in
   replay:*)
     n=0
@@ -156,6 +175,7 @@ input="$2"
 test -f "$input" || {{ echo "no input $input" >&2; exit 3; }}
 if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
+{replay_steps(program.removesuffix(".x") + ".out")}
 echo "     Program $prog v.7.5 starts on"
 outdir=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$input")
 test -f "$outdir/pwgui.save/data-file-schema.xml" || {{ echo "no data in $outdir" >&2; exit 4; }}
