@@ -272,7 +272,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M2 | **Electronic structure** | Workflow engine v1; bands (ASE `bandpath`), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance. See [`docs/implementation/M2.md`](docs/implementation/M2.md). | 4–6 |
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
-| M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands | 8–12 |
+| M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 8–12 |
 | M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets; comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
@@ -571,6 +571,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       Both milestones grow (8–12 and 12–17 weeks).
     - **GW-ready preset:** GW and BSE pick a norm-conserving PseudoDojo family by default.
     - **netCDF is an optional extra;** the core reads Yambo's text outputs.
+33. **M5 design (2026-12-16),** detailed in [`docs/implementation/M5.md`](docs/implementation/M5.md):
+    - **Scans are variant steps** of one workflow (strained or scaled cells, other cutoffs or
+      k-meshes), run one after another on all ranks.
+    - **Strained cells relax their ions:** without it Si's C44 is 33 % too high (measured).
+    - **Elastic constants in the standardized conventional frame,** with only the strain
+      patterns its Laue class needs.
+    - **Convergence thresholds per precision level;** fits in core with numpy.
+    - **One-shot hp.x U** by default (self-consistent U optional; no V).
+    - **External codes are found, never installed.** Environ only if a release supports QE 7.5
+      (else M6); critic2 left out, Bader covers charges.
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

@@ -7,11 +7,13 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Milestones M0–M3 are done ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md),
-  builders and databases), except the first CI run on GitHub. No next milestone is planned yet
-  (M4, remote execution, is deferred; PLAN §5 lists M5 next). Before starting one, write its plan
-  as `docs/implementation/M<n>.md` and follow it; if the implementation has to deviate, update the
-  plan in the same change.
+- Current milestone: **M5, Mechanical and thermodynamic properties; first codes on QE**
+  (scans as variant steps, convergence, EOS, elastic constants, hp.x U, code registry, Wannier90,
+  optics, Bader, BoltzTraP2, Environ). Its plan is [`docs/implementation/M5.md`](docs/implementation/M5.md).
+  Follow its work-package order and its decisions; if the implementation has to deviate, update
+  the plan in the same change. M0–M3 ([`M0.md`](docs/implementation/M0.md) …
+  [`M3.md`](docs/implementation/M3.md)) are done, except the first CI run on GitHub. M4 (remote
+  execution) is deferred.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 
