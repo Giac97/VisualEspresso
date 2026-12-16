@@ -141,6 +141,7 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
         "DOS / PDOS",
         "Charge Density / ELF",
         "Work Function",
+        "Hubbard U (hp.x)",
     }
     window.workflow_actions["DOS / PDOS"].trigger()
     window.workflow_actions["Band Structure"].trigger()

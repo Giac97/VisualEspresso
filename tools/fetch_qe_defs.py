@@ -31,6 +31,7 @@ FILES = {
     "bands": "PP/Doc/INPUT_BANDS.def",
     "dos": "PP/Doc/INPUT_DOS.def",
     "projwfc": "PP/Doc/INPUT_PROJWFC.def",
+    "hp": "HP/Doc/INPUT_HP.def",
 }
 
 

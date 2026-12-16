@@ -27,7 +27,7 @@ WORKFLOW_FORMAT = 2
 #: formats this version reads (1 is format 2 without variants and studies)
 READ_FORMATS = frozenset({1, 2})
 
-StepKind = Literal["pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp"]
+StepKind = Literal["pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp", "hp"]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
 
@@ -41,6 +41,7 @@ PROGRAMS: Mapping[StepKind, str] = {
     "dos": "dos.x",
     "projwfc": "projwfc.x",
     "pp": "pp.x",
+    "hp": "hp.x",  # Hubbard U by linear response; writes its own files into the parent's outdir
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other

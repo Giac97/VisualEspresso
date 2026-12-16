@@ -24,7 +24,7 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
-from pwgui.core.qe import dipole
+from pwgui.core.qe import dipole, hp
 from pwgui.core.qe.fortran import format_value
 from pwgui.core.qe.kpath import DEFAULT_PATH_DENSITY
 from pwgui.core.qe.kpoints import (
@@ -58,7 +58,9 @@ CellFreedom = Literal["all", "ibrav", "shape", "volume", "2Dxy"]
 #: what a workflow computes after the SCF (core.workflow.recipes.plan_workflow)
 DipoleMode = Literal["auto", "on", "off"]
 DIPOLE_MODES: tuple[str, ...] = ("auto", "on", "off")
-Property = Literal["bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function"]
+Property = Literal[
+    "bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u"
+]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 #: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
 StudyKind = Literal["convergence", "eos", "elastic"]
@@ -165,6 +167,9 @@ class PostOptions:
     dos_broadening_ev: float | None = None
     #: cell axis (0, 1, 2) across the slab for the work function; None: the widest vacuum
     work_function_axis: int | None = None
+    #: hp.x (Hubbard U): q-point spacing (Å⁻¹ with 2π) and its conv_thr_chi
+    hp_q_spacing: float = hp.DEFAULT_Q_SPACING
+    hp_conv_thr_chi: float = hp.DEFAULT_CONV_THR_CHI
 
 
 @dataclass(frozen=True)

@@ -115,10 +115,12 @@ def fake_qe(tmp_path) -> Path:
     ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default, writing the XML named by
     ``PWGUI_FAKE_XML`` (default: the Si SCF XML).
 
-    Workflows: fake ``dos.x``, ``projwfc.x`` and ``pp.x`` check that their input names an existing
-    ``outdir`` and write the files it names. ``PWGUI_FAKE_FAIL`` crashes, and ``PWGUI_FAKE_HOLD``
-    holds for 30 s, the runs it names: a pw.x ``calculation`` (``nscf``) or a program
-    (``dos.x``). pw.x ``bands``/``nscf`` runs fail without their parent's charge density.
+    Workflows: fake ``dos.x``, ``projwfc.x``, ``pp.x`` and ``hp.x`` check that their input names
+    an existing ``outdir`` and write the files it names (hp.x: ``<prefix>.Hubbard_parameters.dat``,
+    a copy of ``PWGUI_FAKE_HP_DAT``, default the real bcc Fe table in ``tests/data/qe/hp``).
+    ``PWGUI_FAKE_FAIL`` crashes, and ``PWGUI_FAKE_HOLD`` holds for 30 s, the runs it names: a
+    pw.x ``calculation`` (``nscf``) or a program (``dos.x``). pw.x ``bands``/``nscf`` runs fail
+    without their parent's charge density.
 
     ``PWGUI_FAKE_STEPS=<dir>`` replays real workflow runs: every program prints the output of
     the step it runs as (``<dir>/<step>/<program>.out``, the step being its directory's name)
@@ -181,7 +183,8 @@ echo "     JOB DONE."
         'shift 2\nexec "$@"\n',
     )
     _script(d / "prterun", "exit 0\n")
-    for program in ("dos.x", "projwfc.x", "pp.x"):
+    hp_dat = DATA / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
+    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x"):
         _script(
             d / program,
             f"""prog={program}
@@ -199,6 +202,10 @@ for f in $(sed -n "s/^ *\\(fildos\\|filband\\|fileout\\) *= *'\\(.*\\)'.*/\\2/p"
 done
 pdos=$(sed -n "s/^ *filpdos *= *'\\(.*\\)'.*/\\1/p" "$input")
 if [ -n "$pdos" ]; then echo fake > "$pdos.pdos_tot"; fi
+if [ "$prog" = hp.x ]; then
+  prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
+  cp "${{PWGUI_FAKE_HP_DAT:-{hp_dat}}}" "$prefix.Hubbard_parameters.dat"
+fi
 echo "     JOB DONE."
 """,
         )

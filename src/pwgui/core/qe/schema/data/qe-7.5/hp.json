@@ -1,0 +1,353 @@
+{
+ "cards": [],
+ "intro": "Input data format: { } = optional, [ ] = it depends, # = comment\n\nStructure of the input data:\n===============================================================================\n\n&INPUTHP\n   ...\n/",
+ "namelists": [
+  {
+   "name": "INPUTHP",
+   "variables": [
+    {
+     "default": "pwscf",
+     "default_text": "'pwscf'",
+     "info": "Prepended to input/output filenames; must be the same\nused in the calculation of unperturbed system.",
+     "kind": "scalar",
+     "name": "prefix",
+     "namelist": "INPUTHP",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "value of the ESPRESSO_TMPDIR environment variable if set;\n@br current directory ('./') otherwise",
+     "info": "Directory containing input, output, and scratch files;\nmust be the same as specified in the calculation of\nthe unperturbed system.",
+     "kind": "scalar",
+     "name": "outdir",
+     "namelist": "INPUTHP",
+     "type": "CHARACTER"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "info": "= 1 : minimal output\n= 2 : as above + symmetry matrices, final response\n      matrices chi0 and chi1 and their inverse matrices,\n      full U matrix\n= 3 : as above + various detailed info about the NSCF\n      calculation at k and k+q\n= 4 : as above + response occupation matrices at every\n      iteration and for every q point in the star",
+     "kind": "scalar",
+     "name": "iverbosity",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": 10000000.0,
+     "default_text": "1.d7",
+     "info": "Maximum allowed run time before the job stops smoothly.",
+     "kind": "scalar",
+     "name": "max_seconds",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default_text": "1,1,1",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset).\nSame meaning as for nk1, nk2, nk3 in the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq1",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "1,1,1",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset).\nSame meaning as for nk1, nk2, nk3 in the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq2",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "1,1,1",
+     "info": "Parameters of the Monkhorst-Pack grid (no offset).\nSame meaning as for nk1, nk2, nk3 in the input of pw.x.",
+     "kind": "scalar",
+     "name": "nq3",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. then the HP code will skip the equivalence\nanalysis of q points, and thus the full grid of q points\nwill be used. Otherwise the symmetry is used to determine\nequivalent q points (star of q), and then perform\ncalculations only for inequivalent q points.",
+     "kind": "scalar",
+     "name": "skip_equivalence_q",
+     "namelist": "INPUTHP",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. determines the number of perturbations\n(i.e. which atoms will be perturbed) and exits smoothly\nwithout performing any calculation. For DFT+U+V, it also\ndetermines the indices of inter-site couples.",
+     "kind": "scalar",
+     "name": "determine_num_pert_only",
+     "namelist": "INPUTHP",
+     "see": [
+      "find_atpert"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. determines the number of q points\nfor a given perturbed atom and exits smoothly.\nThis keyword can be used only if perturb_only_atom\nis set to .true.",
+     "kind": "scalar",
+     "name": "determine_q_mesh_only",
+     "namelist": "INPUTHP",
+     "see": [
+      "perturb_only_atom"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "info": "Method for searching of atoms which must be perturbed.\n1 = Find how many inequivalent Hubbard atoms there are\n    by analyzing unperturbed occupations.\n2 = Find how many Hubbard atoms to perturb based on\n    how many different Hubbard atomic types there are.\n    Warning: atoms which have the same type but which\n    are inequivalent by symmetry or which have different\n    occupations will not be distinguished in this case\n    (use option 1 or 3 instead).\n3 = Find how many inequivalent Hubbard atoms\n    there are using symmetry. Atoms which have the\n    same type but are not equivalent by symmetry will\n    be distinguished in this case.\n4 = Perturb all Hubbard atoms (the most expensive option)",
+     "kind": "scalar",
+     "name": "find_atpert",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": 5e-05,
+     "default_text": "5.D-5",
+     "info": "Threshold for a comparison of unperturbed occupations\nwhich is needed for the selection of atoms which must\nbe perturbed. Can be used only when find_atpert = 1.",
+     "kind": "scalar",
+     "name": "docc_thr",
+     "namelist": "INPUTHP",
+     "refs": [
+      "find_atpert"
+     ],
+     "type": "REAL"
+    },
+    {
+     "default_text": "skip_type(i) = .false.",
+     "end": [
+      "ntyp"
+     ],
+     "info": "skip_type(i), where i runs over types of atoms.\nIf skip_type(i)=.true. then no linear-response\ncalculation will be performed for the i-th atomic type:\nin this case equiv_type(i) must be specified, otherwise\nthe HP code will stop. This option is useful if the\nsystem has atoms of the same type but opposite spin\npollarizations (anti-ferromagnetic case).\nThis keyword cannot be used when find_atpert = 1.",
+     "kind": "array",
+     "name": "skip_type",
+     "namelist": "INPUTHP",
+     "refs": [
+      "equiv_type",
+      "find_atpert"
+     ],
+     "see": [
+      "equiv_type"
+     ],
+     "start": [
+      "1"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default_text": "equiv_type(i) = 0",
+     "end": [
+      "ntyp"
+     ],
+     "info": "equiv_type(i), where i runs over types of atoms.\nequiv_type(i)=j, will make type i equivalent to type j\n(useful when nspin=2). Such a merging of types is done\nonly at the post-processing stage.\nThis keyword cannot be used when find_atpert = 1.",
+     "kind": "array",
+     "name": "equiv_type",
+     "namelist": "INPUTHP",
+     "refs": [
+      "find_atpert"
+     ],
+     "see": [
+      "skip_type"
+     ],
+     "start": [
+      "1"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "perturb_only_atom(i) = .false.",
+     "end": [
+      "ntyp"
+     ],
+     "info": "If perturb_only_atom(i)=.true. then only the i-th\natom will be perturbed and considered in the run.\nThis variable is useful when one wants to split\nthe whole calculation on parts.\n\nNote: this variable has a higher priority than skip_type.",
+     "kind": "array",
+     "name": "perturb_only_atom",
+     "namelist": "INPUTHP",
+     "refs": [
+      "skip_type"
+     ],
+     "see": [
+      "compute_hp"
+     ],
+     "start": [
+      "1"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "info": "Computes only the q points from start_q to last_q.\n\nIMPORTANT: start_q must be smaller or equal to\nthe total number of q points found.",
+     "kind": "scalar",
+     "name": "start_q",
+     "namelist": "INPUTHP",
+     "refs": [
+      "last_q"
+     ],
+     "see": [
+      "last_q",
+      "sum_pertq"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "number of q points",
+     "info": "Computes only the q points from start_q to last_q.\n\nIMPORTANT: last_q must be smaller or equal to\nthe total number of q points found.",
+     "kind": "scalar",
+     "name": "last_q",
+     "namelist": "INPUTHP",
+     "refs": [
+      "start_q"
+     ],
+     "see": [
+      "start_q",
+      "sum_pertq"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If it is set to .true. then the HP code will collect\npieces of the response occupation matrices for all\nq points. This variable should be used only when\nstart_q, last_q and perturb_only_atom are used.",
+     "kind": "scalar",
+     "name": "sum_pertq",
+     "namelist": "INPUTHP",
+     "refs": [
+      "start_q",
+      "last_q",
+      "perturb_only_atom"
+     ],
+     "see": [
+      "start_q",
+      "last_q",
+      "perturb_only_atom"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If it is set to .true. then the HP code will collect\npieces of the chi0 and chi matrices (which must have\nbeen produced in previous runs) and then compute\nHubbard parameters. The HP code will look for files\ntmp_dir/HP/prefix.chi.i.dat. Note that all files\nprefix.chi.i.dat (where i runs over all perturbed\natoms) must be placed in one folder tmp_dir/HP/.\ncompute_hp=.true. must be used only when the\ncalculation was parallelized over perturbations.",
+     "kind": "scalar",
+     "name": "compute_hp",
+     "namelist": "INPUTHP",
+     "see": [
+      "perturb_only_atom"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 1e-05,
+     "default_text": "1.D-5",
+     "info": "Convergence threshold for the response function chi,\nwhich is defined as a trace of the response\noccupation matrix.",
+     "kind": "scalar",
+     "name": "conv_thr_chi",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": 1e-14,
+     "default_text": "1.D-14",
+     "info": "Initial threshold for the solution of the linear\nsystem (first iteration). Needed to converge the\nbare (non-interacting) response function chi0.\nThe specified value will be multiplied by the\nnumber of electrons in the system.",
+     "kind": "scalar",
+     "name": "thresh_init",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": 1e-11,
+     "default_text": "1.D-11",
+     "info": "Threshold for the convergence of eigenvalues during\nthe iterative diagonalization of the Hamiltonian in\nthe non-self-consistent-field (NSCF) calculation at\nk and k+q points. Note, this quantity is NOT extensive.",
+     "kind": "scalar",
+     "name": "ethr_nscf",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": 100,
+     "default_text": "100",
+     "info": "Maximum number of iterations in the iterative\nsolution of the linear-response Kohn-Sham equations.",
+     "kind": "scalar",
+     "name": "niter_max",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default_text": "alpha_mix(1)=0.3",
+     "info": "Mixing parameter (for the i-th iteration) for updating\nthe response SCF potential using the modified Broyden\nmethod. See: D.D. Johnson, PRB 38, 12807 (1988).",
+     "kind": "scalar",
+     "name": "alpha_mix(i)",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": 4,
+     "default_text": "4",
+     "info": "Number of iterations used in potential mixing\nusing the modified Broyden method. See:\nD.D. Johnson, PRB 38, 12807 (1988).",
+     "kind": "scalar",
+     "name": "nmix",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": 6,
+     "default_text": "6",
+     "info": "Number of nearest neighbors of every Hubbard atom which\nwill be considered when writting Hubbard V parameters to\nthe file parameters.out, which can be used in the\nsubsequent DFT+U+V calculation. This keyword is used only\nfor DFT+U+V (post-processing stage).",
+     "kind": "scalar",
+     "name": "num_neigh",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": 2,
+     "default_text": "2",
+     "info": "Minimum value of the orbital quantum number of the Hubbard\natoms starting from which (and up to the maximum l in the\nsystem) Hubbard V will be written to the file parameters.out.\nlmin refers to the orbital quantum number of the atom\ncorresponding to the first site-index in Hubbard_V(:,:,:).\nThis keyword is used only for DFT+U+V and only\nin the post-processing stage. Example: lmin=1 corresponds to\nwriting to file V between e.g. oxygen (with p states) and its\nneighbors, and including V between transition metals (with d\nstates) and their neighbors. Instead, when lmin=2 only the\nlatter will be written to parameters.out.",
+     "kind": "scalar",
+     "name": "lmin",
+     "namelist": "INPUTHP",
+     "type": "INTEGER"
+    },
+    {
+     "default": 100.0,
+     "default_text": "100.D0",
+     "info": "Maximum distance (in Bohr) between two atoms to search\nneighbors (used only at the postprocessing step for\nDFT+U+V). This keyword is useful when there\nare e.g. defects in the system.",
+     "kind": "scalar",
+     "name": "rmax",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": 0.0006,
+     "default_text": "6.D-4",
+     "info": "Threshold (in Bohr) for comparing inter-atomic distances\nwhen reconstructing the missing elements of the response\nsusceptibility in the post-processing step.",
+     "kind": "scalar",
+     "name": "dist_thr",
+     "namelist": "INPUTHP",
+     "type": "REAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "If .true. the metallic response term at q=0 is ignored\n(i.e. the last term in Eq. (22) in PRB 103, 045141 (2021)).\nThis is useful for magnetic insulators to avoid the divergence\nof the calculation.",
+     "kind": "scalar",
+     "name": "no_metq0",
+     "namelist": "INPUTHP",
+     "type": "LOGICAL"
+    }
+   ]
+  }
+ ],
+ "package": "PWscf",
+ "program": "hp.x",
+ "qe_version": "7.5",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_HP.def",
+  "sha256": "3dbe914a8dc69dd8a8d0b3481f168ecaf11dae3deadf918b2b25f6c2cb3fc7e7"
+ }
+}

@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
+from pwgui.core.qe.hp import read_hubbard_parameters
 from pwgui.core.qe.kpath import KPath
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.structure.model import element_of_kind
@@ -135,6 +136,8 @@ def analyze_step(
         return _pdos(stepdir, step, kinds, steps, entries)
     if step.kind == "pp":
         return _pp(stepdir, step, steps, entries)
+    if step.kind == "hp":
+        return _hp(stepdir)
     return None
 
 
@@ -204,6 +207,17 @@ def _dos(stepdir: Path) -> dict[str, Any]:
     if dos.fermi_ev is not None and dos.energies_ev[0] <= dos.fermi_ev <= dos.energies_ev[-1]:
         at_fermi = [float(np.interp(dos.fermi_ev, dos.energies_ev, d)) for d in dos.dos]
     return {"kind": "dos", "nspin": dos.nspin, "fermi_ev": dos.fermi_ev, "dos_at_fermi": at_fermi}
+
+
+def _hp(stepdir: Path) -> dict[str, Any]:
+    result = read_hubbard_parameters(stepdir)
+    write_step_results(stepdir, "hubbard", {"sites": result.to_json()})
+    manifolds = {s.kind: s.manifold for s in result.sites}
+    return {
+        "kind": "hubbard",
+        "u": [[kind, manifolds[kind], u] for kind, u in result.u_by_kind().items()],
+        "split": result.split_kinds(),
+    }
 
 
 def _pdos(
@@ -348,6 +362,10 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
     if kind == "pdos":
         spilling = analysis.get("spilling")
         return f"spilling {spilling:.4f}" if spilling is not None else ""
+    if kind == "hubbard":
+        return "U " + ", ".join(
+            f"{k}-{m} {u:.2f} eV" if m else f"{k} {u:.2f} eV" for k, m, u in analysis.get("u", [])
+        )
     if kind == "work_function":
         sides = analysis.get("sides") or {}
         if sides:

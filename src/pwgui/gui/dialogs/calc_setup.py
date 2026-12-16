@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -75,6 +77,7 @@ from pwgui.core.qe.families import (
     with_recommended_cutoffs,
 )
 from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.hp import default_manifolds, q_mesh
 from pwgui.core.qe.kpath import KPathError, kpath, pretty_label
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.options import (
@@ -149,7 +152,15 @@ PROPERTY_TEXT: dict[Property, str] = {
     "spin_density": "Spin density (cube file)",
     "elf": "Electron localization function (cube file)",
     "work_function": "Work function of a slab (electrostatic potential, cube file)",
+    "hubbard_u": "Hubbard U of the DFT+U manifolds by linear response (hp.x)",
 }
+#: hp.x conv_thr_chi choices
+CHI_THRESHOLDS = [
+    (1e-5, "1e-5 (hp.x default)"),
+    (1e-6, "1e-6"),
+    (1e-7, "1e-7"),
+    (1e-8, "1e-8 (QE's examples)"),
+]
 RELAX_TYPES = {"relax", "vc-relax"}
 #: calculation types that are a scan of an SCF (CalcOptions.study)
 STUDY_TYPES: dict[str, StudyKind] = {
@@ -307,7 +318,12 @@ class CalculationSetupDialog(QDialog):
         self._step_previews: dict[str, QPlainTextEdit] = {}
         self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
-        self.resize(1260, 780)
+        screen = QGuiApplication.primaryScreen()
+        room = screen.availableGeometry().size() if screen is not None else None
+        width, height = 1260, 780
+        if room is not None:  # never larger than the screen
+            width, height = min(width, room.width() - 40), min(height, room.height() - 60)
+        self.resize(width, height)
         self._issue_labels: dict[str, QLabel] = {}
 
         # Section sidebar + stacked pages: scales to many sections without tab overflow.
@@ -415,7 +431,8 @@ class CalculationSetupDialog(QDialog):
 
     @staticmethod
     def _page(*widgets: QWidget | QFormLayout) -> QWidget:
-        # Forms keep a readable width instead of stretching across wide dialogs.
+        """A section: its forms at a readable width, scrolling when taller than the dialog (the
+        dialog would otherwise be as tall as its tallest section, and leave the screen)."""
         page = QWidget()
         content = QWidget(page)
         content.setMaximumWidth(PAGE_MAX_WIDTH)
@@ -431,7 +448,12 @@ class CalculationSetupDialog(QDialog):
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(content, 0, Qt.AlignmentFlag.AlignLeft)
-        return page
+        scroll = QScrollArea()
+        scroll.setWidget(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        return scroll
 
     @staticmethod
     def _note(text: str) -> QLabel:
@@ -590,8 +612,9 @@ class CalculationSetupDialog(QDialog):
         column.addWidget(
             self._note(
                 "No default U values: U depends on the projectors, the pseudopotentials and the "
-                "code, so values from other studies or codes are not transferable. Use a value "
-                "computed for this setup (hp.x linear response arrives in M5)."
+                "code, so values from other studies or codes are not transferable. Compute U "
+                "for this setup: tick Hubbard U in Properties (rows with U = 0 compute it from "
+                "the plain functional)."
             )
         )
         self.hubbard_box.toggled.connect(lambda _on: self._timer.start())
@@ -912,11 +935,40 @@ class CalculationSetupDialog(QDialog):
         self._field(form, "Slab normal along", self.wf_axis)
         column.addLayout(form)
         self.wf_form = form
+
+        hubbard = QGroupBox("Hubbard U")
+        column = QVBoxLayout(hubbard)
+        self._property_check(column, "hubbard_u")
+        form = QFormLayout()
+        self.hp_q_spacing = _dspin(0.1, 5.0, defaults.hp_q_spacing, 0.1, 2, self)
+        self.hp_q_spacing.setToolTip(
+            "The q-point mesh is the supercell that isolates a perturbed atom: its images are "
+            "about 2π/spacing apart. Converge it like the k-points."
+        )
+        self._field(form, "q-point spacing (Å⁻¹)", self.hp_q_spacing)
+        self.hp_q_mesh = QLabel(self)
+        self._field(form, "q-point mesh", self.hp_q_mesh)
+        self.hp_conv_thr_chi = QComboBox(self)
+        for value, text in CHI_THRESHOLDS:
+            self.hp_conv_thr_chi.addItem(text, value)
+        self._select(self.hp_conv_thr_chi, defaults.hp_conv_thr_chi)
+        self._field(form, "Response threshold (conv_thr_chi)", self.hp_conv_thr_chi)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "U is computed for the manifolds listed in Hamiltonian → DFT+U. Ticking this "
+                "with none listed adds the d and f manifolds there with U = 0 (U of the plain "
+                "functional); edit them to choose others. The SCF lists the Hubbard atoms "
+                "first and converges to 1e-10 Ry, as hp.x needs."
+            )
+        )
+        self.hp_form = form
         return self._page(
             bands,
             dos,
             densities,
             surface,
+            hubbard,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1207,6 +1259,7 @@ class CalculationSetupDialog(QDialog):
         for check in self.property_checks.values():
             check.toggled.connect(schedule)
             check.toggled.connect(self._on_properties_changed)
+        self.property_checks["hubbard_u"].toggled.connect(self._on_hubbard_u_toggled)
         for check in self.scan_checks.values():
             check.toggled.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
@@ -1333,6 +1386,19 @@ class CalculationSetupDialog(QDialog):
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
         self.press.setEnabled(calc in CELL_TYPES)
 
+    def _on_hubbard_u_toggled(self, on: bool) -> None:
+        """Hubbard U needs manifolds: with none listed, turn DFT+U on with the d and f
+        manifolds at U = 0 (U from the plain functional), where they can be edited."""
+        if not on or self.hubbard_spec() is not None:
+            return
+        defaults = default_manifolds(self.structure)
+        if not defaults:
+            return
+        self.hubbard_table.setRowCount(0)
+        self.hubbard_box.setChecked(True)
+        for kind, manifold in defaults:
+            self.add_hubbard_row(kind, manifold, 0.0)
+
     def _on_properties_changed(self) -> None:
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
@@ -1340,6 +1406,7 @@ class CalculationSetupDialog(QDialog):
             (self.bands_form, ("bands",)),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
+            (self.hp_form, ("hubbard_u",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1395,6 +1462,8 @@ class CalculationSetupDialog(QDialog):
             dos_step_ev=self.dos_step.value() or None,
             dos_broadening_ev=self.dos_broadening.value() or None,
             work_function_axis=int(axis) if axis else None,
+            hp_q_spacing=self.hp_q_spacing.value(),
+            hp_conv_thr_chi=float(self.hp_conv_thr_chi.currentData()),
         )
 
     def workflow(self) -> Workflow | None:
@@ -1592,6 +1661,10 @@ class CalculationSetupDialog(QDialog):
         self.dos_step.setValue(post.dos_step_ev or 0.0)
         axis = post.work_function_axis
         self._select(self.wf_axis, "" if axis is None else str(axis))
+        self.hp_q_spacing.setValue(post.hp_q_spacing)
+        if self.hp_conv_thr_chi.findData(post.hp_conv_thr_chi) < 0:
+            self.hp_conv_thr_chi.addItem(f"{post.hp_conv_thr_chi:g}", post.hp_conv_thr_chi)
+        self._select(self.hp_conv_thr_chi, post.hp_conv_thr_chi)
         for prop, check in self.property_checks.items():
             check.setChecked(prop in options.properties)
         self.overrides = {}
@@ -1959,6 +2032,7 @@ class CalculationSetupDialog(QDialog):
             note.setVisible(reason is not None)
         self._on_properties_changed()
         self._show_path()
+        self._show_q_mesh()
         issues: list[Issue] = []
         self.rendered = {}
         options = self.options()
@@ -1984,8 +2058,15 @@ class CalculationSetupDialog(QDialog):
                 where = "post.path" if issue.where == "path" else target
                 message = f"{name} step ({step.program}): {issue.message}"
                 issues.append(dataclasses.replace(issue, message=message, where=where))
+        if workflow is not None and workflow.root is not calc:
+            # what runs: e.g. hp.x's SCF lists the Hubbard atoms first
+            self.preview.setPlainText(workflow.root.to_text(force=True))
         self._show_step_previews(workflow)
         return issues
+
+    def _show_q_mesh(self) -> None:
+        nq = q_mesh(self.structure, self.hp_q_spacing.value())
+        self.hp_q_mesh.setText("×".join(map(str, nq)))
 
     def _show_path(self) -> None:
         if not self.property_checks["bands"].isChecked():

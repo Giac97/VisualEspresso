@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
 from pwgui.core.qe.post import NamelistInput, work_function_issues
@@ -175,6 +176,14 @@ class _Renderer:
             params.setdefault(step.kind, {})["DeltaE"] = float(step_ev)  # eV
         if step.kind == "pp":
             params["inputpp"] = {"plot_num": step.options.get("plot_num")}
+        if step.kind == "hp":
+            params.update(
+                hp_parameters(
+                    parent.structure,
+                    float(step.options.get("q_spacing", DEFAULT_Q_SPACING)),
+                    float(step.options.get("conv_thr_chi", DEFAULT_CONV_THR_CHI)),
+                )
+            )
         for namelist, values in (step.options.get("parameters") or {}).items():
             params.setdefault(namelist, {}).update(values)
         inp = NamelistInput(

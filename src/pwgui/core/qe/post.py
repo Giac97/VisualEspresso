@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Inputs of QE's post-processing programs (``bands.x``, ``dos.x``, ``projwfc.x``, ``pp.x``).
+"""Inputs of QE's post-processing programs (``bands.x``, ``dos.x``, ``projwfc.x``, ``pp.x``,
+and ``hp.x``, whose rules are in :mod:`pwgui.core.qe.hp`).
 
 A :class:`NamelistInput` is the namelist input of one program, typed and checked against that
 program's schema (built from QE's own ``.def`` files, as for pw.x). It reads the data of a
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.hp import hp_issues
 from pwgui.core.qe.pw_checks import check_variable
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX
 from pwgui.core.qe.schema.model import ProgramSchema
@@ -32,8 +34,8 @@ if TYPE_CHECKING:
     from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.structure.model import Structure
 
-PostProgram = Literal["bands", "dos", "projwfc", "pp"]
-POST_PROGRAMS: tuple[PostProgram, ...] = ("bands", "dos", "projwfc", "pp")
+PostProgram = Literal["bands", "dos", "projwfc", "pp", "hp"]
+POST_PROGRAMS: tuple[PostProgram, ...] = ("bands", "dos", "projwfc", "pp", "hp")
 
 #: Variables the writer sets, per program (lower case): where the parent's data is, and the files
 #: the result parsers read. ``pp.x`` always writes a 3D Gaussian cube of one quantity.
@@ -41,6 +43,7 @@ MANAGED: Mapping[PostProgram, frozenset[str]] = {
     "bands": frozenset({"prefix", "outdir", "filband"}),
     "dos": frozenset({"prefix", "outdir", "fildos"}),
     "projwfc": frozenset({"prefix", "outdir", "filpdos"}),
+    "hp": frozenset({"prefix", "outdir"}),
     "pp": frozenset(
         {
             "prefix",
@@ -83,6 +86,8 @@ def output_files(program: PostProgram, prefix: str, plot_num: int | None = None)
         return {"fildos": f"{prefix}.dos"}
     if program == "projwfc":
         return {"filpdos": prefix}
+    if program == "hp":
+        return {}  # <prefix>.Hubbard_parameters.dat, named by hp.x itself
     tag = f"plot{plot_num}" if plot_num is not None else "plot"
     return {"filplot": f"{prefix}.{tag}", "fileout": f"{prefix}.{tag}.cube"}
 
@@ -258,6 +263,8 @@ def _parent_checks(inp: NamelistInput, parent: PwCalculation) -> list[Issue]:
         return list(_projwfc_checks(inp, parent))
     if inp.program == "pp":
         return list(_pp_checks(inp, parent))
+    if inp.program == "hp":
+        return list(hp_issues(parent))
     return []
 
 

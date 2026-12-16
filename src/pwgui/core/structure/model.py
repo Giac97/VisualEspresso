@@ -416,6 +416,22 @@ class Structure:
             magmoms=None if self.magmoms is None else self.magmoms[keep],
         )
 
+    def with_order(self, order: Sequence[int], op: str = "reorder") -> Structure:
+        """New structure with the sites in ``order`` (a permutation of 0..nat-1), each keeping
+        its kind, moment and constraints."""
+        perm = [int(i) for i in order]
+        if sorted(perm) != list(range(self.nat)):
+            raise StructureError(f"{list(order)} is not an order of the {self.nat} atoms.")
+        assert self.fixed is not None
+        return self.replace(
+            op=op,
+            positions=self.positions[perm],
+            numbers=self.numbers[perm],
+            kinds=tuple(self.kinds[i] for i in perm),
+            fixed=self.fixed[perm],
+            magmoms=None if self.magmoms is None else self.magmoms[perm],
+        )
+
     def site_indices(self, indices: Sequence[int]) -> list[int]:
         """Sorted distinct 0-based site indices; StructureError for one out of range."""
         sites = sorted({int(i) for i in indices})

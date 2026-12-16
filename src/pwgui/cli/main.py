@@ -25,13 +25,15 @@ from pwgui.errors import PwguiError
 if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
     from pwgui.core.project.store import Project
     from pwgui.core.qe.options import CalcOptions, ScanOptions
-    from pwgui.core.qe.pw_input import PwCalculation
+    from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
     from pwgui.core.run.local import LocalJob, RunSpec
     from pwgui.core.run.workflow import WorkflowJob
     from pwgui.core.workflow.model import Workflow
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from pwgui.core.qe import hp  # its defaults
+
     parser = argparse.ArgumentParser(
         prog="pwgui",
         description="PWGui command-line tools for Quantum ESPRESSO.",
@@ -144,6 +146,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--press", type=float, default=0.0, help="vc-relax: target pressure in GPa (0)"
     )
     calc_options.add_argument(
+        "--hubbard",
+        metavar="LIST",
+        help="DFT+U: comma-separated KIND-MANIFOLD=U in eV, e.g. Fe1-3d=4.3,Fe2-3d=4.3; with "
+        "--properties hubbard, U = 0 computes U from the plain functional",
+    )
+    calc_options.add_argument(
+        "--hubbard-projector",
+        choices=["ortho-atomic", "atomic", "norm-atomic", "wf", "pseudo"],
+        default="ortho-atomic",
+        help="DFT+U projectors (ortho-atomic)",
+    )
+    calc_options.add_argument(
         "--set",
         dest="settings",
         action="append",
@@ -157,7 +171,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--properties",
         metavar="LIST",
         help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
-        "bands, dos, pdos, density, spin, elf, workfunction",
+        "bands, dos, pdos, density, spin, elf, workfunction, hubbard (U of the --hubbard "
+        "manifolds by linear response, hp.x)",
+    )
+    properties.add_argument(
+        "--q-spacing",
+        type=float,
+        default=hp.DEFAULT_Q_SPACING,
+        metavar="D",
+        help=f"hubbard: hp.x q-point spacing in 1/Å incl. 2π ({hp.DEFAULT_Q_SPACING:g})",
+    )
+    properties.add_argument(
+        "--conv-thr-chi",
+        type=float,
+        default=hp.DEFAULT_CONV_THR_CHI,
+        metavar="X",
+        help=f"hubbard: hp.x response threshold ({hp.DEFAULT_CONV_THR_CHI:g})",
     )
     properties.add_argument(
         "--study",
@@ -805,6 +834,7 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         study=getattr(args, "study", None),
         scan=_scan_options(getattr(args, "scan", None)),
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
+        hubbard=_hubbard(args.hubbard, args.hubbard_projector),
     )
     from pwgui.core.qe.families import (
         default_family,
@@ -1023,7 +1053,32 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         if args.properties:
             raise PwguiError("--study runs a scan of its own: leave out --properties.")
         return plan_study(calc, _calc_options_for_study(args), name)
-    return plan_workflow(calc, parse_properties(args.properties), name=name)
+    from pwgui.core.qe.options import PostOptions
+
+    post = PostOptions(hp_q_spacing=args.q_spacing, hp_conv_thr_chi=args.conv_thr_chi)
+    return plan_workflow(calc, parse_properties(args.properties), post, name=name)
+
+
+def _hubbard(text: str | None, projector: str) -> HubbardSpec | None:
+    """``--hubbard Fe1-3d=4.3,O-2p=0``: U (eV) by kind and manifold."""
+    from pwgui.core.qe.pw_input import HubbardSpec
+
+    if not text:
+        return None
+    u: dict[tuple[str, str], float] = {}
+    for item in text.split(","):
+        key, sep, value = item.strip().partition("=")
+        kind, dash, manifold = key.strip().partition("-")
+        try:
+            number = float(value)
+        except ValueError:
+            number = None
+        if not (sep and dash and kind and manifold) or number is None:
+            raise PwguiError(
+                f"--hubbard {item.strip()!r}: expected KIND-MANIFOLD=U in eV, e.g. Fe1-3d=4.3."
+            )
+        u[(kind, manifold)] = number
+    return HubbardSpec(projector, u)
 
 
 def _scan_options(text: str | None) -> ScanOptions:
@@ -1119,8 +1174,36 @@ def _run_workflow(
         _print_eos(job.workdir)
     elif workflow.study is not None and workflow.study.kind == "elastic":
         _print_elastic(job.workdir)
+    if any(s.kind == "hp" for s in workflow.steps):
+        _print_hubbard(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
+
+
+def _print_hubbard(workdir: Path) -> None:
+    from pwgui.core.workflow.hubbard import load_hubbard
+
+    data = load_hubbard(workdir)
+    if data.result is None:
+        print(f"Hubbard U: {data.error}", file=sys.stderr)
+        return
+    mesh = "x".join(map(str, data.q_mesh)) if data.q_mesh else "?"
+    print(f"Hubbard U (hp.x, {mesh} q-points):")
+    for kind, u in data.result.u_by_kind().items():
+        sites = ", ".join(str(s.site) for s in data.result.sites if s.kind == kind)
+        print(f"  {kind:<4} {u:8.3f} eV   (sites {sites})")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+    hubbard = data.hubbard
+    if hubbard is not None:
+        print(
+            "For a DFT+U calculation (--hubbard "
+            + ",".join(f"{k}-{m}={u:g}" for (k, m), u in sorted(hubbard.u.items()))
+            + "):"
+        )
+        print(f"  HUBBARD {{{hubbard.projector}}}")
+        for (kind, manifold), u in sorted(hubbard.u.items()):
+            print(f"  U {kind}-{manifold} {u:g}")
 
 
 def _print_convergence(workdir: Path) -> None:

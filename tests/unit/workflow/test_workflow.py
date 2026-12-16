@@ -10,11 +10,13 @@ import pytest
 from ase import Atoms
 from ase.build import bulk, fcc111
 
+from pwgui.core.qe.hp import SCF_CONV_THR_RY, SEED_U_EV
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.qe.pw_input import HubbardSpec
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Step, Workflow
-from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.core.workflow.recipes import plan_workflow, step_properties
 from pwgui.core.workflow.render import render_all, render_step, workflow_issues
 from pwgui.errors import WorkflowError
 
@@ -198,6 +200,7 @@ def test_work_function_on_a_slab(lib) -> None:
         ("work-function,charge_density,elf", ["work_function", "charge_density", "elf"]),
         ("dos,dos", ["dos"]),
         (["bands", "spin-density"], ["bands", "spin_density"]),
+        ("hubbard,U,hp,hubbard_u", ["hubbard_u"]),
     ],
 )
 def test_parse_properties(text, expected) -> None:
@@ -280,10 +283,13 @@ def test_step_properties(lib) -> None:
 def test_unavailable_properties(lib) -> None:
     from pwgui.core.workflow.recipes import PROPERTIES, unavailable_properties
 
-    assert set(unavailable_properties(calc_for(lib))) == {"spin_density"}
-    assert unavailable_properties(calc_for(lib, spin="collinear")) == {}
+    assert set(unavailable_properties(calc_for(lib))) == {"spin_density", "hubbard_u"}
+    assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {"hubbard_u"}
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
-    assert set(noncollinear) == {"spin_density", "elf"}
+    assert set(noncollinear) == {"spin_density", "elf", "hubbard_u"}
+    assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
+    hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
+    assert unavailable_properties(calc_for(lib, spin="collinear", hubbard=hubbard)) == {}
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
     assert "calculation='md'" in md["bands"]
@@ -303,3 +309,35 @@ def test_steps_below_a_relaxation_are_provisional(lib) -> None:
     assert not any(r.provisional for r in final.values())
     plain = render_all(plan_workflow(calc_for(lib), ["bands"]))
     assert not any(r.provisional for r in plain.values())
+
+
+def test_hubbard_u_recipe(lib) -> None:
+    """hp.x reads the SCF; the root lists Hubbard atoms first, seeds U = 0 and converges tightly."""
+    hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
+    wf = plan_workflow(calc_for(lib, hubbard=hubbard), ["hubbard_u"])
+    assert shape(wf) == [("scf", "pw", None), ("hp", "hp", "scf")]
+    assert wf.step("hp").program == "hp.x"
+    assert wf.root.hubbard.u == {("Si", "3p"): SEED_U_EV}
+    assert wf.root.get("electrons", "conv_thr") == SCF_CONV_THR_RY
+    rendered = render_all(wf)
+    assert rendered["hp"].issues == ()
+    assert rendered["hp"].text == (
+        "&INPUTHP\n  prefix = 'pwgui'\n  outdir = '../scf/out'\n  nq1 = 3\n  nq2 = 3\n"
+        "  nq3 = 3\n  conv_thr_chi = 1.0d-6\n/\n"
+    )
+    post = PostOptions(hp_q_spacing=2.0, hp_conv_thr_chi=1e-8)
+    relaxed = plan_workflow(
+        calc_for(lib, calculation="relax", hubbard=hubbard), ["hubbard_u"], post
+    )
+    assert shape(relaxed) == [("relax", "pw", None), ("scf", "scf", "relax"), ("hp", "hp", "scf")]
+    text = render_step(relaxed, "hp").text
+    assert "nq1 = 2" in text
+    assert "conv_thr_chi = 1.0d-8" in text
+    assert step_properties(relaxed.step("hp")) == ("hubbard_u",)
+
+
+def test_hubbard_u_needs_manifolds(lib) -> None:
+    wf = plan_workflow(calc_for(lib), ["hubbard_u"])
+    assert [(n, i.code) for n, i in workflow_issues(wf) if i.level == "error"] == [
+        ("hp", "hp.no_hubbard")
+    ]

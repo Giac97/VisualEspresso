@@ -4,6 +4,7 @@
 
 import gzip
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from pwgui.core.workflow.analysis import (
 from pwgui.core.workflow.model import Step
 from pwgui.errors import PwguiError
 
+HP_DATA = Path(__file__).parents[2] / "data" / "qe" / "hp"
 BANDS = Step("bands", "bands", parent="scf")
 DOS = Step("dos", "dos", parent="nscf")
 PDOS = Step("pdos", "projwfc", parent="nscf")
@@ -194,3 +196,19 @@ def test_one_line_summaries(post_run) -> None:
     )
     assert analysis_summary({"kind": "volume", "quantity": "elf"}) == "elf cube"
     assert analysis_summary(None) == analysis_summary({"kind": "dos"}) == ""
+
+
+def test_hp_step(tmp_path) -> None:
+    """hp.x's U table (real QE 7.5 output, bcc Fe)."""
+    stepdir = tmp_path / "hp"
+    stepdir.mkdir()
+    shutil.copy(HP_DATA / "fe-bcc.Hubbard_parameters.dat", stepdir / "pwgui.Hubbard_parameters.dat")
+    summary = analyze_step(tmp_path, Step("hp", "hp", parent="scf"), ["Fe"])
+    assert summary == {"kind": "hubbard", "u": [["Fe", "3d", pytest.approx(5.3578)]], "split": []}
+    data = load_step_results(stepdir)
+    assert data["kind"] == "hubbard"
+    assert data["sites"][0]["new_kind"] == "Fe"
+    assert analysis_summary(summary) == "U Fe-3d 5.36 eV"
+    assert analysis_summary({"kind": "hubbard", "u": [["Ni1", None, 7.9401]]}) == "U Ni1 7.94 eV"
+    with pytest.raises(PwguiError, match="Hubbard_parameters"):
+        analyze_step(tmp_path, Step("other", "hp", parent="scf"), ["Fe"])

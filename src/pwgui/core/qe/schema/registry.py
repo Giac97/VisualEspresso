@@ -16,8 +16,8 @@ from pwgui.errors import SchemaError
 
 log = logging.getLogger(__name__)
 
-Program = Literal["pw", "ph", "pp", "bands", "dos", "projwfc"]
-PROGRAMS: tuple[Program, ...] = ("pw", "ph", "pp", "bands", "dos", "projwfc")
+Program = Literal["pw", "ph", "pp", "bands", "dos", "projwfc", "hp"]
+PROGRAMS: tuple[Program, ...] = ("pw", "ph", "pp", "bands", "dos", "projwfc", "hp")
 #: .def file of each program inside a QE source tree / our vendored defs directory
 DEF_FILES: dict[Program, str] = {
     "pw": "INPUT_PW.def",
@@ -26,6 +26,7 @@ DEF_FILES: dict[Program, str] = {
     "bands": "INPUT_BANDS.def",
     "dos": "INPUT_DOS.def",
     "projwfc": "INPUT_PROJWFC.def",
+    "hp": "INPUT_HP.def",
 }
 
 _DATA = "pwgui.core.qe.schema"

@@ -9,7 +9,10 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 - ``dos``, ``pdos``: SCF → ``nscf`` (denser mesh) → ``dos.x`` / ``projwfc.x``;
 - ``charge_density``, ``spin_density``, ``elf``: SCF → ``pp.x`` (plot_num 0, 6, 8), a cube file;
 - ``work_function``: SCF → ``pp.x`` (plot_num 11, the electrostatic potential); the planar
-  average and the vacuum level are computed in core from the cube (decision D6).
+  average and the vacuum level are computed in core from the cube (decision D6);
+- ``hubbard_u``: SCF → ``hp.x``, U of the HUBBARD card's manifolds by linear response (M5
+  WP5); without a card, of the d and f manifolds. The root then lists the Hubbard atoms
+  first, seeds manifolds without a U and converges tightly (core.qe.hp.hp_root).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import dataclasses
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.workflow.model import Step, Workflow
@@ -57,6 +61,8 @@ def plan_workflow(
     calculation = str(calc.get("control", "calculation", "scf"))
     root_name = "relax" if calculation in ("relax", "vc-relax") else calculation
     steps = [Step(root_name, "pw")]
+    if "hubbard_u" in wanted and calculation in _ROOT_CALCULATIONS:
+        calc = hp_root(calc)
     label = name or calc.structure.label or calc.structure.formula
     if not wanted:
         return Workflow(label, calc, tuple(steps))
@@ -96,6 +102,15 @@ def plan_workflow(
                 if work_function_axis is not None:
                     options["axis"] = work_function_axis
             steps.append(Step(step_name, "pp", scf, options))
+    if "hubbard_u" in wanted:
+        steps.append(
+            Step(
+                "hp",
+                "hp",
+                scf,
+                {"q_spacing": post.hp_q_spacing, "conv_thr_chi": post.hp_conv_thr_chi},
+            )
+        )
     return Workflow(label, calc, tuple(steps))
 
 
@@ -121,6 +136,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
         return ("pdos",)
     if step.kind == "pp":
         return tuple(p for p, (name, _) in PP_PROPERTIES.items() if name == step.name)
+    if step.kind == "hp":
+        return ("hubbard_u",)
     return ()
 
 
@@ -142,6 +159,11 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         )
     if noncollinear:
         out["elf"] = "pp.x does not compute the ELF of a noncollinear calculation."
+    if (calc.hubbard is None or not calc.hubbard.u) and not default_manifolds(calc.structure):
+        out["hubbard_u"] = (
+            "No transition-metal, lanthanide or actinide kind to compute U for: list the "
+            "manifold (e.g. O 2p) in the Hubbard (DFT+U) section of Hamiltonian."
+        )
     return out
 
 
@@ -152,6 +174,9 @@ ALIASES: Mapping[str, Property] = {
     "spin": "spin_density",
     "workfunction": "work_function",
     "wf": "work_function",
+    "hubbard": "hubbard_u",
+    "u": "hubbard_u",
+    "hp": "hubbard_u",
 }
 
 
@@ -173,7 +198,7 @@ def parse_properties(text: str | Iterable[str]) -> list[Property]:
     if unknown:
         raise WorkflowError(
             f"Unknown propert{'ies' if len(unknown) > 1 else 'y'} {', '.join(unknown)}: use "
-            f"{', '.join(PROPERTIES)} (or density, spin, workfunction)."
+            f"{', '.join(PROPERTIES)} (or density, spin, workfunction, hubbard)."
         )
     return list(dict.fromkeys(out))
 

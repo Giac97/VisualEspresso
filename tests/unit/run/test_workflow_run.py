@@ -256,3 +256,80 @@ def test_steps_report_their_times_targets_and_output(lib, cfg, tmp_path, monkeyp
     finally:
         job.cancel()
         job.wait(timeout_s=20)
+
+
+def test_hubbard_u_runs_hp_and_reads_its_table(lib, cfg, tmp_path) -> None:
+    from pwgui.core.qe.pw_input import HubbardSpec
+    from pwgui.core.run.workflow import check_workflow
+
+    calc = si_calc(lib, hubbard=HubbardSpec(u={("Si", "3p"): 0.0}))
+    job = submit_workflow(plan_workflow(calc, ["hubbard_u"]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=30) == "done"
+    assert (job.step_dir("hp") / "hp.in").read_text().startswith("&INPUTHP")
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    hp = check.outcomes["hp"]
+    assert hp.analysis_error is None
+    assert hp.analysis == {"kind": "hubbard", "u": [["Fe", "3d", 5.3578]], "split": []}
+
+
+def test_load_hubbard_and_use_the_computed_u(lib, cfg, tmp_path, monkeypatch) -> None:
+    import dataclasses
+
+    from pwgui.core.qe.hp import SEED_U_EV
+    from pwgui.core.qe.options import options_from
+    from pwgui.core.qe.pw_input import HubbardSpec
+    from pwgui.core.workflow.hubbard import computed_u_options, load_hubbard
+
+    hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
+    calc = si_calc(lib, hubbard=hubbard, properties=("bands",))
+    wf = plan_workflow(calc, ["bands", "hubbard_u"], name="Si U")
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "hp.x")
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec())
+    try:
+        wait_for(lambda: job.step_states().get("hp") == "running")
+        waiting = load_hubbard(tmp_path / "wf")
+        assert waiting.result is None
+        assert waiting.error == "The hp.x step has not finished (running)."
+        assert waiting.hubbard is None
+    finally:
+        job.cancel()
+        job.wait(timeout_s=30)
+    monkeypatch.delenv("PWGUI_FAKE_HOLD")
+    table = DATA / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
+    si_table = tmp_path / "si.dat"
+    si_table.write_text(table.read_text().replace("  Fe  ", "  Si  ").replace("3d", "3p"))
+    monkeypatch.setenv("PWGUI_FAKE_HP_DAT", str(si_table))
+    job = submit_workflow(wf, tmp_path / "wf2", cfg, RunSpec())
+    assert job.wait(timeout_s=30) == "done"
+    data = load_hubbard(tmp_path / "wf2")
+    assert (data.name, data.step, data.state, data.q_mesh, data.error) == (
+        "Si U",
+        "hp",
+        "done",
+        (3, 3, 3),
+        "",
+    )
+    assert data.calculation.hubbard.u == {("Si", "3p"): SEED_U_EV}
+    assert data.hubbard == HubbardSpec(u={("Si", "3p"): 5.358})
+    assert data.notes == ()
+    options, _notes = options_from(data.calculation)
+    assert options.scf.conv_thr_ev is not None  # the tight conv_thr hp.x needed
+    options = dataclasses.replace(options, properties=("bands", "hubbard_u"))
+    revised = computed_u_options(options, data)
+    assert revised.hubbard == HubbardSpec(u={("Si", "3p"): 5.358})
+    assert revised.properties == ("bands",)
+    assert revised.scf.conv_thr_ev is None
+    assert computed_u_options(options, waiting) == options
+
+
+def test_load_hubbard_needs_an_hp_step(lib, cfg, tmp_path) -> None:
+    from pwgui.core.workflow.hubbard import load_hubbard
+    from pwgui.errors import WorkflowError
+
+    job = submit_workflow(plan_workflow(si_calc(lib), ["dos"]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=30) == "done"
+    with pytest.raises(WorkflowError, match="no Hubbard U"):
+        load_hubbard(tmp_path / "wf")
+    with pytest.raises(WorkflowError, match="no workflow"):
+        load_hubbard(tmp_path / "nothing")

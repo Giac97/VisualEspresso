@@ -25,6 +25,7 @@ pip install -e ".[dev,gui,builders]"
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
+pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -154,6 +155,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `load_study` (read in the background; reopening reads again). Calculation types in `STUDY_TYPES` set `CalcOptions.study` on an
   SCF and disable the properties. "Use These Values" is `MainWindow.new_calculation(revise=…)`
   with core `suggested_options`. Tests read `ScanView.result`, `plot.marker()`/`thresholds()`.
+- Hubbard U (`gui/documents/hubbard.py`) shows core `load_hubbard` (hp.x's table, read in the
+  background); "Use Computed U…" is `new_calculation(revise=…)` with core `computed_u_options`.
 - Volumetric data (`gui/documents/volume.py`) reads cubes in the background
   (`core/workflow/volumetric.py`). `StructureView.set_volume` draws isosurfaces on a
   downsampled grid; tests read `view.isosurfaces`/`view.plane` and `SlicePlot.values()`. The
@@ -263,6 +266,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   reports each side, averaged next to the drop (the potential still rises near a surface).
   Fixtures for it need real cutoffs: at 25 Ry, O on Pt(111) gives the dipole's sign wrong.
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
+- **hp.x** (`core/qe/hp.py`) stops unless the **Hubbard atoms come first** in `ATOMIC_POSITIONS`,
+  and U = 0 is no Hubbard manifold: seed it (0.0001 eV). `hp_root` does both and converges the
+  SCF to 1e-10 Ry. hp.x writes U only to `<prefix>.Hubbard_parameters.dat` in its working
+  directory (hp.out has none; the manifold column exists since QE 7.3) and its scratch to
+  `outdir/HP/`. A 1-atom bcc Fe U on a 2×2×2 q-mesh takes minutes; 4-atom AFM FeO takes hours.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
 - The **MPI launcher must be configured explicitly** (`qe.mpirun`) and not taken from `PATH`. On the dev machine,

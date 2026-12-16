@@ -670,6 +670,31 @@ def test_run_elastic_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_hubbard_u(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    table = data_dir / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
+    si_table = tmp_path / "si.dat"
+    si_table.write_text(table.read_text().replace("  Fe  ", "  Si  ").replace("3d", "3p"))
+    monkeypatch.setenv("PWGUI_FAKE_HP_DAT", str(si_table))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    args = ["--properties", "hubbard", "--hubbard", "Si-3p=0", "--q-spacing", "1"]  # cubic cell
+    code, out, err = run(capsys, "run", str(cif), str(tmp_path / "w"), *args)
+    assert code == 0, err
+    assert "Hubbard U (hp.x, 2x2x2 q-points):\n  Si      5.358 eV   (sites 1)\n" in out
+    assert "  HUBBARD {ortho-atomic}\n  U Si-3p 5.358\n" in out
+    assert "(--hubbard Si-3p=5.358)" in out
+    hp_in = (tmp_path / "w" / "steps" / "hp" / "hp.in").read_text()
+    assert "nq1 = 2" in hp_in
+    code, out, err = run(capsys, "input", str(cif), "--hubbard", "Si-3p=4.5")
+    assert code == 0, err
+    assert "HUBBARD {ortho-atomic}\n  U Si-3p 4.5\n" in out
+    code, _, err = run(capsys, "input", str(cif), "--hubbard", "Si3p=4.5")
+    assert code != 0
+    assert "--hubbard 'Si3p=4.5': expected KIND-MANIFOLD=U in eV" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))

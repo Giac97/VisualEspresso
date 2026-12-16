@@ -84,6 +84,7 @@ from pwgui.core.structure.model import Structure
 from pwgui.core.structure.surface import builders_available
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
+from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.studies import (
     ConvergenceData,
@@ -109,6 +110,7 @@ from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.electronic import ElectronicDocument
+from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
@@ -440,6 +442,11 @@ class MainWindow(QMainWindow):
             tip="C_ij and moduli of the elastic-constant study selected in the project tree or "
             "monitored",
         )
+        self.act_hubbard_results = self._action(
+            "&Hubbard U",
+            self.show_hubbard,
+            tip="U computed by hp.x in the workflow selected in the project tree or monitored",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -515,6 +522,7 @@ class MainWindow(QMainWindow):
             ("&DOS / PDOS…", ("dos", "pdos")),
             ("&Charge Density / ELF…", ("charge_density",)),
             ("&Work Function…", ("work_function",)),
+            ("&Hubbard U (hp.x)…", ("hubbard_u",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -554,6 +562,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_convergence_results)
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
+        analysis.addAction(self.act_hubbard_results)
         for text, ms in [
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -783,6 +792,58 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_study(workdir), shown, failed, self)
 
+    def hubbard_documents(self) -> list[HubbardDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), HubbardDocument)
+        ]
+
+    def show_hubbard(self) -> None:
+        """Analysis → Hubbard U: of the workflow selected in the project tree (or a step of
+        it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a Hubbard U step in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_hubbard(*target)
+
+    def open_hubbard(self, workdir: Path, name: str) -> None:
+        """hp.x's U in the workflow in ``workdir`` (read in the background; an open one is
+        read again)."""
+        for doc in self.hubbard_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: HubbardData) -> None:
+            if data.result is None:
+                self.statusBar().showMessage(f"{name}: no Hubbard U yet ({data.error})", 15000)
+                return
+            doc = HubbardDocument(data, workdir, self)
+            doc.use_requested.connect(self.use_computed_u)
+            index = self.documents.addTab(doc, tab_label(f"Hubbard U: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_hubbard(workdir), shown, failed, self)
+
+    def use_computed_u(self, data: HubbardData) -> None:
+        """A new calculation like the one hp.x read, with the computed U."""
+        calc = data.calculation
+        self._open_result_structure(calc.structure)
+        if self.current_structure() is not None:
+            self.new_calculation(
+                settings=calc,
+                source=data.name,
+                revise=lambda options: computed_u_options(options, data),
+            )
+
     def open_eos_structure(self, structure: Structure) -> None:
         """An equation of state's structure at V₀, as a new document (and project structure)."""
         self.open_structure(structure, "equation of state (V₀)")
@@ -872,7 +933,7 @@ class MainWindow(QMainWindow):
             return current.workdir, current.data.name
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
-        if isinstance(current, STUDY_DOCUMENTS):
+        if isinstance(current, (*STUDY_DOCUMENTS, HubbardDocument)):
             return current.workdir, current.data.name
         if self.project is None:
             return None
@@ -2004,6 +2065,9 @@ class MainWindow(QMainWindow):
             return
         if info is not None and info.kind in VOLUME_KINDS and info.state == "done":
             self.open_volumetric(job.workdir, job.name, step)
+            return
+        if info is not None and info.kind == "hp" and info.state == "done":
+            self.open_hubbard(job.workdir, job.name)
             return
         project = self.project
         if (
