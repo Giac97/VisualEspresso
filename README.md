@@ -102,6 +102,10 @@ pwgui-gui            # or: python -m pwgui.gui
   Families** shows what the library covers. **Download Files…** gets a family's pseudopotentials
   from its publisher (Materials Cloud, pseudo-dojo.org) and adds them to the library. PWGui itself
   ships family metadata only.
+- **Build** makes structures: a crystal from its space group and asymmetric unit, supercells
+  and standard cells, surface slabs with every termination, adsorbates on top, bridge and hollow
+  sites, and vacancies or substitutions. Each dialog previews the result in 3D, and the result
+  opens as a new structure (in a project, as a child of the one it came from).
 - The setup dialog's **Properties** page adds a band structure, DOS, PDOS, densities, ELF or a
   slab's work function to the calculation. They run with it as one workflow, and the preview shows
   one tab per step. The monitor lists the steps with their state, time and result.

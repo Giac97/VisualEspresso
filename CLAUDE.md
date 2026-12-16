@@ -9,8 +9,8 @@ results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
 - Current milestone: **M3, Builders and databases** (slabs, defects, adsorbates, OPTIMADE search,
   3D editing). Its plan is [`docs/implementation/M3.md`](docs/implementation/M3.md). Follow its
-  work-package order (WP1 → WP9) and its decisions; if the implementation has to deviate, update
-  the plan in the same change. M0–M2 ([`M0.md`](docs/implementation/M0.md),
+  work-package order (as reordered in its §2) and its decisions; if the implementation has to
+  deviate, update the plan in the same change. M0–M2 ([`M0.md`](docs/implementation/M0.md),
   [`M1.md`](docs/implementation/M1.md), [`M2.md`](docs/implementation/M2.md)) are done, except the
   first CI run on GitHub.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
@@ -132,6 +132,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   background) through the pure helpers of `core/workflow/electronic_data.py`. One energy zero
   per document, legends outside the plots (curve list, labelled points), tests on
   `CurvesPlot.curves()`/`points()`/`lines()`.
+- Builders (`gui/dialogs/builders.py`) are views of core builders: `BuilderDialog.compute()`
+  returns core issues and the result, tests read `structure()`/`issues()`, and the result is
+  `dialog.built` (never `result`: it is `QDialog.result()`). `MainWindow.open_builder(kind)`
+  opens the result as a new document. Buttons in dialogs other than the default are not
+  auto-default.
 - Volumetric data (`gui/documents/volume.py`) reads cubes in the background
   (`core/workflow/volumetric.py`). `StructureView.set_volume` draws isosurfaces on a
   downsampled grid; tests read `view.isosurfaces`/`view.plane` and `SlicePlot.values()`. The

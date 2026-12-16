@@ -1,0 +1,826 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builder dialogs (Build menu): a form beside a live 3D preview of the result.
+
+Each dialog is a view of a core builder (:mod:`pwgui.core.structure.build`, ``surface``,
+``sites``): :meth:`BuilderDialog.structure` is the core result for the current fields and
+:meth:`BuilderDialog.issues` the core issues, shown inline under their field (keyed by the
+issue's ``where``, most severe wins) and in the issues list. Build is enabled when there are no
+errors; after ``exec()`` the result is :attr:`BuilderDialog.built`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from fractions import Fraction
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QRadioButton,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pwgui.core.qe.validate import LEVEL_PREFIX, Issue
+from pwgui.core.structure import build, sites, surface
+from pwgui.core.structure.model import Structure
+from pwgui.errors import PwguiError
+from pwgui.gui.viewer3d.structure_view import StructureView
+
+_SEVERITY = {"info": 0, "warning": 1, "error": 2}
+REFRESH_MS = 150
+FORM_WIDTH = 420
+
+
+def _spin(low: int, high: int, value: int) -> QSpinBox:
+    box = QSpinBox()
+    box.setRange(low, high)
+    box.setValue(value)
+    return box
+
+
+def _dspin(
+    low: float, high: float, value: float, decimals: int = 3, suffix: str = ""
+) -> QDoubleSpinBox:
+    box = QDoubleSpinBox()
+    box.setRange(low, high)
+    box.setDecimals(decimals)
+    box.setValue(value)
+    if suffix:
+        box.setSuffix(suffix)
+    return box
+
+
+class BuilderDialog(QDialog):
+    """Base: subclasses add fields with :meth:`field`, and implement :meth:`compute`, which
+    returns the issues and the structure (None when there are errors)."""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.built: Structure | None = None
+        self._structure: Structure | None = None
+        self._issues: list[Issue] = []
+        self._issue_labels: dict[str, QLabel] = {}
+        self._shown_cell: Any = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(REFRESH_MS)
+        self._timer.timeout.connect(self.refresh)
+
+        form_pane = QWidget(self)
+        form_pane.setMaximumWidth(FORM_WIDTH + 40)
+        column = QVBoxLayout(form_pane)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.form = QFormLayout()
+        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        column.addLayout(self.form)
+        column.addStretch(1)
+        self.summary = QLabel()
+        self.summary.setProperty("role", "muted")
+        self.summary.setWordWrap(True)
+        column.addWidget(self.summary)
+        heading = QLabel("Issues")
+        heading.setProperty("role", "heading")
+        column.addWidget(heading)
+        self.issue_list = QListWidget()
+        self.issue_list.setAccessibleName("Issues")
+        self.issue_list.setWordWrap(True)
+        self.issue_list.setMaximumHeight(110)
+        column.addWidget(self.issue_list)
+
+        self.preview = StructureView(Structure.from_ase(_placeholder_atoms()).to_ase(), self)
+        self.finished.connect(lambda _code: self.preview.dispose())
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        splitter.addWidget(form_pane)
+        splitter.addWidget(self.preview)
+        splitter.setStretchFactor(1, 1)
+        splitter.setChildrenCollapsible(False)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.build_button = self.buttons.addButton("Build", QDialogButtonBox.ButtonRole.AcceptRole)
+        for button in self.buttons.buttons():
+            if isinstance(button, QPushButton):
+                button.setAutoDefault(False)  # Enter builds; Cancel must not grab it with focus
+        self.build_button.setDefault(True)
+        self.buttons.accepted.connect(self._accept)
+        self.buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(self.buttons)
+        self.resize(1000, 620)
+
+    # ------------------------------------------------------------------ fields
+    def field(
+        self, label: str, widget: QWidget, where: str | None = None, tip: str = ""
+    ) -> QWidget:
+        """Add a form row; issues whose ``where`` is ``where`` appear under it."""
+        if tip:
+            widget.setToolTip(tip)
+        if where is None:
+            self.form.addRow(label, widget)
+            return widget
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(2)
+        box.addWidget(widget)
+        issue = QLabel()
+        issue.setWordWrap(True)
+        issue.hide()
+        box.addWidget(issue)
+        self._issue_labels[where] = issue
+        self.form.addRow(label, holder)
+        return widget
+
+    def changed(self, *_args: object) -> None:
+        """A field changed: refresh soon (edits come in bursts)."""
+        self._timer.start()
+
+    def watch(self, *widgets: QWidget) -> None:
+        for w in widgets:
+            for signal in ("valueChanged", "textChanged", "currentIndexChanged", "toggled"):
+                if hasattr(w, signal):
+                    getattr(w, signal).connect(self.changed)
+                    break
+
+    # ------------------------------------------------------------------ results
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        raise NotImplementedError
+
+    def structure(self) -> Structure | None:
+        """The result for the current fields (None with errors)."""
+        return self._structure
+
+    def issues(self) -> list[Issue]:
+        return list(self._issues)
+
+    def refresh(self) -> None:
+        self._timer.stop()
+        try:
+            issues, result = self.compute()
+        except PwguiError as exc:
+            issues, result = [Issue("error", "build.failed", str(exc))], None
+        if any(i.level == "error" for i in issues):
+            result = None
+        self._issues, self._structure = issues, result
+        self._show_issues(issues)
+        self.build_button.setEnabled(result is not None)
+        if result is not None:
+            reset = self._shown_cell is None or not _same_cell(self._shown_cell, result.cell)
+            self._shown_cell = result.cell
+            self.preview.set_atoms(result.to_ase(), reset_camera=reset)
+            self.preview.set_selection(self.highlight(result))
+            self.summary.setText(self.describe(result))
+        else:
+            self.summary.setText("")
+
+    def highlight(self, result: Structure) -> list[int]:
+        """Atoms to highlight in the preview (e.g. a new adsorbate)."""
+        return []
+
+    def describe(self, result: Structure) -> str:
+        a, b, c, alpha, beta, gamma = result.cellpar()
+        return (
+            f"{result.label or result.formula}: {result.formula}, {result.nat} atoms. "
+            f"a = {a:.3f}, b = {b:.3f}, c = {c:.3f} Å, α = {alpha:.1f}°, β = {beta:.1f}°, "
+            f"γ = {gamma:.1f}°."
+        )
+
+    def _show_issues(self, issues: list[Issue]) -> None:
+        for label in self._issue_labels.values():
+            label.hide()
+        self.issue_list.clear()
+        shown: dict[str, int] = {}
+        for issue in issues:
+            text = f"{LEVEL_PREFIX[issue.level]}: {issue.message}"
+            self.issue_list.addItem(QListWidgetItem(text))
+            where = (issue.where or "").split(".")[0] if issue.where else ""
+            for key in (issue.where or "", where):
+                target = self._issue_labels.get(key)
+                if target is None:
+                    continue
+                severity = _SEVERITY[issue.level]
+                if severity > shown.get(key, -1):
+                    shown[key] = severity
+                    target.setText(text)
+                    target.setProperty("role", f"issue-{issue.level}")
+                    target.style().unpolish(target)
+                    target.style().polish(target)
+                    target.show()
+                break
+        if not issues:
+            self.issue_list.addItem("No issues found.")
+
+    def _accept(self) -> None:
+        self.refresh()
+        if self._structure is not None:
+            self.built = self._structure
+            self.accept()
+
+
+def _placeholder_atoms() -> Any:
+    from ase import Atoms
+
+    return Atoms("H", cell=[3, 3, 3], pbc=True)
+
+
+def _same_cell(a: Any, b: Any) -> bool:
+    import numpy as np
+
+    return bool(np.allclose(a, b, atol=1e-6))
+
+
+def _fraction(text: str) -> float:
+    return float(Fraction(text.strip()))
+
+
+# =========================================================================== crystal
+class CrystalDialog(BuilderDialog):
+    """A crystal from its space group, free lattice parameters and asymmetric unit."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Crystal from Space Group", parent)
+        self.spacegroup = QComboBox()
+        self.spacegroup.setEditable(True)
+        for n in range(1, 231):
+            self.spacegroup.addItem(f"{n}  {build.spacegroup_symbol(n)}", n)
+        self.spacegroup.setCurrentIndex(224)
+        self.field(
+            "Space group",
+            self.spacegroup,
+            "spacegroup",
+            "Number or Hermann–Mauguin symbol (Fm-3m, P6_3mc). Monoclinic groups use the unique "
+            "axis b; rhombohedral groups hexagonal axes.",
+        )
+        self.lattice: dict[str, QDoubleSpinBox] = {}
+        for name in build.PARAMETERS:
+            length = name in ("a", "b", "c")
+            box = _dspin(
+                0.0,
+                100.0 if length else 179.99,
+                3.61 if length else 90.0,
+                4 if length else 2,
+                " Å" if length else "°",
+            )
+            self.lattice[name] = box
+            self.field(
+                {"alpha": "α", "beta": "β", "gamma": "γ"}.get(name, name), box, f"lattice.{name}"
+            )
+        self.field("", QLabel(), "lattice")
+        self.sites = QTableWidget(0, 6)
+        self.sites.setHorizontalHeaderLabels(["Element", "x", "y", "z", "Kind", "μB"])
+        header = self.sites.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setMinimumSectionSize(36)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for column, tip in enumerate(
+            [
+                "Chemical symbol",
+                "Fractional x",
+                "Fractional y",
+                "Fractional z",
+                "QE species label (optional)",
+                "Initial moment in μB (optional)",
+            ]
+        ):
+            item = self.sites.horizontalHeaderItem(column)
+            if item is not None:
+                item.setToolTip(tip)
+        self.sites.setMinimumHeight(140)
+        self.field("Sites", self.sites, "sites", "Fractional coordinates; fractions like 1/3 work.")
+        buttons = QWidget()
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        add, remove = QPushButton("Add Site"), QPushButton("Remove Site")
+        for button in (add, remove):
+            button.setAutoDefault(False)  # Enter builds
+        add.clicked.connect(lambda: self.add_site("H", (0, 0, 0)))
+        remove.clicked.connect(self._remove_site)
+        row.addWidget(add)
+        row.addWidget(remove)
+        row.addStretch(1)
+        self.form.addRow("", buttons)
+        self.label = QLineEdit()
+        self.label.setPlaceholderText("Formula and space group")
+        self.field("Name", self.label)
+        self.add_site("Cu", (0, 0, 0))
+        self.watch(self.spacegroup, self.label, *self.lattice.values())
+        self.spacegroup.editTextChanged.connect(self.changed)
+        self.sites.itemChanged.connect(self.changed)
+        self.refresh()
+
+    def add_site(
+        self, element: str, position: tuple[float | str, ...], kind: str = "", moment: str = ""
+    ) -> None:
+        row = self.sites.rowCount()
+        self.sites.insertRow(row)
+        for col, value in enumerate([element, *(str(p) for p in position), kind, moment]):
+            self.sites.setItem(row, col, QTableWidgetItem(str(value)))
+        self.changed()
+
+    def _remove_site(self) -> None:
+        rows = sorted({i.row() for i in self.sites.selectedIndexes()}, reverse=True) or [
+            self.sites.rowCount() - 1
+        ]
+        for row in rows:
+            if row >= 0:
+                self.sites.removeRow(row)
+        self.changed()
+
+    def set_spacegroup(self, text: str) -> None:
+        self.spacegroup.setEditText(text)
+        self.refresh()
+
+    def _cell_text(self, row: int, column: int) -> str:
+        item = self.sites.item(row, column)
+        return item.text() if item is not None else ""
+
+    def _spacegroup_text(self) -> str:
+        text = self.spacegroup.currentText().strip()
+        return text.split()[0] if text.split() and text.split()[0].isdigit() else text
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        text = self._spacegroup_text()
+        try:
+            free = build.free_parameters(text)
+        except PwguiError:
+            free = build.PARAMETERS
+        for name, box in self.lattice.items():
+            box.setEnabled(name in free)
+        try:  # show the parameters the space group fixes
+            derived = build.cell_parameters(text, {n: self.lattice[n].value() for n in free})
+        except PwguiError:
+            derived = None
+        if derived is not None:
+            for name, value in zip(build.PARAMETERS, derived, strict=True):
+                box = self.lattice[name]
+                if name not in free and abs(box.value() - value) > 1e-9:
+                    box.blockSignals(True)
+                    box.setValue(value)
+                    box.blockSignals(False)
+        crystal_sites = []
+        issues: list[Issue] = []
+        for row in range(self.sites.rowCount()):
+            cells = [self._cell_text(row, c) for c in range(6)]
+            try:
+                position = (_fraction(cells[1]), _fraction(cells[2]), _fraction(cells[3]))
+                moment = _fraction(cells[5]) if cells[5].strip() else None
+            except (ValueError, ZeroDivisionError):
+                issues.append(
+                    Issue(
+                        "error",
+                        "build.position",
+                        f"Site {row + 1}: coordinates and moments must be numbers or fractions.",
+                        "sites",
+                    )
+                )
+                continue
+            crystal_sites.append(
+                build.CrystalSite(cells[0].strip(), position, cells[4].strip(), moment)
+            )
+        spec = build.CrystalSpec(
+            text,
+            tuple(crystal_sites),
+            {n: self.lattice[n].value() for n in free},
+            self.label.text().strip(),
+        )
+        issues += build.crystal_issues(spec)
+        if any(i.level == "error" for i in issues):
+            return issues, None
+        return issues, build.build_crystal(spec)
+
+
+# =========================================================================== supercell
+class SupercellDialog(BuilderDialog):
+    """Supercells and integer transforms, or the standardized primitive/conventional cell."""
+
+    def __init__(self, structure: Structure, parent: QWidget | None = None) -> None:
+        super().__init__("Supercell / Transform", parent)
+        self.parent_structure = structure
+        modes = QWidget()
+        row = QHBoxLayout(modes)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.mode = QButtonGroup(self)
+        self.mode_buttons: dict[str, QRadioButton] = {}
+        for name, text in [
+            ("supercell", "Supercell"),
+            ("primitive", "Primitive"),
+            ("conventional", "Conventional"),
+        ]:
+            button = QRadioButton(text)
+            self.mode.addButton(button)
+            self.mode_buttons[name] = button
+            row.addWidget(button)
+            button.toggled.connect(self.changed)
+        self.mode_buttons["supercell"].setChecked(True)
+        self.field("Cell", modes)
+        grid = QWidget()
+        rows = QVBoxLayout(grid)
+        rows.setContentsMargins(0, 0, 0, 0)
+        self.matrix: list[list[QSpinBox]] = []
+        for i in range(3):
+            line = QHBoxLayout()
+            boxes = [_spin(-20, 20, 2 if i == j else 0) for j in range(3)]
+            for box in boxes:
+                line.addWidget(box)
+                box.valueChanged.connect(self.changed)
+            rows.addLayout(line)
+            self.matrix.append(boxes)
+        self.field(
+            "Matrix",
+            grid,
+            "matrix",
+            "Rows are the new lattice vectors in units of the current ones (diagonal: repeats).",
+        )
+        self.symprec = _dspin(1e-5, 0.5, 1e-5, 5, " Å")
+        self.field("Symmetry tolerance", self.symprec, "symprec")
+        self.symprec.valueChanged.connect(self.changed)
+        self.refresh()
+
+    def set_mode(self, mode: str) -> None:
+        self.mode_buttons[mode].setChecked(True)
+        self.refresh()
+
+    def set_matrix(self, values: list[list[int]]) -> None:
+        for i in range(3):
+            for j in range(3):
+                self.matrix[i][j].setValue(values[i][j])
+        self.refresh()
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        s = self.parent_structure
+        supercell = self.mode_buttons["supercell"].isChecked()
+        for line in self.matrix:
+            for box in line:
+                box.setEnabled(supercell)
+        self.symprec.setEnabled(not supercell)
+        if supercell:
+            m = [[box.value() for box in line] for line in self.matrix]
+            issues = build.supercell_issues(s, m)
+            ok = not any(i.level == "error" for i in issues)
+            return issues, _keep_label(s, build.supercell(s, m)) if ok else None
+        issues = build.standardize_issues(s, self.symprec.value())
+        make = (
+            build.primitive_cell
+            if self.mode_buttons["primitive"].isChecked()
+            else build.conventional_cell
+        )
+        ok = not any(i.level == "error" for i in issues)
+        return issues, _keep_label(s, make(s, self.symprec.value())) if ok else None
+
+
+def _keep_label(parent: Structure, result: Structure) -> Structure:
+    return dataclasses.replace(result, label=parent.label) if parent.label else result
+
+
+# =========================================================================== slab
+class SlabDialog(BuilderDialog):
+    """A surface slab: Miller indices, atomic layers, vacuum, termination, fixed layers."""
+
+    def __init__(self, structure: Structure, parent: QWidget | None = None) -> None:
+        super().__init__("Surface Slab", parent)
+        self.bulk = structure
+        self._terminations: list[surface.Termination] = []
+        self._key: tuple[Any, ...] | None = None
+        self.miller = QLineEdit("111")
+        self.field(
+            "Miller indices", self.miller, "miller", "Of the conventional cell: 111, 1,1,0 or 0001."
+        )
+        self.layers = _spin(1, 60, 4)
+        self.field("Layers", self.layers, "layers", "Atomic layers (planes of atoms).")
+        self.vacuum = _dspin(0.0, 100.0, surface.DEFAULT_VACUUM, 2, " Å")
+        self.field(
+            "Vacuum", self.vacuum, "vacuum", "The gap between the slab and its periodic image."
+        )
+        self.termination_list = QListWidget()
+        self.termination_list.setMinimumHeight(90)
+        self.termination_list.currentRowChanged.connect(self.changed)
+        self.field("Termination", self.termination_list, "termination")
+        self.symmetric_only = QCheckBox("Symmetric slabs only")
+        self.symmetric_only.toggled.connect(self._fill_terminations)
+        self.field("", self.symmetric_only)
+        self.fix_bottom = _spin(0, 59, 0)
+        self.field("Fix bottom layers", self.fix_bottom, "fix_bottom", "Frozen in relaxations.")
+        self.watch(self.miller, self.layers, self.vacuum, self.fix_bottom)
+        self.refresh()
+
+    def spec(self) -> surface.SlabSpec:
+        item = self.termination_list.currentItem()
+        index = int(item.data(Qt.ItemDataRole.UserRole)) if item is not None else 0
+        try:
+            miller: tuple[int, ...] = surface.miller_indices(self.miller.text())
+        except PwguiError:
+            miller = (0, 0, 0)
+        return surface.SlabSpec(
+            miller,
+            layers=self.layers.value(),
+            vacuum=self.vacuum.value(),
+            termination=index,
+            fix_bottom=self.fix_bottom.value(),
+        )
+
+    def terminations(self) -> list[surface.Termination]:
+        return list(self._terminations)
+
+    def _fill_terminations(self) -> None:
+        current = self.termination_list.currentItem()
+        keep = int(current.data(Qt.ItemDataRole.UserRole)) if current is not None else 0
+        self.termination_list.blockSignals(True)
+        self.termination_list.clear()
+        for t in self._terminations:
+            if self.symmetric_only.isChecked() and not t.symmetric:
+                continue
+            item = QListWidgetItem(f"{t.index + 1}. {t.description}, {t.structure.nat} atoms")
+            item.setData(Qt.ItemDataRole.UserRole, t.index)
+            self.termination_list.addItem(item)
+            if t.index == keep:
+                self.termination_list.setCurrentItem(item)
+        if self.termination_list.currentItem() is None and self.termination_list.count():
+            self.termination_list.setCurrentRow(0)
+        self.termination_list.blockSignals(False)
+        self.changed()
+
+    def select_termination(self, index: int) -> None:
+        for row in range(self.termination_list.count()):
+            if self.termination_list.item(row).data(Qt.ItemDataRole.UserRole) == index:
+                self.termination_list.setCurrentRow(row)
+        self.refresh()
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        spec = self.spec()
+        key = (spec.miller, spec.layers, spec.tolerance)
+        errors = [
+            i
+            for i in surface.slab_issues(
+                self.bulk, dataclasses.replace(spec, termination=0, fix_bottom=0)
+            )
+            if i.level == "error"
+        ]
+        if key != self._key:
+            self._key = key
+            self._terminations = [] if errors else surface.terminations(self.bulk, spec)
+            self._fill_terminations()
+            spec = self.spec()
+        if self.termination_list.count() == 0 and not errors:
+            return [
+                Issue(
+                    "error",
+                    "slab.termination",
+                    "No termination is symmetric: untick Symmetric slabs only.",
+                    "termination",
+                )
+            ], None
+        issues = surface.slab_issues(self.bulk, spec)
+        if any(i.level == "error" for i in issues):
+            return issues, None
+        return issues, surface.build_slab(self.bulk, spec)
+
+    def highlight(self, result: Structure) -> list[int]:
+        assert result.fixed is not None
+        return [int(i) for i in result.fixed.any(axis=1).nonzero()[0]]
+
+    def describe(self, result: Structure) -> str:
+        text = super().describe(result)
+        n = self.fix_bottom.value()
+        if n:
+            text += f" The {n} fixed bottom layer{'s are' if n > 1 else ' is'} highlighted."
+        return text
+
+
+# =========================================================================== adsorbates
+class AdsorbateDialog(BuilderDialog):
+    """An atom or molecule on a site of a slab's top or bottom surface."""
+
+    def __init__(self, structure: Structure, parent: QWidget | None = None) -> None:
+        super().__init__("Adsorbate", parent)
+        self.slab = structure
+        self._sites: list[sites.AdsorptionSite] = []
+        self._key: tuple[Any, ...] | None = None
+        self.adsorbate = QComboBox()
+        self.adsorbate.setEditable(True)
+        self.adsorbate.addItems(list(sites.ADSORBATES))
+        self.adsorbate.setCurrentText("O")
+        self.field("Adsorbate", self.adsorbate, "adsorbate", "An element or a small molecule.")
+        self.side = QComboBox()
+        self.side.addItem("Top surface", "top")
+        self.side.addItem("Bottom surface", "bottom")
+        self.field("Surface", self.side)
+        cells = QWidget()
+        row = QHBoxLayout(cells)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.repeat = [_spin(1, 10, 1), _spin(1, 10, 1)]
+        row.addWidget(self.repeat[0])
+        row.addWidget(QLabel("×"))
+        row.addWidget(self.repeat[1])
+        row.addStretch(1)
+        self.field("In-plane cells", cells, "matrix", "A larger surface cell lowers the coverage.")
+        self.site_list = QListWidget()
+        self.site_list.setMinimumHeight(110)
+        self.site_list.currentRowChanged.connect(self.changed)
+        self.field("Site", self.site_list, "site")
+        self.height_box = _dspin(0.0, 10.0, 0.0, 3, " Å")
+        self.height_box.setSpecialValueText("Automatic (bond length)")
+        self.field(
+            "Height", self.height_box, "height", "Of the binding atom above the surface layer."
+        )
+        self.rotation = _dspin(-180.0, 180.0, 0.0, 1, "°")
+        self.field("Rotation", self.rotation, None, "About the surface normal.")
+        self.watch(self.adsorbate, self.side, self.height_box, self.rotation, *self.repeat)
+        self.adsorbate.editTextChanged.connect(self.changed)
+        self.refresh()
+
+    def surface_cell(self) -> Structure:
+        n, m = (box.value() for box in self.repeat)
+        return self.slab if n == m == 1 else build.supercell(self.slab, [n, m, 1])
+
+    def adsorption_sites(self) -> list[sites.AdsorptionSite]:
+        return list(self._sites)
+
+    def select_site(self, label: str) -> None:
+        for row, site in enumerate(self._sites):
+            if site.label == label:
+                self.site_list.setCurrentRow(row)
+        self.refresh()
+
+    def spec(self) -> sites.AdsorbateSpec:
+        return sites.AdsorbateSpec(
+            self.adsorbate.currentText().strip(),
+            max(self.site_list.currentRow(), 0),
+            self.side.currentData(),
+            self.height_box.value() or None,
+            self.rotation.value(),
+        )
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        slab = self.surface_cell()
+        key = (slab.id, self.side.currentData())
+        if key != self._key:
+            self._key = key
+            try:
+                self._sites = sites.adsorption_sites(slab, self.side.currentData())
+            except PwguiError:
+                self._sites = []
+            keep = self.site_list.currentRow()
+            self.site_list.blockSignals(True)
+            self.site_list.clear()
+            for site in self._sites:
+                self.site_list.addItem(f"{site.label}  ×{site.multiplicity}")
+            self.site_list.setCurrentRow(min(max(keep, 0), self.site_list.count() - 1))
+            self.site_list.blockSignals(False)
+        issues = sites.adsorbate_issues(slab, self.spec())
+        if any(i.level == "error" for i in issues):
+            return issues, None
+        result = sites.add_adsorbate(slab, self.spec())
+        if slab is not self.slab:  # the parent is the slab the user opened
+            result = dataclasses.replace(
+                result,
+                provenance={
+                    **result.provenance,
+                    "parent": self.slab.id,
+                    "params": {
+                        **result.provenance["params"],
+                        "surface_cell": [box.value() for box in self.repeat],
+                    },
+                },
+            )
+        return issues, result
+
+    def highlight(self, result: Structure) -> list[int]:
+        return list(range(self.surface_cell().nat, result.nat))
+
+    def describe(self, result: Structure) -> str:
+        try:
+            per_cell = sites.coverage(self.surface_cell(), self.side.currentData())
+        except PwguiError:
+            return super().describe(result)
+        coverage = "1 ML" if per_cell == 1 else f"1/{per_cell} ML"
+        return f"{super().describe(result)} Coverage {coverage} (one adsorbate per surface cell)."
+
+
+# =========================================================================== defects
+class DefectDialog(BuilderDialog):
+    """A vacancy or substitution on one of the inequivalent sites, optionally in a supercell."""
+
+    def __init__(self, structure: Structure, parent: QWidget | None = None) -> None:
+        super().__init__("Point Defect", parent)
+        self.host = structure
+        self._orbits: list[sites.SiteOrbit] = []
+        self._key: str | None = None
+        modes = QWidget()
+        row = QHBoxLayout(modes)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.vacancy = QRadioButton("Vacancy")
+        self.substitution = QRadioButton("Substitution")
+        self.vacancy.setChecked(True)
+        for button in (self.vacancy, self.substitution):
+            row.addWidget(button)
+            button.toggled.connect(self.changed)
+        row.addStretch(1)
+        self.field("Defect", modes)
+        cells = QWidget()
+        line = QHBoxLayout(cells)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.repeat = [_spin(1, 10, 1) for _ in range(3)]
+        for i, box in enumerate(self.repeat):
+            if i:
+                line.addWidget(QLabel("×"))
+            line.addWidget(box)
+            box.valueChanged.connect(self.changed)
+        line.addStretch(1)
+        self.field("Supercell", cells, "structure", "Repeat the cell first: defects need room.")
+        self.site_list = QListWidget()
+        self.site_list.setMinimumHeight(110)
+        self.site_list.currentRowChanged.connect(self.changed)
+        self.field("Site", self.site_list, "site", "One site per set of symmetry-equivalent sites.")
+        self.element = QLineEdit()
+        self.element.setPlaceholderText("e.g. P")
+        self.field("New element", self.element, "element")
+        self.element.textChanged.connect(self.changed)
+        self.refresh()
+
+    def cell(self) -> Structure:
+        n = [box.value() for box in self.repeat]
+        return self.host if n == [1, 1, 1] else build.supercell(self.host, n)
+
+    def orbits(self) -> list[sites.SiteOrbit]:
+        return list(self._orbits)
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        cell = self.cell()
+        self.element.setEnabled(self.substitution.isChecked())
+        if cell.id != self._key:
+            self._key = cell.id
+            self._orbits = sites.inequivalent_sites(cell)
+            keep = self.site_list.currentRow()
+            self.site_list.blockSignals(True)
+            self.site_list.clear()
+            for orbit in self._orbits:
+                self.site_list.addItem(orbit.description)
+            self.site_list.setCurrentRow(min(max(keep, 0), self.site_list.count() - 1))
+            self.site_list.blockSignals(False)
+        issues = sites.defect_issues(cell)
+        row = self.site_list.currentRow()
+        if row < 0:
+            return issues, None
+        index = self._orbits[row].index
+        if self.vacancy.isChecked():
+            result = sites.vacancy(cell, index)
+        else:
+            element = self.element.text().strip()
+            if not element:
+                return [
+                    *issues,
+                    Issue("error", "defect.element", "Give the new element.", "element"),
+                ], None
+            try:
+                result = sites.substitution(cell, index, element)
+            except PwguiError as exc:
+                return [*issues, Issue("error", "defect.element", str(exc), "element")], None
+        if cell is not self.host:
+            result = dataclasses.replace(
+                result,
+                provenance={
+                    **result.provenance,
+                    "parent": self.host.id,
+                    "params": {
+                        **result.provenance["params"],
+                        "supercell": [b.value() for b in self.repeat],
+                    },
+                },
+            )
+        return issues, result
+
+    def highlight(self, result: Structure) -> list[int]:
+        row = self.site_list.currentRow()
+        if self.substitution.isChecked() and 0 <= row < len(self._orbits):
+            return [self._orbits[row].index]
+        return []
+
+
+__all__ = [
+    "AdsorbateDialog",
+    "BuilderDialog",
+    "CrystalDialog",
+    "DefectDialog",
+    "SlabDialog",
+    "SupercellDialog",
+]

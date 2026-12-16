@@ -15,6 +15,7 @@ milestone that delivers them, so the final information architecture is visible f
 
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import sqlite3
@@ -79,12 +80,21 @@ from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.surface import builders_available
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
+from pwgui.gui.dialogs.builders import (
+    AdsorbateDialog,
+    BuilderDialog,
+    CrystalDialog,
+    DefectDialog,
+    SlabDialog,
+    SupercellDialog,
+)
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
@@ -306,6 +316,22 @@ class MainWindow(QMainWindow):
             tip="Set up a pw.x calculation and write it as a portable deck (pw.in, pseudos, …)",
         )
         self.act_export.setShortcut("Ctrl+E")
+        #: Build menu: kind → action (BUILDERS in gui/dialogs/builders.py)
+        self.build_actions = {
+            kind: self._action(text, functools.partial(self.open_builder, kind), tip=tip)
+            for kind, text, tip in [
+                ("crystal", "Crystal from &Space Group…", "A crystal from its asymmetric unit"),
+                (
+                    "supercell",
+                    "&Supercell / Transform…",
+                    "Supercells, primitive and conventional cells",
+                ),
+                ("slab", "Surface S&lab…", "A slab cut along Miller indices, with vacuum"),
+                ("adsorbate", "&Adsorbate…", "An atom or molecule on a slab's surface"),
+                ("defect", "&Defect…", "A vacancy or substitution, in a supercell"),
+            ]
+        }
+        self._update_build_actions(False)
         self.act_save_structure = self._action(
             "&Save Structure to Project",
             self.save_current_structure,
@@ -434,15 +460,8 @@ class MainWindow(QMainWindow):
         theme.addActions(list(self.theme_actions.values()))
 
         build = menu("&Build")
-        for text, what in [
-            ("Crystal from &Space Group…", "space group + Wyckoff positions"),
-            ("&Supercell / Transform…", "supercells, primitive ↔ conventional"),
-            ("Surface S&lab…", "Miller-index slabs with vacuum"),
-            ("&Defects…", "vacancies, substitutions, interstitials"),
-            ("&Adsorbates…", "adsorption sites on slabs"),
-            ("&Interface…", "strain-matched heterostructures"),
-        ]:
-            build.addAction(self._planned(text, "M3", what))
+        build.addActions(list(self.build_actions.values()))
+        build.addAction(self._planned("&Interface…", "M7", "strain-matched heterostructures"))
         build.addSeparator()
         build.addAction(self._planned("Search Structure &Databases (OPTIMADE)…", "M3"))
 
@@ -1006,6 +1025,7 @@ class MainWindow(QMainWindow):
         self.act_new_calc.setEnabled(doc is not None)
         self.act_run.setEnabled(doc is not None)
         self.act_export.setEnabled(doc is not None)
+        self._update_build_actions(doc is not None)
 
     # ================================================================== commands
     def import_structure(self, path: str | Path | None = None) -> StructureDocument | None:
@@ -1513,6 +1533,51 @@ class MainWindow(QMainWindow):
             structure = self._project_call(lambda p: p.get_structure(ident))
             if structure is not None:
                 self.properties.show_structure(structure)
+
+    def _update_build_actions(self, has_structure: bool) -> None:
+        available = builders_available()
+        for kind, action in self.build_actions.items():
+            if kind == "crystal":
+                continue
+            needs = kind in ("slab", "adsorbate")
+            action.setEnabled(has_structure and (available or not needs))
+            action.setToolTip(
+                "Needs pymatgen: conda install -c conda-forge pymatgen"
+                if needs and not available
+                else "Open or select a structure first"
+                if not has_structure
+                else action.statusTip()
+            )
+
+    def open_builder(self, kind: str) -> Structure | None:
+        """Run a Build menu dialog on the current structure (Crystal: on nothing) and open its
+        result as a new document. In a project the result joins it as a child of the current
+        structure, whose unsaved edits are saved first."""
+        doc = self.current_structure()
+        if kind == "crystal":
+            dialog: BuilderDialog = CrystalDialog(self)
+        elif doc is None:
+            return None
+        else:
+            dialog = {
+                "supercell": SupercellDialog,
+                "slab": SlabDialog,
+                "adsorbate": AdsorbateDialog,
+                "defect": DefectDialog,
+            }[kind](doc.structure, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.built is None:
+            return None
+        built = dialog.built
+        if doc is not None and kind != "crystal" and self.project is not None and doc.modified:
+            self.save_structure(doc)
+        parent = (
+            "" if doc is None or kind == "crystal" else doc.structure.label or doc.structure.formula
+        )
+        self.open_structure(
+            built,
+            f"Built ({built.provenance.get('op', kind)})" + (f" from {parent}" if parent else ""),
+        )
+        return built
 
     def new_calculation_for_structure(self, structure_id: str) -> None:
         if self.open_project_structure(structure_id) is not None:
