@@ -236,7 +236,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   planes (not pymatgen's units); slabs use a standard frame (a along x, b in xy, c normal along
   z, centred) and Miller indices of the conventional standard cell. pymatgen is the optional
   `builders` extra: import it lazily, only in `surface.py`/`sites.py`, and never use its
-  `lll_reduce` (it tilts a and b out of the surface).
+  `lll_reduce` (it tilts a and b out of the surface). Adsorption sites are PWGui's own
+  (`sites.py`): pymatgen's site finder mislabels four-fold hollows. Count periodic images
+  when classifying sites: in a 1×1 cell a bridge's two atoms are one atom.
 - **Pseudopotential families** (`core/qe/families.py`): match files by **md5, never by name**. PseudoDojo
   renames files (`Fe-sp.psp8` → `Fe.upf` in its UPF archive), and users rename them too. SSSP's PBEsol
   files keep the PBE file names. SSSP metadata is vendored (CC BY 4.0, `tools/fetch_families.py`);

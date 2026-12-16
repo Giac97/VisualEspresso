@@ -340,6 +340,25 @@ def build_parser() -> argparse.ArgumentParser:
     bslab.add_argument(
         "--list", action="store_true", help="list the terminations and write nothing"
     )
+    site_help = "the site, numbered from 1 (see --list)"
+    bvac = bsub.add_parser("vacancy", parents=[from_file, built], help="remove one atom")
+    bvac.add_argument("--site", type=int, default=1, help=site_help)
+    bvac.add_argument("--list", action="store_true", help="list the inequivalent sites")
+    bsubst = bsub.add_parser(
+        "substitute", parents=[from_file, built], help="replace one atom by another element"
+    )
+    bsubst.add_argument("--site", type=int, default=1, help=site_help)
+    bsubst.add_argument("--element", help="the new element")
+    bsubst.add_argument("--list", action="store_true", help="list the inequivalent sites")
+    bads = bsub.add_parser(
+        "adsorbate", parents=[from_file, built], help="put an atom or molecule on a slab"
+    )
+    bads.add_argument("--adsorbate", default="O", help="element or H2O, CO, OH, NH3, CH3, NO")
+    bads.add_argument("--site", type=int, default=1, help=site_help)
+    bads.add_argument("--side", choices=["top", "bottom"], default="top")
+    bads.add_argument("--height", type=float, help="Å above the surface (default: bond length)")
+    bads.add_argument("--rotation", type=float, default=0.0, help="degrees about the normal")
+    bads.add_argument("--list", action="store_true", help="list the adsorption sites")
     for name, text in [
         ("primitive", "the standardized primitive cell"),
         ("conventional", "the standardized conventional cell"),
@@ -441,6 +460,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
             issues = surface.slab_issues(parent, slab_spec)
             ok = not any(i.level == "error" for i in issues)
             result = surface.build_slab(parent, slab_spec) if ok else None
+        elif args.action in ("vacancy", "substitute", "adsorbate"):
+            return _build_site(args, parent)
         elif args.action == "supercell":
             matrix = _numbers(args.matrix, "--matrix")
             issues = b.supercell_issues(parent, matrix)
@@ -469,6 +490,53 @@ def _cmd_build(args: argparse.Namespace) -> int:
         with Project.open_or_create(args.project) as project:
             if parent is not None:
                 project.add_structure(parent)
+            print(f"stored as {project.add_structure(result)[:12]} in {args.project}")
+    return 0
+
+
+def _build_site(args: argparse.Namespace, parent: Any) -> int:
+    """``pwgui build vacancy|substitute|adsorbate``."""
+    import dataclasses
+
+    from pwgui.core.structure import sites
+    from pwgui.core.structure.io import write_structure
+
+    if args.action == "adsorbate":
+        if args.list:
+            for n, site in enumerate(sites.adsorption_sites(parent, args.side), start=1):
+                print(f"{n}  {site.label}  ×{site.multiplicity}")
+            return 0
+        spec = sites.AdsorbateSpec(
+            args.adsorbate, args.site - 1, args.side, args.height, args.rotation
+        )
+        issues = sites.adsorbate_issues(parent, spec)
+        ok = not any(i.level == "error" for i in issues)
+        result = sites.add_adsorbate(parent, spec) if ok else None
+    else:
+        if args.list:
+            for orbit in sites.inequivalent_sites(parent):
+                print(orbit.description)
+            return 0
+        issues = sites.defect_issues(parent)
+        if args.action == "vacancy":
+            result = sites.vacancy(parent, args.site - 1)
+        elif not args.element:
+            raise PwguiError("Give the new element with --element (e.g. --element P).")
+        else:
+            result = sites.substitution(parent, args.site - 1, args.element)
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    if result is None:
+        return 1
+    if args.label:
+        result = dataclasses.replace(result, label=args.label)
+    write_structure(result, args.output)
+    print(f"{result.label}: {result.formula}, {result.nat} atoms -> {args.output}")
+    if args.project is not None:
+        from pwgui.core.project.store import Project
+
+        with Project.open_or_create(args.project) as project:
+            project.add_structure(parent)
             print(f"stored as {project.add_structure(result)[:12]} in {args.project}")
     return 0
 

@@ -70,6 +70,8 @@ pwgui build crystal zno.cif --spacegroup P6_3mc --lattice a=3.25 --lattice c=5.2
     --site Zn,1/3,2/3,0 --site O,1/3,2/3,0.382   # a crystal from its asymmetric unit
 pwgui build supercell zno.cif big.cif --matrix 2,2,1 --project Study   # also primitive, conventional
 pwgui build slab pt.cif slab.cif --miller 111 --layers 4 --vacuum 15 --list   # terminations; builders extra
+pwgui build adsorbate slab.cif slab-O.cif --adsorbate O --site 3   # --list: top, bridge, hollows
+pwgui build vacancy big.cif v.cif --site 1   # --list: inequivalent sites; also substitute --element
 pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands, DOS and PDOS
 pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`
 pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order

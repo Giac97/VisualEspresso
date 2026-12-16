@@ -21,6 +21,7 @@ dependencies:
   - pyqtgraph>=0.13
   # builders extra: slabs and adsorption sites
   - pymatgen>=2025.1
+  - scipy>=1.10
   # dev
   - pytest>=8
   - pytest-qt>=4.4

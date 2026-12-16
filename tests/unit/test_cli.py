@@ -742,3 +742,35 @@ def test_build_slab(capsys, tmp_path) -> None:
     )
     assert code == 1
     assert "terminations" in err
+
+
+def test_build_adsorbate_and_defects(capsys, tmp_path) -> None:
+    pytest.importorskip("pymatgen")
+    from ase.build import bulk
+
+    from pwgui.core.structure.io import read_structure, write_structure
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.structure.surface import SlabSpec, build_slab
+
+    slab = tmp_path / "slab.xyz"
+    pt = Structure.from_ase(bulk("Pt", "fcc", a=3.97))
+    write_structure(build_slab(pt, SlabSpec("111", layers=3, vacuum=14)), slab)
+    code, out, _ = run(capsys, "build", "adsorbate", str(slab), "x.xyz", "--list")
+    assert (code, out.splitlines()[2]) == (0, "3  hollow (fcc)  ×1")
+    with_o = tmp_path / "o.xyz"
+    code, out, _ = run(capsys, "build", "adsorbate", str(slab), str(with_o), "--site", "3")
+    assert code == 0
+    assert "+ O at hollow (fcc)" in out
+    assert read_structure(with_o).nat == 4
+    code, out, _ = run(capsys, "build", "substitute", str(with_o), "x.xyz", "--list")
+    assert out.splitlines()[-1] == "O 4 (1 site, Wyckoff a)"
+    code, out, err = run(
+        capsys, "build", "substitute", str(with_o), str(tmp_path / "s.xyz"), "--site", "4",
+        "--element", "S",
+    )  # fmt: skip
+    assert code == 0
+    assert "defect interacts" in err
+    assert read_structure(tmp_path / "s.xyz").symbols[-1] == "S"
+    code, _, err = run(capsys, "build", "substitute", str(with_o), "x.xyz", "--site", "1")
+    assert code == 1
+    assert "--element" in err
