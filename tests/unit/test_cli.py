@@ -631,6 +631,26 @@ def test_run_convergence_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_eos_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, err = run(
+        capsys, "run", str(cif), str(tmp_path / "w"), "--study", "eos", "--volume-points", "5"
+    )
+    assert code == 0, err
+    assert out.count("\n") >= 6  # header and five volumes
+    assert "V (Å³/atom)" in out
+    # the fake pw.x writes one XML for every run: one volume, so no fit
+    assert "no fit: An equation of state needs at least 5 different volumes" in out
+    code, _, err = run(
+        capsys, "run", str(cif), str(tmp_path / "x"), "--study", "eos", "--volume-range", "0.5"
+    )
+    assert code != 0
+    assert "volume range" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))

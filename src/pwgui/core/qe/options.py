@@ -178,6 +178,11 @@ class ScanOptions:
     #: duals (ecutrho / ecutwfc) of the ecutrho scan
     duals: tuple[float, ...] = ()
     kspacings: tuple[float, ...] = ()  # Å⁻¹ incl. 2π; each distinct mesh is run once
+    #: equation of state: volumes V × (1 ± volume_range), ``volume_points`` of them, evenly spaced
+    volume_range: float = 0.06
+    volume_points: int = 7
+    #: relax the ions at each volume (decision D3); None: when symmetry leaves them free
+    relax_ions: bool | None = None
 
 
 @dataclass(frozen=True)

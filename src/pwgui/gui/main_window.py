@@ -85,7 +85,12 @@ from pwgui.core.structure.surface import builders_available
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
-from pwgui.core.workflow.studies import ConvergenceData, load_convergence, suggested_options
+from pwgui.core.workflow.studies import (
+    ConvergenceData,
+    EosData,
+    load_study,
+    suggested_options,
+)
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
@@ -106,7 +111,7 @@ from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
-from pwgui.gui.documents.study import StudyDocument
+from pwgui.gui.documents.study import STUDY_DOCUMENTS, EosDocument, StudyDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager, workflow_view
@@ -417,6 +422,12 @@ class MainWindow(QMainWindow):
             tip="Convergence of the test selected in the project tree or monitored, and the "
             "suggested cutoff and k-points",
         )
+        self.act_eos_results = self._action(
+            "&Equation of State",
+            self.show_study,
+            tip="Birch–Murnaghan fit of the equation of state selected in the project tree or "
+            "monitored",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -506,8 +517,13 @@ class MainWindow(QMainWindow):
         self.act_convergence_test.triggered.connect(
             partial(self.new_calculation, calculation_type="convergence")
         )
+        self.act_eos = workflows.addAction("&Equation of State…")
+        self.act_eos.setToolTip(
+            "Energies at volumes around the structure (ions relaxed when free) and a "
+            "Birch–Murnaghan fit: V₀, B₀ and B′"
+        )
+        self.act_eos.triggered.connect(partial(self.new_calculation, calculation_type="eos"))
         for text, ms in [
-            ("Equation of State", "M5"),
             ("Elastic Constants", "M5"),
             ("Phonons (DFPT)", "M6"),
             ("Transition State (NEB)", "M6"),
@@ -517,6 +533,7 @@ class MainWindow(QMainWindow):
         analysis = menu("&Analysis")
         analysis.addActions([self.act_band_structure, self.act_dos, self.act_volumetric])
         analysis.addAction(self.act_convergence_results)
+        analysis.addAction(self.act_eos_results)
         for text, ms in [
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -685,20 +702,22 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
-    def study_documents(self) -> list[StudyDocument]:
+    def study_documents(self) -> list[StudyDocument | EosDocument]:
         return [
             w
             for i in range(self.documents.count())
-            if isinstance(w := self.documents.widget(i), StudyDocument)
+            if isinstance(w := self.documents.widget(i), STUDY_DOCUMENTS)
         ]
 
     def show_study(self) -> None:
-        """Analysis → Convergence Test: for the workflow selected in the project tree (or a
-        step of it), or the workflow whose monitor is shown."""
+        """Analysis → Convergence Test / Equation of State: the study selected in the project
+        tree (or a step of it), or the one whose monitor is shown."""
         target = self._workflow_target()
         if target is None:
             self.statusBar().showMessage(
-                "Select a convergence test in the project tree, or show its monitor.", 10000
+                "Select a convergence test or an equation of state in the project tree, or "
+                "show its monitor.",
+                10000,
             )
             return
         self.open_study(*target)
@@ -710,21 +729,36 @@ class MainWindow(QMainWindow):
             if doc.workdir == workdir:
                 self.close_tab(self.documents.indexOf(doc))
 
-        def shown(data: ConvergenceData) -> None:
-            if not data.scans:
-                why = data.notes[0] if data.notes else "no run has finished yet"
-                self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
-                return
-            doc = StudyDocument(data, workdir, self)
-            doc.use_requested.connect(self.use_study_values)
-            index = self.documents.addTab(doc, tab_label(f"Convergence: {name}"))
+        def shown(data: ConvergenceData | EosData) -> None:
+            doc: StudyDocument | EosDocument
+            if isinstance(data, EosData):
+                if not data.points:
+                    why = data.notes[0] if data.notes else "no run has finished yet"
+                    self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                    return
+                doc = EosDocument(data, workdir, self)
+                doc.structure_requested.connect(self.open_eos_structure)
+                title = f"EOS: {name}"
+            else:
+                if not data.scans:
+                    why = data.notes[0] if data.notes else "no run has finished yet"
+                    self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                    return
+                doc = StudyDocument(data, workdir, self)
+                doc.use_requested.connect(self.use_study_values)
+                title = f"Convergence: {name}"
+            index = self.documents.addTab(doc, tab_label(title))
             self.documents.setTabToolTip(index, str(workdir))
             self.documents.setCurrentIndex(index)
 
         def failed(exc: BaseException) -> None:
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
-        run_in_background(lambda: load_convergence(workdir), shown, failed, self)
+        run_in_background(lambda: load_study(workdir), shown, failed, self)
+
+    def open_eos_structure(self, structure: Structure) -> None:
+        """An equation of state's structure at V₀, as a new document (and project structure)."""
+        self.open_structure(structure, "equation of state (V₀)")
 
     def use_study_values(self, data: ConvergenceData) -> None:
         """A new calculation like the scanned one, with the study's suggested values."""
@@ -811,7 +845,7 @@ class MainWindow(QMainWindow):
             return current.workdir, current.data.name
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
-        if isinstance(current, StudyDocument):
+        if isinstance(current, STUDY_DOCUMENTS):
             return current.workdir, current.data.name
         if self.project is None:
             return None
@@ -1771,7 +1805,7 @@ class MainWindow(QMainWindow):
             if isinstance(widget, MonitorDocument):
                 if widget.job.project_workflow in gone_workflows:
                     self.close_tab(index)
-            elif isinstance(widget, (ElectronicDocument, VolumeDocument, StudyDocument)):
+            elif isinstance(widget, (ElectronicDocument, VolumeDocument, *STUDY_DOCUMENTS)):
                 if widget.workdir in gone_workdirs:
                     self.close_tab(index)
             elif isinstance(widget, ResultsDocument):

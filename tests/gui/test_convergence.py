@@ -161,3 +161,96 @@ def test_study_results_and_use_these_values(qtbot, window, tmp_path, monkeypatch
     qtbot.waitUntil(lambda: study not in window.study_documents(), timeout=10000)
     qtbot.waitUntil(lambda: len(window.study_documents()) == 1, timeout=10000)
     assert isinstance(window.study_documents()[0], StudyDocument)
+
+
+# ---------------------------------------------------------------------- equation of state
+def test_equation_of_state_type(qtbot, dialog) -> None:
+    dialog.set_calculation_type("eos")
+    dialog.refresh()
+    assert not dialog.eos_box.isHidden()
+    assert dialog.scan_box.isHidden()
+    options = dialog.options()
+    assert (options.study, options.calculation) == ("eos", "scf")
+    assert (options.scan.volume_range, options.scan.volume_points) == (0.06, 7)
+    assert options.scan.relax_ions is None
+    workflow = dialog.workflow()
+    assert workflow.name.startswith("EOS: ")
+    assert len(tabs(dialog)) == 7  # the SCF is the point at V × 1 (Si: ions not free)
+    assert not dialog.relax_box.isEnabled()
+    dialog.eos_start.setCurrentIndex(dialog.eos_start.findData("vc-relax"))
+    dialog.eos_relax.setCurrentIndex(dialog.eos_relax.findData("yes"))
+    dialog.eos_points.setValue(9)
+    dialog.refresh()
+    options = dialog.options()
+    assert (options.calculation, options.scan.relax_ions) == ("vc-relax", True)
+    assert dialog.relax_box.isEnabled()  # the relaxation's thresholds apply
+    assert len(tabs(dialog)) == 10  # the relaxation and 9 volumes
+    other = CalculationSetupDialog(si(), Config.load())
+    qtbot.addWidget(other)
+    other.set_options(options)
+    assert other.options().scan == options.scan
+    assert other.options().calculation == "vc-relax"
+    assert other.options().study == "eos"
+
+
+def synthetic_eos():
+    import numpy as np
+
+    from pwgui.core.analysis.eos import fit_birch_murnaghan
+    from pwgui.core.structure import edit
+    from pwgui.core.workflow.studies import EosData, EosPoint
+    from tests.unit.workflow.test_studies import bm3
+
+    base = si()
+    points = []
+    for scale in (0.94, 0.97, 1.0, 1.03, 1.06):
+        s = edit.volume_scaled(base, scale)
+        points.append(EosPoint(f"V_{scale:.3f}", scale, s.volume, bm3(s.volume), 0.0, s))
+    fit = fit_birch_murnaghan([p.volume for p in points], [p.energy_ev for p in points], 2)
+    assert np.isclose(fit.v0, 40.9)
+    return EosData("EOS: Si", "low", False, tuple(points), fit, "", (), base)
+
+
+def test_eos_document(qtbot, window, tmp_path) -> None:
+    from pwgui.gui.documents.study import EosDocument
+
+    data = synthetic_eos()
+    doc = EosDocument(data, tmp_path)
+    qtbot.addWidget(doc)
+    assert "B₀ = 91" in doc.summary.text()
+    assert doc.warnings.isHidden()
+    curves = doc.energy_plot.curves()
+    assert list(curves) == ["Birch–Murnaghan fit"]
+    assert len(doc.energy_plot.points()["Runs"]) == 5
+    assert doc.energy_plot.lines()["v0"][0] == pytest.approx(40.9 / 2)
+    assert doc.table.rowCount() == 5
+    assert doc.table.item(0, 5).text() in ("+0.000", "-0.000")  # exact data: no residual
+    doc.structure_requested.connect(window.open_eos_structure)
+    count = window.documents.count()
+    doc.structure_button.click()
+    assert window.documents.count() == count + 1
+    opened = window.current_structure().structure
+    assert opened.volume == pytest.approx(40.9, rel=1e-6)
+    assert opened.provenance["parent"] == data.base.id
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake programs are POSIX scripts")
+def test_eos_runs_and_opens(qtbot, window, monkeypatch) -> None:
+    from pwgui.gui.documents.study import EosDocument
+
+    doc = window.open_example("Si (diamond)")
+    library = window.pseudo_library()
+    options = CalcOptions(study="eos", scan=ScanOptions(volume_points=5))
+    calc = build_pw(doc.structure, {"Si": library.choose("Si")}, options)
+    job = window.submit_workflow(plan_study(calc, options, "Si"), RunSpec(), "Si EOS")
+    qtbot.waitUntil(lambda: job.finished, timeout=60000)
+    assert job.status == "done", job.message
+    window.open_workflow_step(job, "V_0.940")
+    qtbot.waitUntil(lambda: bool(window.study_documents()), timeout=10000)
+    (eos,) = window.study_documents()
+    assert isinstance(eos, EosDocument)
+    assert window.tab_title(eos) == "EOS: Si EOS"
+    # the fake pw.x writes one XML (one volume) for every run: no fit, and the reason
+    assert eos.summary.text().startswith("No fit: An equation of state needs at least 5")
+    assert not eos.structure_button.isEnabled()
+    assert eos.table.rowCount() == 5

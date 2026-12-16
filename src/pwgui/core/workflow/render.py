@@ -100,7 +100,10 @@ class _Renderer:
             if step.kind == "scf":
                 calc = scf_after(parent, self.structures.get(step.parent, parent.structure))
             elif step.kind == "variant":
-                structure = self.structures.get(step.parent, parent.structure)
+                # a parent that keeps its atoms: its exact input, not the XML's copy in bohr
+                structure = parent.structure
+                if moves_atoms(self.workflow, step.parent):
+                    structure = self.structures.get(step.parent, structure)
                 calc = variant_calculation(parent, structure, step.options)
             elif step.kind == "bands":
                 post = _post(step.options)

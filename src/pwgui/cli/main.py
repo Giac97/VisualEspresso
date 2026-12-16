@@ -161,9 +161,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--study",
-        choices=["convergence"],
+        choices=["convergence", "eos"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
-        "mesh; the dual too with --scan); prints the suggested values",
+        "mesh; the dual too with --scan) prints the suggested values; eos (volumes around the "
+        "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit",
+    )
+    properties.add_argument(
+        "--volume-range",
+        type=float,
+        default=0.06,
+        metavar="F",
+        help="eos: volumes V x (1 +/- F) (0.06)",
+    )
+    properties.add_argument(
+        "--volume-points", type=int, default=7, metavar="N", help="eos: number of volumes (7)"
     )
     properties.add_argument(
         "--scan",
@@ -1028,7 +1039,11 @@ def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
         precision=args.precision,
         kspacing=args.kspacing,
         study=args.study,
-        scan=_scan_options(args.scan),
+        scan=dataclasses.replace(
+            _scan_options(args.scan),
+            volume_range=args.volume_range,
+            volume_points=args.volume_points,
+        ),
     )
 
 
@@ -1092,6 +1107,8 @@ def _run_workflow(
     _print_steps(job)
     if workflow.study is not None and workflow.study.kind == "convergence":
         _print_convergence(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "eos":
+        _print_eos(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1107,6 +1124,34 @@ def _print_convergence(workdir: Path) -> None:
             mark = "  ok" if d.within else ""
             print(f"  {d.point.label:>14}  ΔE {d.energy_mev_per_atom:8.3f} meV/atom{extra}{mark}")
         print(f"  {scan.message}")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+
+
+def _print_eos(workdir: Path) -> None:
+    import numpy as np
+
+    from pwgui.core.workflow.studies import eos_structure, load_eos
+
+    data = load_eos(workdir)
+    nat = data.nat
+    print(f"{'V (Å³/atom)':>12} {'E (eV/atom)':>15} {'P (GPa)':>9}")
+    for p in data.points:
+        pressure = f"{p.pressure_gpa:9.3f}" if p.pressure_gpa is not None else f"{'—':>9}"
+        print(f"{p.volume / nat:12.4f} {p.energy_ev / nat:15.6f} {pressure}")
+    fit = data.fit
+    if fit is None:
+        print(f"no fit: {data.fit_error}")
+    else:
+        lengths = ", ".join(f"{x:.4f}" for x in np.linalg.norm(eos_structure(data).cell, axis=1))
+        print(
+            f"Birch-Murnaghan: V0 = {fit.v0:.4f} Å³ ({fit.v0 / nat:.4f} Å³/atom), "
+            f"B0 = {fit.b0_gpa:.2f} GPa, B' = {fit.b_prime:.2f}, "
+            f"rms {fit.rms_mev_per_atom:.3f} meV/atom"
+        )
+        print(f"  cell lengths at V0: {lengths} Å")
+        for issue in fit.issues:
+            print(f"warning: {issue.message}", file=sys.stderr)
     for note in data.notes:
         print(f"note: {note}", file=sys.stderr)
 

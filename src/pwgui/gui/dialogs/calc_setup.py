@@ -134,7 +134,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("bands", "Band structure (an SCF, then bands)", None),
     ("dos", "Density of states / PDOS (an SCF, then DOS)", None),
     ("convergence", "Convergence test (cutoff, k-points)", None),
-    ("eos", "Equation of state", "M5"),
+    ("eos", "Equation of state (volume scan, Birch–Murnaghan fit)", None),
     ("elastic", "Elastic constants", "M5"),
     ("phonons", "Phonons (DFPT)", "M6"),
     ("neb", "Transition state (NEB)", "M6"),
@@ -152,7 +152,18 @@ PROPERTY_TEXT: dict[Property, str] = {
 }
 RELAX_TYPES = {"relax", "vc-relax"}
 #: calculation types that are a scan of an SCF (CalcOptions.study)
-STUDY_TYPES: dict[str, StudyKind] = {"convergence": "convergence"}
+STUDY_TYPES: dict[str, StudyKind] = {"convergence": "convergence", "eos": "eos"}
+#: what an equation of state starts from (its root calculation)
+EOS_STARTS = [
+    ("scf", "This structure as it is (scf)"),
+    ("relax", "A relaxation of the ions (relax)"),
+    ("vc-relax", "A relaxation of ions and cell (vc-relax)"),
+]
+EOS_RELAX = [
+    ("auto", "When symmetry leaves them free"),
+    ("yes", "Always"),
+    ("no", "Never"),
+]
 SCAN_TEXT: dict[ScanParameter, str] = {
     "ecutwfc": "Plane-wave cutoff (ecutwfc, at the current dual)",
     "ecutrho": "Charge-density cutoff (the dual ecutrho/ecutwfc; US and PAW files only)",
@@ -441,8 +452,33 @@ class CalculationSetupDialog(QDialog):
                 "thresholds of the best-converged run (energy, pressure, forces)."
             )
         )
-        self._field(form, "", self.scan_box, "study")
+        self.eos_box = QGroupBox("Equation of state")
+        eos_form = QFormLayout(self.eos_box)
+        self.eos_start = _combo(EOS_STARTS, self)
+        eos_form.addRow("Start from", self.eos_start)
+        self.eos_range = _dspin(1, 20, 6, 1, 1, self)
+        self.eos_range.setSuffix(" %")
+        eos_form.addRow("Volume range ±", self.eos_range)
+        self.eos_points = _ispin(5, 15, 7, self)
+        eos_form.addRow("Volumes", self.eos_points)
+        self.eos_relax = _combo(EOS_RELAX, self)
+        eos_form.addRow("Relax the ions", self.eos_relax)
+        eos_form.addRow(
+            self._note(
+                "Runs the structure at evenly spaced volumes (cell scaled, ions relaxed at "
+                "fixed cell when they are free) and fits a third-order Birch–Murnaghan "
+                "equation: V₀, B₀ and B′. After a relaxation, the volumes scale its result."
+            )
+        )
+        self.study_panel = QWidget(self)
+        panel = QVBoxLayout(self.study_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.addWidget(self.scan_box)
+        panel.addWidget(self.eos_box)
+        self._field(form, "", self.study_panel, "study")
+        self.study_panel.setVisible(False)
         self.scan_box.setVisible(False)
+        self.eos_box.setVisible(False)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
         self.prefix_edit = QLineEdit("pwgui")
@@ -1133,6 +1169,7 @@ class CalculationSetupDialog(QDialog):
         for check in self.scan_checks.values():
             check.toggled.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
+        self.eos_start.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
         self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
@@ -1237,13 +1274,17 @@ class CalculationSetupDialog(QDialog):
             self.calc_type.setCurrentIndex(self.calc_type.findData("scf"))
             return
         study = STUDY_TYPES.get(calc)
+        self.study_panel.setVisible(study is not None)
         self.scan_box.setVisible(study == "convergence")
+        self.eos_box.setVisible(study == "eos")
         if study is not None:
             self.calc_type_note.setText(
-                "A scan of an SCF: one workflow of runs, one after another. Properties are "
-                "computed in a calculation of their own."
+                "A scan: one workflow of runs, one after another. Properties are computed in a "
+                "calculation of their own."
             )
             self.calc_type_note.show()
+        if study == "eos":
+            calc = self.eos_start.currentData()  # its settings: relaxation, cell
         self.relax_box.setEnabled(calc in RELAX_TYPES)
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
@@ -1277,7 +1318,20 @@ class CalculationSetupDialog(QDialog):
 
     def scan_options(self) -> ScanOptions:
         ticked = tuple(p for p, check in self.scan_checks.items() if check.isChecked())
-        return ScanOptions(convergence=ticked)
+        relax = self.eos_relax.currentData()
+        return ScanOptions(
+            convergence=ticked,
+            volume_range=round(self.eos_range.value() / 100, 6),
+            volume_points=self.eos_points.value(),
+            relax_ions=None if relax == "auto" else relax == "yes",
+        )
+
+    def _calculation(self) -> str:
+        """pw.x's calculation: the type's, or a study's starting calculation."""
+        study = self.study()
+        if study == "eos":
+            return str(self.eos_start.currentData())
+        return "scf" if study else str(self.calc_type.currentData())
 
     def properties(self) -> tuple[Property, ...]:
         """The ticked properties that the calculation allows, in recipe order."""
@@ -1358,7 +1412,7 @@ class CalculationSetupDialog(QDialog):
             kpoints=self.kpoints(),
             hubbard=self.hubbard_spec(),
             per_kind={var: dict(values) for var, values in self.per_kind.items()},
-            calculation="scf" if self.study() else self.calc_type.currentData(),
+            calculation=self._calculation(),  # type: ignore[arg-type]
             study=self.study(),
             scan=self.scan_options(),
             precision=self.precision.currentData(),
@@ -1427,8 +1481,15 @@ class CalculationSetupDialog(QDialog):
         """Show ``options``: the inverse of :meth:`options` (``set_options(options())`` keeps
         the dialog as it is). Pseudopotentials are set separately (:meth:`set_calculation`)."""
         self._select(self.calc_type, options.study or options.calculation)
+        scan = options.scan
         for parameter, check in self.scan_checks.items():
-            check.setChecked(parameter in options.scan.convergence)
+            check.setChecked(parameter in scan.convergence)
+        if options.study == "eos":
+            self._select(self.eos_start, options.calculation)
+        self.eos_range.setValue(scan.volume_range * 100)
+        self.eos_points.setValue(scan.volume_points)
+        ions = "auto" if scan.relax_ions is None else "yes" if scan.relax_ions else "no"
+        self._select(self.eos_relax, ions)
         self._select(self.precision, options.precision)  # applies the level's values
         self.title_edit.setText(options.title)
         self.prefix_edit.setText(options.prefix)

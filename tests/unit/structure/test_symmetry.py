@@ -5,7 +5,12 @@ import pytest
 from ase.build import bulk
 
 from pwgui.core.structure.model import Structure
-from pwgui.core.structure.symmetry import crystal_system, standardize, symmetry_info
+from pwgui.core.structure.symmetry import (
+    crystal_system,
+    internal_degrees_of_freedom,
+    standardize,
+    symmetry_info,
+)
 
 
 @pytest.mark.parametrize(
@@ -61,3 +66,29 @@ def test_crystal_system_bounds() -> None:
     assert crystal_system(168) == "hexagonal"
     with pytest.raises(ValueError, match="231"):
         crystal_system(231)
+
+
+@pytest.mark.parametrize(
+    ("atoms", "free"),
+    [
+        (lambda: bulk("Si", "diamond", a=5.43), 0),
+        (lambda: bulk("Si", "diamond", a=5.43, cubic=True), 0),
+        (lambda: bulk("NaCl", "rocksalt", a=5.6), 0),
+        (lambda: bulk("Al", "fcc", a=4.05), 0),
+        (lambda: bulk("ZnO", "wurtzite", a=3.25, c=5.2, u=0.38), 1),  # u
+    ],
+)
+def test_internal_degrees_of_freedom(atoms, free) -> None:
+    assert internal_degrees_of_freedom(Structure.from_ase(atoms())) == free
+
+
+def test_degrees_of_freedom_of_a_molecule_and_a_distortion() -> None:
+    from ase.build import molecule
+
+    water = molecule("H2O")
+    water.center(vacuum=5.0)
+    water.pbc = True
+    assert internal_degrees_of_freedom(Structure.from_ase(water)) == 2  # C2v: two A1 modes
+    si = bulk("Si", "diamond", a=5.43)
+    si.positions[1] += (0.01, 0.0, 0.0)  # P1-like: every coordinate but translations
+    assert internal_degrees_of_freedom(Structure.from_ase(si)) > 0

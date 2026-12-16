@@ -22,18 +22,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from pwgui.core.analysis.convergence import (
     THRESHOLDS,
     ScanPoint,
     ScanResult,
     analyze_scan,
 )
+from pwgui.core.analysis.eos import MIN_POINTS, EosFit, fit_birch_murnaghan
 from pwgui.core.qe.kpoints import KMesh, effective_spacing, mesh_from_spacing
 from pwgui.core.qe.options import CalcOptions, ScanParameter
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.structure.edit import volume_scaled
+from pwgui.core.structure.model import Structure
+from pwgui.core.structure.symmetry import internal_degrees_of_freedom
 from pwgui.core.workflow.model import Step, Study, Workflow
 from pwgui.core.workflow.variants import VariantOptions
-from pwgui.errors import WorkflowError
+from pwgui.errors import StructureError, WorkflowError
 
 #: factors of the calculation's ecutwfc in a default cutoff scan (rounded to 5 Ry)
 ECUT_FACTORS = (0.6, 0.8, 1.2, 1.4, 1.6, 2.0)
@@ -44,6 +50,9 @@ KSPACINGS = (0.6, 0.5, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.12, 0.1, 0.08, 0.06)
 #: a default k-point scan stays within these factors of the calculation's own spacing
 KSPACING_RANGE = (0.4, 2.5)
 ROOT = "scf"
+#: an equation of state's largest volume change, and most points
+MAX_VOLUME_RANGE = 0.2
+MAX_VOLUME_POINTS = 15
 #: a scan point before it runs: step name, scanned value, label, variant options
 Point = tuple[str, float, str, dict[str, Any]]
 
@@ -128,40 +137,87 @@ def plan_study(calc: PwCalculation, options: CalcOptions, name: str = "") -> Wor
             "A study is a calculation of its own: untick the properties, or compute them in a "
             "separate calculation."
         )
-    calculation = str(calc.get("control", "calculation", "scf"))
     label = name or calc.structure.label or calc.structure.formula
     if study == "convergence":
-        if calculation != "scf":
-            raise WorkflowError(
-                "A convergence test scans an SCF: set the calculation to Single point (scf)."
-            )
-        scans: dict[str, list[list[Any]]] = {}
-        steps = [Step(ROOT, "pw")]
-        names = {ROOT}
-        for parameter in options.scan.convergence:
-            if parameter == "ecutwfc":
-                points = _ecut_scan(calc, options.scan.ecutwfc_ry)
-            elif parameter == "ecutrho":
-                if not any(p.is_ultrasoft_or_paw for p in calc.pseudos.values()):
-                    continue  # norm-conserving files: ecutrho = 4·ecutwfc is exact
-                points = _dual_scan(calc, options.scan.duals)
-            elif parameter == "kspacing":
-                own = options.kspacing if options.kspacing is not None else options.level.kspacing
-                points = _kspacing_scan(calc, options.scan.kspacings, own)
-            else:
-                raise WorkflowError(f"Unknown scan parameter {parameter!r}.")
-            for step_name, _value, _label, variant in points:
-                if step_name not in names:
-                    steps.append(Step(step_name, "variant", ROOT, variant))
-                    names.add(step_name)
-            scans[parameter] = [[n, v, lab] for n, v, lab, _ in points]
-        if len(steps) == 1:
-            raise WorkflowError("The convergence test has nothing to scan.")
-        e0 = float(calc.get("system", "ecutwfc"))
-        dual = float(calc.get("system", "ecutrho", 4 * e0)) / e0
-        record = {"precision": options.precision, "dual": dual, "scans": scans}
-        return Workflow(f"Convergence: {label}", calc, tuple(steps), Study("convergence", record))
+        return _plan_convergence(calc, options, label)
+    if study == "eos":
+        return _plan_eos(calc, options, label)
     raise WorkflowError(f"The {study} study is not available yet.")
+
+
+def _plan_convergence(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow:
+    if str(calc.get("control", "calculation", "scf")) != "scf":
+        raise WorkflowError(
+            "A convergence test scans an SCF: set the calculation to Single point (scf)."
+        )
+    scans: dict[str, list[list[Any]]] = {}
+    steps = [Step(ROOT, "pw")]
+    names = {ROOT}
+    for parameter in options.scan.convergence:
+        if parameter == "ecutwfc":
+            points = _ecut_scan(calc, options.scan.ecutwfc_ry)
+        elif parameter == "ecutrho":
+            if not any(p.is_ultrasoft_or_paw for p in calc.pseudos.values()):
+                continue  # norm-conserving files: ecutrho = 4·ecutwfc is exact
+            points = _dual_scan(calc, options.scan.duals)
+        elif parameter == "kspacing":
+            own = options.kspacing if options.kspacing is not None else options.level.kspacing
+            points = _kspacing_scan(calc, options.scan.kspacings, own)
+        else:
+            raise WorkflowError(f"Unknown scan parameter {parameter!r}.")
+        for step_name, _value, _label, variant in points:
+            if step_name not in names:
+                steps.append(Step(step_name, "variant", ROOT, variant))
+                names.add(step_name)
+        scans[parameter] = [[n, v, lab] for n, v, lab, _ in points]
+    if len(steps) == 1:
+        raise WorkflowError("The convergence test has nothing to scan.")
+    e0 = float(calc.get("system", "ecutwfc"))
+    dual = float(calc.get("system", "ecutrho", 4 * e0)) / e0
+    record = {"precision": options.precision, "dual": dual, "scans": scans}
+    return Workflow(f"Convergence: {label}", calc, tuple(steps), Study("convergence", record))
+
+
+def eos_scales(volume_range: float, points: int) -> list[float]:
+    """Volume factors of an equation of state: ``points`` evenly spaced over 1 ± range."""
+    if not 0 < volume_range <= MAX_VOLUME_RANGE:
+        raise WorkflowError(
+            f"The volume range must be between 0 and ±{MAX_VOLUME_RANGE:.0%} "
+            f"(not ±{volume_range:.1%})."
+        )
+    if not MIN_POINTS <= points <= MAX_VOLUME_POINTS:
+        raise WorkflowError(
+            f"An equation of state needs {MIN_POINTS} to {MAX_VOLUME_POINTS} volumes, not {points}."
+        )
+    return [round(1 - volume_range + 2 * volume_range * i / (points - 1), 6) for i in range(points)]
+
+
+def _plan_eos(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow:
+    calculation = str(calc.get("control", "calculation", "scf"))
+    if calculation not in ("scf", "relax", "vc-relax"):
+        raise WorkflowError(
+            f"An equation of state starts from a single point or a relaxation, not {calculation}."
+        )
+    scan = options.scan
+    relax_ions = scan.relax_ions
+    if relax_ions is None:
+        try:
+            relax_ions = internal_degrees_of_freedom(calc.structure) > 0
+        except StructureError:
+            relax_ions = True  # unknown: relaxing is the safe choice
+    root_is_point = calculation == "scf" and not relax_ions
+    steps = [Step(ROOT, "pw")]
+    points: list[list[Any]] = []
+    for factor in eos_scales(scan.volume_range, scan.volume_points):
+        if root_is_point and factor == 1.0:
+            points.append([ROOT, factor])
+            continue
+        step_name = f"V_{factor:.3f}"
+        variant = VariantOptions(volume_scale=factor, relax_ions=relax_ions).to_dict()
+        steps.append(Step(step_name, "variant", ROOT, variant))
+        points.append([step_name, factor])
+    record = {"precision": options.precision, "relax_ions": relax_ions, "points": points}
+    return Workflow(f"EOS: {label}", calc, tuple(steps), Study("eos", record))
 
 
 # ---------------------------------------------------------------------- results
@@ -196,23 +252,43 @@ def _point(
     )
 
 
-def load_convergence(workdir: str | Path) -> ConvergenceData:
-    """The convergence study in ``workdir`` (a workflow folder), from the runs that finished.
-    Raises WorkflowError if the folder holds no convergence study."""
-    from pwgui.core.run.workflow import STEPS_DIR, WORKFLOW_FILE, attach_workflow
-    from pwgui.errors import PwguiError
+def _read_study(workdir: Path) -> tuple[Workflow, Mapping[str, str], Mapping[str, Any]]:
+    """The workflow in ``workdir``, its steps' states and their job entries."""
+    from pwgui.core.run.workflow import WORKFLOW_FILE, attach_workflow
 
-    workdir = Path(workdir)
     try:
         workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
+    job = attach_workflow(workdir)
+    states = job.step_states() if job is not None else {}
+    entries: Mapping[str, Any] = (job.info().get("steps", {}) if job else {}) or {}
+    return workflow, states, entries
+
+
+def study_kind(workdir: str | Path) -> str | None:
+    """The kind of study in a workflow folder (None: a workflow without one). Reads one file."""
+    from pwgui.core.run.workflow import WORKFLOW_FILE
+
+    try:
+        data = json.loads((Path(workdir) / WORKFLOW_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    study = data.get("study") if isinstance(data, dict) else None
+    return str(study["kind"]) if isinstance(study, dict) and "kind" in study else None
+
+
+def load_convergence(workdir: str | Path) -> ConvergenceData:
+    """The convergence study in ``workdir`` (a workflow folder), from the runs that finished.
+    Raises WorkflowError if the folder holds no convergence study."""
+    from pwgui.core.run.workflow import STEPS_DIR
+    from pwgui.errors import PwguiError
+
+    workdir = Path(workdir)
+    workflow, states, entries = _read_study(workdir)
     study = workflow.study
     if study is None or study.kind != "convergence":
         raise WorkflowError(f"{workdir}: the workflow is not a convergence test.")
-    job = attach_workflow(workdir)
-    states = job.step_states() if job is not None else {}
-    entries: Mapping[str, Mapping[str, Any]] = (job.info().get("steps", {}) if job else {}) or {}
     precision = str(study.options.get("precision", "normal"))
     thresholds = THRESHOLDS.get(precision, THRESHOLDS["normal"])  # type: ignore[call-overload]
     scans: dict[ScanParameter, ScanResult] = {}
@@ -259,9 +335,154 @@ def suggested_options(options: CalcOptions, data: ConvergenceData) -> CalcOption
     return dataclasses.replace(options, **changes)
 
 
+# ---------------------------------------------------------------------- equation of state
+@dataclass(frozen=True)
+class EosPoint:
+    """One volume of an equation of state, as its run finished."""
+
+    step: str
+    scale: float  # volume factor
+    volume: float  # Å³ per cell
+    energy_ev: float  # per cell
+    pressure_gpa: float | None
+    structure: Structure  # the run's final structure (relaxed ions, if they were)
+
+
+@dataclass(frozen=True)
+class EosData:
+    """An equation of state as far as its runs finished, and its fit (None: too few runs, or
+    no minimum; ``fit_error`` says why)."""
+
+    name: str
+    precision: str
+    relax_ions: bool
+    points: tuple[EosPoint, ...]
+    fit: EosFit | None
+    fit_error: str
+    notes: tuple[str, ...]
+    #: the structure the volumes scale (the calculation's, or its relaxation's result)
+    base: Structure
+
+    @property
+    def nat(self) -> int:
+        return self.base.nat
+
+
+def load_eos(workdir: str | Path) -> EosData:
+    """The equation of state in ``workdir`` (a workflow folder): its finished runs and the BM3
+    fit. Raises WorkflowError if the folder holds no equation of state."""
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.workflow import STEPS_DIR
+    from pwgui.core.workflow.analysis import step_xml
+    from pwgui.errors import PwguiError
+
+    workdir = Path(workdir)
+    workflow, states, entries = _read_study(workdir)
+    study = workflow.study
+    if study is None or study.kind != "eos":
+        raise WorkflowError(f"{workdir}: the workflow is not an equation of state.")
+    root = workflow.root_step.name
+    base = workflow.root.structure
+    notes: list[str] = []
+    relaxed = str(workflow.root.get("control", "calculation", "scf")) != "scf"
+    if relaxed and states.get(root) == "done":  # the volumes scale the relaxed structure
+        try:
+            xml = step_xml(workdir / STEPS_DIR / root, entries.get(root, {}))
+            base = read_pw_xml(xml).structure
+        except (OSError, ValueError, PwguiError) as exc:
+            notes.append(f"The relaxation's result cannot be read ({exc}).")
+    points: list[EosPoint] = []
+    for name, scale in study.options.get("points") or []:
+        state = states.get(name, "pending")
+        if state != "done":
+            if state not in ("pending", "running"):
+                notes.append(f"Run {name} {state}; left out.")
+            continue
+        try:
+            results = read_pw_xml(step_xml(workdir / STEPS_DIR / name, entries.get(name, {})))
+        except (OSError, ValueError, PwguiError) as exc:
+            notes.append(f"Run {name} cannot be read ({exc}).")
+            continue
+        final = results.structure
+        points.append(
+            EosPoint(
+                name,
+                float(scale),
+                float(abs(np.linalg.det(final.cell))),
+                float(results.energy_ev),
+                results.pressure_gpa,
+                final,
+            )
+        )
+    fit: EosFit | None = None
+    fit_error = ""
+    try:
+        fit = fit_birch_murnaghan(
+            [p.volume for p in points], [p.energy_ev for p in points], base.nat
+        )
+    except ValueError as exc:
+        fit_error = str(exc)
+    return EosData(
+        workflow.name,
+        str(study.options.get("precision", "normal")),
+        bool(study.options.get("relax_ions", False)),
+        tuple(points),
+        fit,
+        fit_error,
+        tuple(notes),
+        base,
+    )
+
+
+def load_study(workdir: str | Path) -> ConvergenceData | EosData:
+    """The study in a workflow folder, by its kind. Raises WorkflowError for a workflow
+    without a study (or one whose results cannot be shown yet)."""
+    kind = study_kind(workdir)
+    if kind == "convergence":
+        return load_convergence(workdir)
+    if kind == "eos":
+        return load_eos(workdir)
+    raise WorkflowError(
+        f"{workdir}: not a study" if kind is None else f"{workdir}: {kind} results come later."
+    )
+
+
+def eos_structure(data: EosData) -> Structure:
+    """The structure at the fitted V₀: the base structure scaled evenly (a child of it). With
+    relaxed ions, the fractional positions come from the run nearest V₀. Raises WorkflowError
+    without a fit."""
+    fit = data.fit
+    if fit is None:
+        raise WorkflowError(f"No equation of state was fitted: {data.fit_error}")
+    base = data.base
+    factor = fit.v0 / float(abs(np.linalg.det(base.cell)))
+    try:
+        scaled = volume_scaled(base, factor)
+    except StructureError as exc:
+        raise WorkflowError(f"V₀ is too far from the scanned structure: {exc}") from None
+    if not data.relax_ions or not data.points:
+        return scaled
+    nearest = min(data.points, key=lambda p: abs(p.volume - fit.v0))
+    if nearest.structure.nat != base.nat:
+        return scaled
+    # one edit of the base: the scaled cell, with the relaxed fractional positions
+    return base.replace(
+        op=str(scaled.provenance["op"]),
+        cell=scaled.cell,
+        positions=nearest.structure.scaled_positions @ scaled.cell,
+    )
+
+
 __all__ = [
     "ConvergenceData",
+    "EosData",
+    "EosPoint",
+    "eos_scales",
+    "eos_structure",
     "load_convergence",
+    "load_eos",
+    "load_study",
     "plan_study",
+    "study_kind",
     "suggested_options",
 ]

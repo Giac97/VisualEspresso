@@ -186,6 +186,16 @@ def test_variants_of_an_scf_are_rendered_now(lib) -> None:
     assert rendered["v1"].calculation.structure.volume > rendered["v0"].calculation.structure.volume
 
 
+def test_variants_of_an_scf_ignore_its_stored_structure(lib) -> None:
+    # the supervisor stores an SCF's final structure (read back from its XML, through bohr):
+    # the variants still deform the exact input structure
+    wf = scan(si_calc(lib), [e1(0.01)])
+    stored = edit.volume_scaled(wf.root.structure, 0.98)
+    rendered = render_step(wf, "v0", {"scf": stored})
+    expected = edit.strained(wf.root.structure, e1(0.01).strain)
+    assert rendered.calculation.structure.id == expected.id
+
+
 def test_variants_of_a_relaxation_wait_for_its_structure(lib, tmp_path) -> None:
     wf = scan(si_calc(lib, calculation="relax"), [e1(0.01)])
     assert render_step(wf, "v0").provisional

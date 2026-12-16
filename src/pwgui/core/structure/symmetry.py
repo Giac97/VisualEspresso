@@ -117,4 +117,42 @@ def standardize(
     )
 
 
-__all__ = ["SymmetryInfo", "crystal_system", "standardize", "symmetry_info"]
+def internal_degrees_of_freedom(s: Structure, symprec: float = DEFAULT_SYMPREC) -> int:
+    """How many atomic coordinates the space group leaves free, rigid translations excluded:
+    0 for diamond Si or rock salt (forces vanish by symmetry at any volume), 1 for wurtzite's
+    u. The dimension of the symmetric displacements (the trace of their projector) minus that
+    of the symmetric translations; fixed atoms are not considered."""
+    if s.nat < 2:
+        return 0
+    cell, _ = _spglib_cell(s)
+    try:
+        data = spglib.get_symmetry(cell, symprec=symprec)
+    except Exception as exc:  # spglib.error.SpglibError
+        raise StructureError(f"Symmetry analysis failed: {exc}") from exc
+    if data is None:
+        raise StructureError("Symmetry analysis failed (spglib returned no result).")
+    frac = s.scaled_positions % 1.0
+    lattice = np.asarray(s.cell, dtype=float)
+    rotations = np.asarray(data["rotations"], dtype=float)
+    trace_all = 0.0
+    for rotation, translation in zip(rotations, data["translations"], strict=True):
+        image = frac @ rotation.T + translation
+        for i in range(s.nat):  # the atom j that atom i lands on
+            diff = frac - image[i]
+            diff -= np.round(diff)
+            j = int(np.argmin(np.linalg.norm(diff @ lattice, axis=1)))
+            if j == i:  # only atoms mapped onto themselves add to the trace
+                trace_all += float(np.trace(rotation))
+    n_ops = len(rotations)
+    symmetric = trace_all / n_ops
+    translations = float(np.trace(rotations.sum(axis=0))) / n_ops
+    return max(0, round(symmetric - translations))
+
+
+__all__ = [
+    "SymmetryInfo",
+    "crystal_system",
+    "internal_degrees_of_freedom",
+    "standardize",
+    "symmetry_info",
+]
