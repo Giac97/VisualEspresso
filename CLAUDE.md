@@ -7,11 +7,12 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- M0 ([`M0.md`](docs/implementation/M0.md)), M1 ([`M1.md`](docs/implementation/M1.md)) and M2,
-  Electronic structure ([`M2.md`](docs/implementation/M2.md)), are done, except the first CI run on
-  GitHub. The next milestone is planned in a new `docs/implementation/M3.md` (PLAN.md §5) before
-  any code. Follow a milestone plan's work-package order and its decisions; if the implementation
-  has to deviate, update the plan in the same change.
+- Current milestone: **M3, Builders and databases** (slabs, defects, adsorbates, OPTIMADE search,
+  3D editing). Its plan is [`docs/implementation/M3.md`](docs/implementation/M3.md). Follow its
+  work-package order (WP1 → WP9) and its decisions; if the implementation has to deviate, update
+  the plan in the same change. M0–M2 ([`M0.md`](docs/implementation/M0.md),
+  [`M1.md`](docs/implementation/M1.md), [`M2.md`](docs/implementation/M2.md)) are done, except the
+  first CI run on GitHub.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 
@@ -254,6 +255,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   workflow: each program prints `<dir>/<step>/<program>.out` and copies that step's files (the
   `post_run` fixtures' layout).
   Real pw.x tests are `@pytest.mark.qe` under `tests/integration/`.
+- Every test has a timeout (pytest-timeout): 120 s, and `QE_TIMEOUT_S` for `qe` tests
+  (`tests/conftest.py`). A hang fails that test with its stack instead of stalling the suite.
+  A test waiting for a workflow step's process must also check `process_alive`: `current`
+  names the step before its process starts.
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any
   `QMessageBox` they open (an unpatched `exec()` fails the test; offscreen it would hang).

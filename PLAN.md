@@ -268,7 +268,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M0 | **Foundations** | Repo, packaging, CI; schema parser for INPUT_PW/PH/PP; pseudo indexer; ASE-based structure model; `pw.x` input writer and validator; minimal local runner and XML results; **input-deck export**; SQLite project; CLI | Can generate a valid `pw.x` input for Si from Python or the CLI, run it, read the results, and export a portable deck. See [`docs/implementation/M0.md`](docs/implementation/M0.md). | 2–3 |
 | M1 | **MVP: SCF/relax locally** *(GUI skeleton already built: main window, 3D viewer, setup dialog)* | Main window; 3D structure viewer (pyvistaqt); CIF/POSCAR import; calc panel (Calculation, Hamiltonian basics, Precision, Pseudos, Resources); local backend; live SCF plot; results summary | A user goes from CIF to relaxed structure and energy without touching a text file. See [`docs/implementation/M1.md`](docs/implementation/M1.md). | 5–7 |
 | M2 | **Electronic structure** | Workflow engine v1; bands (ASE `bandpath`), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance. See [`docs/implementation/M2.md`](docs/implementation/M2.md). | 4–6 |
-| M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function | 3–5 |
+| M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
 | M5 | **Mechanical and thermodynamic properties** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x` | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs | 3–5 |
 | M6 | **Phonons and NEB** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer | Si phonon dispersion; NEB of vacancy migration | 4–6 |
@@ -540,6 +540,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - The tutorial's real run found three GUI bugs: the monitor's output stopped following,
       "&" in tab titles, and clipped band-edge labels.
     - M2 is done except the first CI run, which needs a GitHub repository.
+30. **M3 design (2026-12-16),** detailed in [`docs/implementation/M3.md`](docs/implementation/M3.md):
+    - **Libraries:** ASE and spglib for crystals, supercells and defects; pymatgen, an optional
+      `builders` extra, for slab terminations and adsorption sites.
+    - **OPTIMADE:** our own small client on `urllib`; queries only when the user searches.
+    - **Dipole correction:** automatic for work functions of asymmetric slabs, with a work
+      function per side. M2 had it off by default; a Pt(111)/O run showed the one-sided value is
+      wrong for both sides.
+    - **3D editing:** measure, add and move with typed values and picked atoms; no dragging.
+    - **Deferred:** interfaces (to M7), interstitials, molecules from SMILES, Materials
+      Project's own API.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
