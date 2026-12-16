@@ -16,6 +16,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
+from pwgui.core.qe.options import STUDY_KINDS, StudyKind
 from pwgui.core.qe.pseudos import PseudoInfo
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.model import Structure
@@ -28,8 +29,7 @@ READ_FORMATS = frozenset({1, 2})
 
 StepKind = Literal["pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp"]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
-StudyKind = Literal["convergence", "eos", "elastic"]
-STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
+
 
 #: executable of each step kind
 PROGRAMS: Mapping[StepKind, str] = {

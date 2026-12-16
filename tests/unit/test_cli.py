@@ -610,6 +610,27 @@ def test_run_properties_refuses_step_errors(capsys, data_dir, monkeypatch, tmp_p
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_convergence_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, err = run(
+        capsys, "run", str(cif), str(tmp_path / "w"), "--study", "convergence", "--scan", "ecutwfc"
+    )
+    assert code == 0, err
+    assert "ecutwfc:" in out
+    assert "Suggested: ecutwfc" in out  # the fake runs all give one energy
+    code, _, err = run(
+        capsys, "run", str(cif), str(tmp_path / "x"), "--study", "convergence", "--scan", "ecut"
+    )
+    assert code != 0
+    assert "--scan: unknown ecut" in err
+    code, _, err = run(capsys, "export", str(cif), str(tmp_path / "deck"), "--study", "convergence")
+    assert code == 0, err
+    assert (tmp_path / "deck" / "steps" / "scf" / "pw.in").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))

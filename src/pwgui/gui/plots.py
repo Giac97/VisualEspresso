@@ -40,10 +40,14 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
         y_label: str,
         log_y: bool = False,
         parent: QWidget | None = None,
+        integer_x: bool = True,
     ) -> None:
+        """``integer_x``: x values are steps or iterations (no fractional ticks)."""
         super().__init__(parent)
         self.title = title
         self.log_y = log_y
+        self.integer_x = integer_x
+        self.x_inverted = False
         self._xs: list[float] = []
         self._ys: list[float] = []
         self._thresholds: dict[str, tuple[float, pg.InfiniteLine]] = {}
@@ -91,9 +95,9 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
             if lo == hi:
                 lo, hi = lo - 0.5, hi + 0.5
             item.setXRange(lo, hi, padding=0.05)
-            # steps and iterations are integers: no 1.5 ticks
-            major = max(1, math.ceil((hi - lo) / 8))
-            item.getAxis("bottom").setTickSpacing(major, major)
+            if self.integer_x:  # steps and iterations are integers: no 1.5 ticks
+                major = max(1, math.ceil((hi - lo) / 8))
+                item.getAxis("bottom").setTickSpacing(major, major)
             if all_zero:
                 self.note.setPos((lo + hi) / 2, 0)
         item.getAxis("left").setStyle(showValues=not all_zero)
@@ -136,12 +140,20 @@ class SeriesPlot(pg.PlotWidget):  # type: ignore[misc]
             angle=0,
             movable=False,
             label=label or name,
-            labelOpts={"position": 0.95, "anchors": [(1, 1), (1, 1)]},
+            # at the right of the plot (along the line, which an inverted axis reverses)
+            labelOpts={"position": 0.05 if self.x_inverted else 0.95, "anchors": [(1, 1), (1, 1)]},
         )
         self.getPlotItem().addItem(line)
         self._thresholds[name] = (value, line)
         self._style_threshold(line)
         self._fit_y()
+
+    def set_x_inverted(self, inverted: bool) -> None:
+        """Larger x to the left (e.g. a k-spacing: denser meshes to the right)."""
+        self.x_inverted = inverted
+        self.getPlotItem().invertX(inverted)
+        for name, (value, line) in list(self._thresholds.items()):
+            self.set_threshold(name, value, str(line.label.format))
 
     def set_marker(self, x: float | None) -> None:
         """A vertical line at ``x`` (e.g. the step shown in 3D); None removes it."""

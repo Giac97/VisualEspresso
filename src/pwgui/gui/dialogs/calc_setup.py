@@ -87,7 +87,10 @@ from pwgui.core.qe.options import (
     PostOptions,
     Property,
     RelaxOptions,
+    ScanOptions,
+    ScanParameter,
     ScfOptions,
+    StudyKind,
     build_pw,
     cutoffs,
     options_from,
@@ -130,7 +133,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("vc-md", "Variable-cell molecular dynamics (vc-md)", None),
     ("bands", "Band structure (an SCF, then bands)", None),
     ("dos", "Density of states / PDOS (an SCF, then DOS)", None),
-    ("convergence", "Convergence test (cutoff, k-points)", "M5"),
+    ("convergence", "Convergence test (cutoff, k-points)", None),
     ("eos", "Equation of state", "M5"),
     ("elastic", "Elastic constants", "M5"),
     ("phonons", "Phonons (DFPT)", "M6"),
@@ -148,6 +151,13 @@ PROPERTY_TEXT: dict[Property, str] = {
     "work_function": "Work function of a slab (electrostatic potential, cube file)",
 }
 RELAX_TYPES = {"relax", "vc-relax"}
+#: calculation types that are a scan of an SCF (CalcOptions.study)
+STUDY_TYPES: dict[str, StudyKind] = {"convergence": "convergence"}
+SCAN_TEXT: dict[ScanParameter, str] = {
+    "ecutwfc": "Plane-wave cutoff (ecutwfc, at the current dual)",
+    "ecutrho": "Charge-density cutoff (the dual ecutrho/ecutwfc; US and PAW files only)",
+    "kspacing": "k-point mesh (each distinct mesh once)",
+}
 MD_TYPES = {"md", "vc-md"}
 CELL_TYPES = {"vc-relax", "vc-md"}
 
@@ -416,6 +426,23 @@ class CalculationSetupDialog(QDialog):
         self.calc_type_note = self._note("")
         self.calc_type_note.hide()
         form.addRow("", self.calc_type_note)
+        self.scan_box = QGroupBox("Convergence test")
+        scan_column = QVBoxLayout(self.scan_box)
+        self.scan_checks: dict[ScanParameter, QCheckBox] = {}
+        for parameter, text in SCAN_TEXT.items():
+            check = QCheckBox(text)
+            check.setChecked(parameter in ScanOptions().convergence)
+            scan_column.addWidget(check)
+            self.scan_checks[parameter] = check
+        scan_column.addWidget(
+            self._note(
+                "Runs this SCF at several values of each ticked parameter, around the current "
+                "ones, and suggests the cheapest that stays within the Precision level's "
+                "thresholds of the best-converged run (energy, pressure, forces)."
+            )
+        )
+        self._field(form, "", self.scan_box, "study")
+        self.scan_box.setVisible(False)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
         self.prefix_edit = QLineEdit("pwgui")
@@ -1103,6 +1130,8 @@ class CalculationSetupDialog(QDialog):
         for check in self.property_checks.values():
             check.toggled.connect(schedule)
             check.toggled.connect(self._on_properties_changed)
+        for check in self.scan_checks.values():
+            check.toggled.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
@@ -1207,6 +1236,14 @@ class CalculationSetupDialog(QDialog):
             self.calc_type_note.show()
             self.calc_type.setCurrentIndex(self.calc_type.findData("scf"))
             return
+        study = STUDY_TYPES.get(calc)
+        self.scan_box.setVisible(study == "convergence")
+        if study is not None:
+            self.calc_type_note.setText(
+                "A scan of an SCF: one workflow of runs, one after another. Properties are "
+                "computed in a calculation of their own."
+            )
+            self.calc_type_note.show()
         self.relax_box.setEnabled(calc in RELAX_TYPES)
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
@@ -1227,8 +1264,20 @@ class CalculationSetupDialog(QDialog):
                     widget = item.widget() if item is not None else None
                     if widget is not None:
                         widget.setEnabled(used)
-        if not any(c.isChecked() for c in checks.values()):
+        if not any(c.isChecked() for c in checks.values()) and self.study() is None:
             self.calc_type_note.hide()
+
+    def set_calculation_type(self, value: str) -> None:
+        """Pick a calculation type (pw.x's, a shortcut such as "bands", or a study)."""
+        self._select(self.calc_type, value)
+
+    def study(self) -> StudyKind | None:
+        """The scan the calculation type asks for (None: a calculation of its own)."""
+        return STUDY_TYPES.get(self.calc_type.currentData())
+
+    def scan_options(self) -> ScanOptions:
+        ticked = tuple(p for p, check in self.scan_checks.items() if check.isChecked())
+        return ScanOptions(convergence=ticked)
 
     def properties(self) -> tuple[Property, ...]:
         """The ticked properties that the calculation allows, in recipe order."""
@@ -1251,10 +1300,10 @@ class CalculationSetupDialog(QDialog):
         )
 
     def workflow(self) -> Workflow | None:
-        """The workflow Run would start (None without properties). Raises PwguiError for one
-        that cannot be planned."""
+        """The workflow Run would start (None without properties or a study). Raises PwguiError
+        for one that cannot be planned."""
         options = self.options()
-        if not options.properties:
+        if not options.properties and options.study is None:
             return None
         name = self.title_edit.text() or self.structure.label or self.structure.formula
         return plan_from_options(self.calculation(), options, name)
@@ -1309,7 +1358,9 @@ class CalculationSetupDialog(QDialog):
             kpoints=self.kpoints(),
             hubbard=self.hubbard_spec(),
             per_kind={var: dict(values) for var, values in self.per_kind.items()},
-            calculation=self.calc_type.currentData(),
+            calculation="scf" if self.study() else self.calc_type.currentData(),
+            study=self.study(),
+            scan=self.scan_options(),
             precision=self.precision.currentData(),
             title=self.title_edit.text(),
             prefix=self.prefix_edit.text() or DEFAULT_PREFIX,
@@ -1375,7 +1426,9 @@ class CalculationSetupDialog(QDialog):
     def set_options(self, options: CalcOptions) -> None:
         """Show ``options``: the inverse of :meth:`options` (``set_options(options())`` keeps
         the dialog as it is). Pseudopotentials are set separately (:meth:`set_calculation`)."""
-        self._select(self.calc_type, options.calculation)
+        self._select(self.calc_type, options.study or options.calculation)
+        for parameter, check in self.scan_checks.items():
+            check.setChecked(parameter in options.scan.convergence)
         self._select(self.precision, options.precision)  # applies the level's values
         self.title_edit.setText(options.title)
         self.prefix_edit.setText(options.prefix)
@@ -1784,7 +1837,10 @@ class CalculationSetupDialog(QDialog):
     def _refresh_workflow(self, calc: PwCalculation) -> list[Issue]:
         """Availability of the properties, the band path, one preview tab per step, and the
         steps' issues (keyed by property)."""
-        unavailable = unavailable_properties(calc)
+        unavailable: dict[Property, str] = dict(unavailable_properties(calc))
+        if self.study() is not None:
+            scan = "a scan is a calculation of its own; compute properties separately."
+            unavailable = dict.fromkeys(PROPERTIES, scan)
         for prop, check in self.property_checks.items():
             reason = unavailable.get(prop)
             check.setEnabled(reason is None)
@@ -1797,20 +1853,23 @@ class CalculationSetupDialog(QDialog):
         self.rendered = {}
         options = self.options()
         workflow = None
-        if options.properties:
+        if options.properties or options.study is not None:
             try:
                 workflow = self.workflow()
                 assert workflow is not None
                 self.rendered = render_all(workflow)
             except PwguiError as exc:
-                where = f"property.{options.properties[0]}"
+                where = "study" if options.study else f"property.{options.properties[0]}"
                 issues.append(Issue("error", "workflow.invalid", str(exc), where))
         for name, rendered in self.rendered.items():
             step = rendered.step
             if workflow is None or step is workflow.root_step:
                 continue  # the calculation's own issues are already listed
             served = [p for p in step_properties(step) if p in options.properties]
-            target = f"property.{(served or list(options.properties))[0]}"
+            if options.study is not None:
+                target = "study"
+            else:
+                target = f"property.{(served or list(options.properties))[0]}"
             for issue in rendered.issues:
                 where = "post.path" if issue.where == "path" else target
                 message = f"{name} step ({step.program}): {issue.message}"

@@ -60,6 +60,12 @@ DipoleMode = Literal["auto", "on", "off"]
 DIPOLE_MODES: tuple[str, ...] = ("auto", "on", "off")
 Property = Literal["bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
+#: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
+StudyKind = Literal["convergence", "eos", "elastic"]
+STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
+#: what a convergence test scans
+ScanParameter = Literal["ecutwfc", "ecutrho", "kspacing"]
+SCAN_PARAMETERS: tuple[ScanParameter, ...] = get_args(ScanParameter)
 
 CALCULATIONS: tuple[Calculation, ...] = ("scf", "relax", "vc-relax", "md", "vc-md")
 RELAX_CALCULATIONS = frozenset({"relax", "vc-relax"})
@@ -162,6 +168,19 @@ class PostOptions:
 
 
 @dataclass(frozen=True)
+class ScanOptions:
+    """Settings of a study (:attr:`CalcOptions.study`). Empty value lists: chosen around the
+    calculation's own values (core.workflow.studies)."""
+
+    #: what a convergence test scans; ``ecutrho`` only matters for US/PAW files
+    convergence: tuple[ScanParameter, ...] = ("ecutwfc", "kspacing")
+    ecutwfc_ry: tuple[float, ...] = ()
+    #: duals (ecutrho / ecutwfc) of the ecutrho scan
+    duals: tuple[float, ...] = ()
+    kspacings: tuple[float, ...] = ()  # Å⁻¹ incl. 2π; each distinct mesh is run once
+
+
+@dataclass(frozen=True)
 class CalcOptions:
     """What to compute, in PWGui units. Every field has a sensible default; see :func:`build_pw`."""
 
@@ -191,6 +210,10 @@ class CalcOptions:
     post: PostOptions = field(default_factory=PostOptions)
     #: computed after the SCF or relaxation, as a workflow (empty: the calculation alone)
     properties: tuple[Property, ...] = ()
+    #: a scan of this calculation instead (M5): convergence test, equation of state, elastic
+    #: constants; ``scan`` holds its settings
+    study: StudyKind | None = None
+    scan: ScanOptions = field(default_factory=ScanOptions)
     kpoints: KPoints | None = None  # explicit k-points; win over kspacing
     #: Expert settings, {namelist: {variable: value}} in QE units; they win over everything.
     #: None removes the variable (it is not written, so pw.x uses its default).
@@ -820,13 +843,18 @@ __all__ = [
     "DEFAULT_DOS_STEP_EV",
     "DIPOLE_MODES",
     "PRECISION_LEVELS",
+    "SCAN_PARAMETERS",
+    "STUDY_KINDS",
     "CalcOptions",
     "MdOptions",
     "OptionsError",
     "PostOptions",
     "PrecisionLevel",
     "RelaxOptions",
+    "ScanOptions",
+    "ScanParameter",
     "ScfOptions",
+    "StudyKind",
     "bands_with_empty",
     "build_bands",
     "build_nscf",

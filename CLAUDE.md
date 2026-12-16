@@ -25,6 +25,7 @@ pip install -e ".[dev,gui,builders]"
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
+pwgui run S W --study convergence     # a scan (`--scan ecutwfc,ecutrho,kspacing`); prints the suggestions
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
@@ -148,6 +149,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   new search; failures stay in that database's row (`OptimadeError.reason`, "unreachable" and
   "timeout" everywhere = offline). Tests serve `tests/data/optimade/` by patching
   `optimade._download`. Qt item views re-show cell widgets: create them when needed, don't hide.
+- Studies (`gui/documents/study.py`) show core `load_convergence` (read in the background;
+  reopening reads again). Calculation types in `STUDY_TYPES` set `CalcOptions.study` on an
+  SCF and disable the properties. "Use These Values" is `MainWindow.new_calculation(revise=…)`
+  with core `suggested_options`. Tests read `ScanView.result`, `plot.marker()`/`thresholds()`.
 - Volumetric data (`gui/documents/volume.py`) reads cubes in the background
   (`core/workflow/volumetric.py`). `StructureView.set_volume` draws isosurfaces on a
   downsampled grid; tests read `view.isosurfaces`/`view.plane` and `SlicePlot.values()`. The
@@ -195,7 +200,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   changes (strain, volume, cutoffs, k-spacing, ions relaxed at fixed cell). They keep the
   parent's k-mesh unless `kspacing` is set and always compute stress and forces. A variant of a
   relaxation waits for its final structure (`render.moves_atoms`). A workflow's `Study` names the
-  fit that reads its variants (workflow format 2; format 1 still loads).
+  fit that reads its variants (workflow format 2; format 1 still loads). Studies are planned
+  from `CalcOptions.study` (`core/workflow/studies.py`); their analysis is recomputed from the
+  runs' XML on load (`load_convergence`), never stored.
   In a project, a workflow is a `workflows` row plus one calculation per step (`workflow_id`,
   `step`); steps are recorded through `check_workflow` → `record_workflow` and deleted only with
   their workflow. Workflow decks render every step at export, so a relaxation root is refused.

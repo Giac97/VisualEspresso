@@ -24,6 +24,7 @@ from pwgui.errors import PwguiError
 
 if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
     from pwgui.core.project.store import Project
+    from pwgui.core.qe.options import CalcOptions, ScanOptions
     from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.run.local import LocalJob, RunSpec
     from pwgui.core.run.workflow import WorkflowJob
@@ -157,6 +158,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LIST",
         help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
         "bands, dos, pdos, density, spin, elf, workfunction",
+    )
+    properties.add_argument(
+        "--study",
+        choices=["convergence"],
+        help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
+        "mesh; the dual too with --scan); prints the suggested values",
+    )
+    properties.add_argument(
+        "--scan",
+        metavar="LIST",
+        help="what a convergence study scans: comma-separated ecutwfc, ecutrho, kspacing "
+        "(default ecutwfc,kspacing)",
     )
 
     inp = sub.add_parser(
@@ -771,6 +784,8 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         occupations="fixed" if args.insulator else "smearing",
         dipole_correction=args.dipole_correction,
         properties=tuple(parse_properties(props)) if props else (),
+        study=getattr(args, "study", None),
+        scan=_scan_options(getattr(args, "scan", None)),
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
     )
     from pwgui.core.qe.families import (
@@ -856,7 +871,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
     calc = _build_calculation(args)
     errors = _report_issues(calc, args)
     workflow = None
-    if args.properties:
+    if args.properties or args.study:
         workflow = _plan_workflow(args, calc)
         errors += _report_step_issues(workflow)
     if errors and not args.force:
@@ -910,7 +925,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     echo = None if args.quiet else (lambda line: print(line, file=sys.stderr))
     project = Project.open_or_create(args.project) if args.project is not None else None
     try:
-        if args.properties:
+        if args.properties or args.study:
             return _run_workflow(args, calc, cfg, spec, project)
         return _run_and_report(args, calc, cfg, spec, echo, project)
     finally:
@@ -984,7 +999,37 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
     from pwgui.core.workflow.recipes import parse_properties, plan_workflow
 
     name = getattr(args, "label", "") or ""  # `export` has no --label
+    if args.study:
+        from pwgui.core.workflow.studies import plan_study
+
+        if args.properties:
+            raise PwguiError("--study runs a scan of its own: leave out --properties.")
+        return plan_study(calc, _calc_options_for_study(args), name)
     return plan_workflow(calc, parse_properties(args.properties), name=name)
+
+
+def _scan_options(text: str | None) -> ScanOptions:
+    from pwgui.core.qe.options import SCAN_PARAMETERS, ScanOptions
+
+    if not text:
+        return ScanOptions()
+    wanted = [t.strip() for t in text.split(",") if t.strip()]
+    unknown = [t for t in wanted if t not in SCAN_PARAMETERS]
+    if unknown:
+        raise PwguiError(f"--scan: unknown {', '.join(unknown)}; use {', '.join(SCAN_PARAMETERS)}.")
+    return ScanOptions(convergence=tuple(wanted))  # type: ignore[arg-type]
+
+
+def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
+    """The options a study needs from the command line (precision, k-spacing, scan)."""
+    from pwgui.core.qe.options import CalcOptions
+
+    return CalcOptions(
+        precision=args.precision,
+        kspacing=args.kspacing,
+        study=args.study,
+        scan=_scan_options(args.scan),
+    )
 
 
 def _report_step_issues(workflow: Workflow) -> int:
@@ -1045,8 +1090,25 @@ def _run_workflow(
     if project is not None and workflow_id is not None:
         _record_workflow(project, workflow_id)
     _print_steps(job)
+    if workflow.study is not None and workflow.study.kind == "convergence":
+        _print_convergence(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
+
+
+def _print_convergence(workdir: Path) -> None:
+    from pwgui.core.workflow.studies import load_convergence
+
+    data = load_convergence(workdir)
+    for parameter, scan in data.scans.items():
+        print(f"{parameter}:")
+        for d in scan.deltas:
+            extra = f"  ΔP {d.pressure_gpa:.3f} GPa" if d.pressure_gpa is not None else ""
+            mark = "  ok" if d.within else ""
+            print(f"  {d.point.label:>14}  ΔE {d.energy_mev_per_atom:8.3f} meV/atom{extra}{mark}")
+        print(f"  {scan.message}")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2) -> None:

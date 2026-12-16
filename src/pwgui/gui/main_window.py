@@ -62,6 +62,7 @@ from pwgui.core.project.store import (
     results_to_dict,
 )
 from pwgui.core.qe.family_files import FetchReport
+from pwgui.core.qe.options import CalcOptions
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_read import read_pw_input
@@ -84,6 +85,7 @@ from pwgui.core.structure.surface import builders_available
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.studies import ConvergenceData, load_convergence, suggested_options
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
@@ -104,6 +106,7 @@ from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
+from pwgui.gui.documents.study import StudyDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager, workflow_view
@@ -408,6 +411,12 @@ class MainWindow(QMainWindow):
             tip="Densities, ELF and the work function of the workflow selected in the "
             "project tree or monitored",
         )
+        self.act_convergence_results = self._action(
+            "&Convergence Test",
+            self.show_study,
+            tip="Convergence of the test selected in the project tree or monitored, and the "
+            "suggested cutoff and k-points",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -489,8 +498,15 @@ class MainWindow(QMainWindow):
             action.triggered.connect(partial(self.new_calculation, properties=props))
             self.workflow_actions[text.replace("&", "").removesuffix("…")] = action
         workflows.addSeparator()
+        self.act_convergence_test = workflows.addAction("C&onvergence Test…")
+        self.act_convergence_test.setToolTip(
+            "Scan the cutoff and the k-point mesh of an SCF, and get the cheapest values within "
+            "the precision level's thresholds"
+        )
+        self.act_convergence_test.triggered.connect(
+            partial(self.new_calculation, calculation_type="convergence")
+        )
         for text, ms in [
-            ("Convergence Test", "M5"),
             ("Equation of State", "M5"),
             ("Elastic Constants", "M5"),
             ("Phonons (DFPT)", "M6"),
@@ -500,6 +516,7 @@ class MainWindow(QMainWindow):
 
         analysis = menu("&Analysis")
         analysis.addActions([self.act_band_structure, self.act_dos, self.act_volumetric])
+        analysis.addAction(self.act_convergence_results)
         for text, ms in [
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -668,6 +685,60 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
+    def study_documents(self) -> list[StudyDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), StudyDocument)
+        ]
+
+    def show_study(self) -> None:
+        """Analysis → Convergence Test: for the workflow selected in the project tree (or a
+        step of it), or the workflow whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a convergence test in the project tree, or show its monitor.", 10000
+            )
+            return
+        self.open_study(*target)
+
+    def open_study(self, workdir: Path, name: str) -> None:
+        """The results of the study in ``workdir`` (read in the background; an open one is
+        read again, since more runs may have finished)."""
+        for doc in self.study_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: ConvergenceData) -> None:
+            if not data.scans:
+                why = data.notes[0] if data.notes else "no run has finished yet"
+                self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                return
+            doc = StudyDocument(data, workdir, self)
+            doc.use_requested.connect(self.use_study_values)
+            index = self.documents.addTab(doc, tab_label(f"Convergence: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_convergence(workdir), shown, failed, self)
+
+    def use_study_values(self, data: ConvergenceData) -> None:
+        """A new calculation like the scanned one, with the study's suggested values."""
+        calc = data.calculation
+        if calc is None:
+            return
+        self._open_result_structure(calc.structure)
+        if self.current_structure() is not None:
+            self.new_calculation(
+                settings=calc,
+                source=data.name,
+                revise=lambda options: suggested_options(options, data),
+            )
+
     def volume_documents(self) -> list[VolumeDocument]:
         return [
             w
@@ -740,6 +811,8 @@ class MainWindow(QMainWindow):
             return current.workdir, current.data.name
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
+        if isinstance(current, StudyDocument):
+            return current.workdir, current.data.name
         if self.project is None:
             return None
         kind, ident = self.explorer.current()
@@ -1145,11 +1218,15 @@ class MainWindow(QMainWindow):
         notes: Sequence[str] = (),
         spec: RunSpec | None = None,
         properties: Sequence[str] = (),
+        revise: Callable[[CalcOptions], CalcOptions] | None = None,
+        calculation_type: str = "",
     ) -> None:
         """Open the calculation setup for the active structure; ``run_page`` starts on Resources
         with Run focused (F5), ``export`` with Export Deck focused (Ctrl+E). ``settings`` starts
         from an existing calculation (named by ``source``; ``notes`` say what was left out).
-        ``properties`` are ticked, and the dialog starts on its Properties section."""
+        ``properties`` are ticked, and the dialog starts on its Properties section.
+        ``revise`` changes the options shown (e.g. a study's suggested values), and
+        ``calculation_type`` picks a type (e.g. "convergence")."""
         doc = self.current_structure()
         if doc is None:
             QMessageBox.information(self, "No structure", "Open or import a structure first.")
@@ -1163,6 +1240,10 @@ class MainWindow(QMainWindow):
         )
         if settings is not None:
             dialog.set_calculation(settings, source, notes)
+        if revise is not None:
+            dialog.set_options(revise(dialog.options()))
+        if calculation_type:
+            dialog.set_calculation_type(calculation_type)
         if spec is not None:
             dialog.set_run_spec(spec)
         if properties:
@@ -1690,7 +1771,7 @@ class MainWindow(QMainWindow):
             if isinstance(widget, MonitorDocument):
                 if widget.job.project_workflow in gone_workflows:
                     self.close_tab(index)
-            elif isinstance(widget, (ElectronicDocument, VolumeDocument)):
+            elif isinstance(widget, (ElectronicDocument, VolumeDocument, StudyDocument)):
                 if widget.workdir in gone_workdirs:
                     self.close_tab(index)
             elif isinstance(widget, ResultsDocument):
@@ -1775,6 +1856,9 @@ class MainWindow(QMainWindow):
                 kinds = {
                     s.get("name"): s.get("kind") for s in (wf.recipe if wf else {}).get("steps", [])
                 }
+                if wf is not None and (wf.recipe or {}).get("study"):
+                    self.open_study(wf.workdir, wf.label)  # every step is a point of it
+                    return
                 if wf is not None and kinds.get(step.step) in ELECTRONIC_KINDS:
                     self.open_electronic(wf.workdir, wf.label)  # its bands and DOS
                     return
@@ -1851,6 +1935,9 @@ class MainWindow(QMainWindow):
         """A step of a monitored workflow: the band and DOS document for a finished bands, dos
         or projwfc step (also outside a project); otherwise its results, from the project."""
         info = next((s for s in job.step_info if s.name == step), None)
+        if info is not None and info.kind == "variant" and info.state == "done":
+            self.open_study(job.workdir, job.name)
+            return
         if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
             self.open_electronic(job.workdir, job.name)
             return

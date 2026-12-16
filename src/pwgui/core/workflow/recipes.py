@@ -100,7 +100,12 @@ def plan_workflow(
 
 
 def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "") -> Workflow:
-    """The workflow of ``options.properties`` after ``calc`` (built from ``options``)."""
+    """The workflow of ``options.properties`` after ``calc`` (built from ``options``), or of
+    ``options.study`` (a scan, core.workflow.studies)."""
+    if options.study is not None:
+        from pwgui.core.workflow.studies import plan_study
+
+        return plan_study(calc, options, name)
     return plan_workflow(calc, options.properties, options.post, name)
 
 
