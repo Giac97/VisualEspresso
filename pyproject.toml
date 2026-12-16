@@ -32,6 +32,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+builders = [
+    "pymatgen>=2025.1",   # surface slabs and adsorption sites (M3 decision D1)
+]
 gui = [
     "PySide6>=6.6",
     "pyvista>=0.43",

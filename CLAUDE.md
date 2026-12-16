@@ -19,7 +19,7 @@ results analysis.
 ## Commands
 ```bash
 conda env create -f environment.yml && conda activate pwgui   # dev env (conda-forge)
-pip install -e ".[dev,gui]"
+pip install -e ".[dev,gui,builders]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
@@ -231,6 +231,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `OMP_NUM_THREADS=1` unless the user configures threads.
 - When reading UPF files, read **only the `PP_HEADER`** (streamed, regex on attributes). Many files have PP_INFO
   that isn't valid XML. Suggested cutoffs are often 0, which means unknown. Support UPF v1 too.
+- **Builders** (`core/structure/build.py`, `surface.py`): each returns a new `Structure` whose
+  provenance carries `params` (`with_params`), so it can be rebuilt. Slab `layers` are atomic
+  planes (not pymatgen's units); slabs use a standard frame (a along x, b in xy, c normal along
+  z, centred) and Miller indices of the conventional standard cell. pymatgen is the optional
+  `builders` extra: import it lazily, only in `surface.py`/`sites.py`, and never use its
+  `lll_reduce` (it tilts a and b out of the surface).
 - **Pseudopotential families** (`core/qe/families.py`): match files by **md5, never by name**. PseudoDojo
   renames files (`Fe-sp.psp8` → `Fe.upf` in its UPF archive), and users rename them too. SSSP's PBEsol
   files keep the PBE file names. SSSP metadata is vendored (CC BY 4.0, `tools/fetch_families.py`);

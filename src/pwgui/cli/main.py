@@ -327,6 +327,19 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="three integers (2,2,1) or nine, row by row: the new lattice vectors",
     )
+    bslab = bsub.add_parser(
+        "slab", parents=[from_file, built], help="a surface slab (needs the builders extra)"
+    )
+    bslab.add_argument("--miller", required=True, help="Miller indices: 111, 1,1,0 or 0001")
+    bslab.add_argument("--layers", type=int, default=4, help="atomic layers (default 4)")
+    bslab.add_argument("--vacuum", type=float, default=15.0, help="vacuum in Å (default 15)")
+    bslab.add_argument(
+        "--termination", type=int, default=1, help="which termination, from 1 (see --list)"
+    )
+    bslab.add_argument("--fix-bottom", type=int, default=0, help="fix this many bottom layers")
+    bslab.add_argument(
+        "--list", action="store_true", help="list the terminations and write nothing"
+    )
     for name, text in [
         ("primitive", "the standardized primitive cell"),
         ("conventional", "the standardized conventional cell"),
@@ -411,7 +424,24 @@ def _cmd_build(args: argparse.Namespace) -> int:
         result = None if any(i.level == "error" for i in issues) else b.build_crystal(spec)
     else:
         parent = read_structure(args.structure, format=args.format)
-        if args.action == "supercell":
+        if args.action == "slab":
+            from pwgui.core.structure import surface
+
+            slab_spec = surface.SlabSpec(
+                surface.miller_indices(args.miller),
+                layers=args.layers,
+                vacuum=args.vacuum,
+                termination=args.termination - 1,
+                fix_bottom=args.fix_bottom,
+            )
+            if args.list:
+                for t in surface.terminations(parent, slab_spec):
+                    print(f"{t.index + 1}  {t.description}, {t.structure.nat} atoms")
+                return 0
+            issues = surface.slab_issues(parent, slab_spec)
+            ok = not any(i.level == "error" for i in issues)
+            result = surface.build_slab(parent, slab_spec) if ok else None
+        elif args.action == "supercell":
             matrix = _numbers(args.matrix, "--matrix")
             issues = b.supercell_issues(parent, matrix)
             ok = not any(i.level == "error" for i in issues)
@@ -427,7 +457,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         return 1
     if args.label:
         result = dataclasses.replace(result, label=args.label)
-    elif parent is not None and parent.label:
+    elif parent is not None and parent.label and args.action != "slab":
         result = dataclasses.replace(result, label=parent.label)
     write_structure(result, args.output)
     print(

@@ -707,3 +707,38 @@ def test_build_reports_issues(capsys, tmp_path) -> None:
     code, _, err = run(capsys, "build", "crystal", "x.cif", "--spacegroup", "1", "--site", "H,a")
     assert code == 1
     assert "not a list of numbers" in err
+
+
+def test_build_slab(capsys, tmp_path) -> None:
+    pytest.importorskip("pymatgen")
+    from ase.build import bulk
+
+    from pwgui.core.structure.io import read_structure, write_structure
+    from pwgui.core.structure.model import Structure
+
+    nacl = tmp_path / "nacl.xyz"
+    write_structure(Structure.from_ase(bulk("NaCl", "rocksalt", a=5.64)), nacl)
+    out_path = tmp_path / "slab.xyz"
+    code, out, _ = run(
+        capsys, "build", "slab", str(nacl), str(out_path), "--miller", "111", "--layers", "5",
+        "--list",
+    )  # fmt: skip
+    assert code == 0
+    assert out.splitlines()[0].startswith("1  ")
+    assert len(out.splitlines()) == 2
+    assert not out_path.exists()
+    code, out, err = run(
+        capsys, "build", "slab", str(nacl), str(out_path), "--miller", "111", "--layers", "5",
+        "--termination", "2", "--vacuum", "10", "--fix-bottom", "1",
+    )  # fmt: skip
+    assert code == 0
+    assert "Warning: The slab's composition" in err
+    assert "NaCl(111), 5 layers" in out
+    slab = read_structure(out_path)
+    assert slab.nat == 5
+    assert slab.fixed.any()
+    code, _, err = run(
+        capsys, "build", "slab", str(nacl), str(out_path), "--miller", "111", "--termination", "3"
+    )
+    assert code == 1
+    assert "terminations" in err
