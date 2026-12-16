@@ -289,6 +289,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not add the directory to pseudos.dirs in the configuration file",
     )
 
+    search = sub.add_parser(
+        "search",
+        help="search structure databases (OPTIMADE); --get ID writes one",
+        description="Search public structure databases through OPTIMADE. Queries go only to "
+        "the databases named with --provider (default: mp, alexandria, cod).",
+    )
+    search.add_argument(
+        "--provider",
+        action="append",
+        metavar="KEY",
+        help="database to ask: mp, alexandria, cod, oqmd, custom:HOST or a base URL (repeatable)",
+    )
+    search.add_argument("--elements", help="comma-separated elements, e.g. Pt,O")
+    search.add_argument(
+        "--match",
+        choices=["all", "exactly", "any"],
+        default="all",
+        help="entries with all these elements (and maybe more), exactly these, or any",
+    )
+    search.add_argument("--nelements", help="number of elements: N or MIN-MAX")
+    search.add_argument("--formula", help="reduced formula, e.g. TiO2")
+    search.add_argument("--max-sites", type=int, help="at most this many sites per cell")
+    search.add_argument("--spacegroup", type=int, help="space group number (not every database)")
+    search.add_argument("--filter", default="", help="an OPTIMADE filter, ANDed with the rest")
+    search.add_argument("--limit", type=int, default=20, help="results per database (≤ 100)")
+    search.add_argument("--get", metavar="ID", help="fetch this entry instead of searching")
+    search.add_argument("-o", "--output", type=Path, help="with --get: the file to write")
+    search.add_argument("--project", type=Path, help="with --get: also store it in this project")
+
     build = sub.add_parser("build", help="build a structure: crystal, supercell, standard cells")
     bsub = build.add_subparsers(dest="action", metavar="ACTION", required=True)
     built = argparse.ArgumentParser(add_help=False)
@@ -538,6 +567,79 @@ def _build_site(args: argparse.Namespace, parent: Any) -> int:
         with Project.open_or_create(args.project) as project:
             project.add_structure(parent)
             print(f"stored as {project.add_structure(result)[:12]} in {args.project}")
+    return 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    from pwgui.config import Config
+    from pwgui.core.structure import optimade as opt
+    from pwgui.errors import OptimadeError
+
+    config = Config.load()
+    chosen = (
+        [opt.provider(key, config) for key in args.provider]
+        if args.provider
+        else [p for p in opt.providers(config) if p.default]
+    )
+    if args.get:
+        if len(chosen) != 1 or args.output is None:
+            print("error: --get needs one --provider and --output FILE.", file=sys.stderr)
+            return 2
+        from pwgui.core.structure.io import write_structure
+
+        entry = opt.get_entry(chosen[0], args.get)
+        for issue in opt.entry_issues(entry):
+            print(issue, file=sys.stderr)
+        structure = opt.to_structure(entry)
+        write_structure(structure, args.output)
+        print(f"{structure.label}: {structure.formula}, {structure.nat} atoms -> {args.output}")
+        if args.project is not None:
+            from pwgui.core.project.store import Project
+
+            with Project.open_or_create(args.project) as project:
+                print(f"stored as {project.add_structure(structure)[:12]} in {args.project}")
+        return 0
+    lo = hi = None
+    if args.nelements:
+        low, _, high = args.nelements.partition("-")
+        try:
+            lo = int(low)
+            hi = int(high) if high else lo
+        except ValueError:
+            print("error: --nelements takes N or MIN-MAX, e.g. 2-3.", file=sys.stderr)
+            return 2
+    query = opt.OptimadeQuery(
+        elements=tuple(e.strip() for e in (args.elements or "").split(",") if e.strip()),
+        match=args.match,
+        nelements_min=lo,
+        nelements_max=hi,
+        formula=args.formula or "",
+        nsites_max=args.max_sites,
+        spacegroup=args.spacegroup,
+        raw=args.filter,
+    )
+    issues = opt.query_issues(query)
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    if any(i.level == "error" for i in issues):
+        return 1
+    print(f"filter: {opt.filter_text(query)}")
+    results = opt.search_many(chosen, query, args.limit)
+    failed = 0
+    for p in chosen:
+        result = results[p.key]
+        if isinstance(result, OptimadeError):
+            failed += 1
+            print(f"error: {result}", file=sys.stderr)
+            continue
+        total = f"{result.total}" if result.total is not None else "?"
+        print(f"\n{p.name} ({p.key}): {total} matches, showing {len(result.entries)}")
+        for e in result.entries:
+            sites = "" if e.nsites is None else str(e.nsites)
+            print(f"  {e.id:<24} {e.formula:<16} {sites:>5} sites")
+    if chosen and failed == len(chosen):
+        return 1
+    print("\nFetch one with: pwgui search --provider KEY --get ID -o FILE")
     return 0
 
 
@@ -1378,6 +1480,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_info(args)
         if args.command == "build":
             return _cmd_build(args)
+        if args.command == "search":
+            return _cmd_search(args)
     except PwguiError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

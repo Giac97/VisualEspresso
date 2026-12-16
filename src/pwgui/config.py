@@ -124,6 +124,17 @@ def _paths(text: str) -> tuple[Path, ...]:
     return tuple(Path(p).expanduser() for p in text.split(os.pathsep) if p.strip())
 
 
+def _urls(text: str) -> tuple[str, ...]:
+    urls = tuple(text.replace(",", " ").split())
+    for url in urls:
+        if not url.startswith(("https://", "http://")):
+            raise ConfigError(
+                f"'{url}' is not a web address: give an OPTIMADE base URL such as "
+                "https://optimade.materialsproject.org."
+            )
+    return tuple(url.rstrip("/") for url in urls)
+
+
 def _toml_type_error(key: str, expected: str, value: Any) -> ConfigError:
     return ConfigError(f"'{key}' must be {expected}, got {type(value).__name__} {value!r}.")
 
@@ -182,6 +193,10 @@ KEYS: dict[str, _Key] = {
              "Empty: $ESPRESSO_PSEUDO or ~/espresso/pseudo.",
              _paths, lambda v: os.pathsep.join(str(p) for p in v), _t_paths,
              lambda v: [str(p) for p in v]),
+        _Key("optimade", "providers", "optimade_providers",
+             "Extra OPTIMADE databases for structure search: base URLs (space-separated on the "
+             "command line), searched besides the built-in ones.",
+             _urls, lambda v: " ".join(v), lambda v, k: _urls(" ".join(_t_strs(v, k))), list),
     )
 }  # fmt: skip
 
@@ -194,6 +209,7 @@ class Config:
     default_nprocs: int = 1
     max_parallel: int = 1
     pseudo_dirs: tuple[Path, ...] = ()
+    optimade_providers: tuple[str, ...] = ()
     #: File the configuration was read from (None for defaults). Not part of equality.
     source: Path | None = field(default=None, compare=False)
 

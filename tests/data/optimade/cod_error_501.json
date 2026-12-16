@@ -1,0 +1,9 @@
+{
+ "errors": [
+  {
+   "detail": "queries are not supported for 'structure_features'",
+   "status": "501 Not Implemented",
+   "title": "501 Not Implemented"
+  }
+ ]
+}

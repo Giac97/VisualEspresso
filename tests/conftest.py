@@ -40,6 +40,13 @@ def isolated_config(tmp_path_factory, monkeypatch, request):
         raise AssertionError(f"a test tried to download {url}")
 
     monkeypatch.setattr(family_files, "_download_to", no_network_to)
+
+    from pwgui.core.structure import optimade
+
+    def no_network_search(url: str, timeout: float) -> bytes:
+        raise AssertionError(f"a test tried to query {url}")
+
+    monkeypatch.setattr(optimade, "_download", no_network_search)
     # Runs are detached (they outlive the test): stop any a test left running.
     roots = [runs]
     if "tmp_path" in request.fixturenames:

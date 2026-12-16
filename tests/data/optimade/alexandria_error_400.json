@@ -1,0 +1,35 @@
+{
+ "meta": {
+  "query": {
+   "representation": "/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3d1+AND+space_group_it_number%3d225&response_fields=chemical_formula_reduced%2cchemical_formula_descriptive%2cnsites%2cnelements%2clattice_vectors%2ccartesian_site_positions%2cspecies%2cspecies_at_sites%2cstructure_features%2cdimension_types%2cspace_group_it_number%2clast_modified&page_limit=1"
+  },
+  "api_version": "1.1.0",
+  "more_data_available": false,
+  "schema": "https://schemas.optimade.org/openapi/v1.1.0/optimade.json",
+  "time_stamp": "2026-12-16T11:41:48Z",
+  "data_returned": 0,
+  "provider": {
+   "name": "Alexandria",
+   "description": "A collection of databases from the group of Prof. Miguel A. L. Marques at Ruhr University Bochum.",
+   "prefix": "alexandria",
+   "homepage": "https://alexandria.icams.rub.de/"
+  },
+  "data_available": 0,
+  "implementation": {
+   "name": "OPTIMADE Python tools",
+   "version": "0.25.3",
+   "source_url": "https://github.com/Materials-Consortia/optimade-python-tools",
+   "maintainer": {
+    "email": "dev@optimade.org"
+   },
+   "issue_tracker": "https://github.com/Materials-Consortia/optimade-python-tools/issues"
+  }
+ },
+ "errors": [
+  {
+   "status": "400",
+   "title": "Bad Request",
+   "detail": "'space_group_it_number' is not a known or searchable quantity"
+  }
+ ]
+}

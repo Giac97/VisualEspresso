@@ -244,6 +244,14 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `lll_reduce` (it tilts a and b out of the surface). Adsorption sites are PWGui's own
   (`sites.py`): pymatgen's site finder mislabels four-fold hollows. Count periodic images
   when classifying sites: in a 1×1 cell a bridge's two atoms are one atom.
+- **OPTIMADE** (`core/structure/optimade.py`, our own `urllib` client): queries go out only on
+  request, to the databases the user chose. Request only `RESPONSE_FIELDS` (Alexandria answers
+  400 to any field it doesn't know) and expect optional filters (`space_group_it_number`,
+  `structure_features`) to be refused: every failure is that provider's `OptimadeError`, never
+  the others'. `links.next` is a string or `{href}`; follow it only on the provider's host and
+  never downgrade to http (Materials Project's is `http://`). COD names species per site, so
+  sites become elements. Disordered or non-3D entries are refused, never ordered by guessing.
+  Tests replay `tests/data/optimade/` (real answers); the autouse fixture blocks `_download`.
 - **Pseudopotential families** (`core/qe/families.py`): match files by **md5, never by name**. PseudoDojo
   renames files (`Fe-sp.psp8` → `Fe.upf` in its UPF archive), and users rename them too. SSSP's PBEsol
   files keep the PBE file names. SSSP metadata is vendored (CC BY 4.0, `tools/fetch_families.py`);

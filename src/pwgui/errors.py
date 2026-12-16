@@ -44,3 +44,12 @@ class ValidationError(PwguiError):
 
 class WorkflowError(PwguiError):
     """A workflow that cannot be built, stored or run as described."""
+
+
+class OptimadeError(PwguiError):
+    """A database (OPTIMADE provider) that did not answer, refused a query or sent an entry
+    PWGui cannot use. :attr:`provider` is the provider's key."""
+
+    def __init__(self, message: str, provider: str = "") -> None:
+        super().__init__(message)
+        self.provider = provider

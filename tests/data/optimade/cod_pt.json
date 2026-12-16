@@ -1,0 +1,269 @@
+{
+ "data": [
+  {
+   "attributes": {
+    "cartesian_site_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      2.41500348791858e-16,
+      1.972,
+      1.972
+     ],
+     [
+      1.972,
+      1.20750174395929e-16,
+      1.972
+     ],
+     [
+      1.972,
+      1.972,
+      0
+     ]
+    ],
+    "chemical_formula_descriptive": "Pt",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "last_modified": "2020-10-21T18:00:00Z",
+    "lattice_vectors": [
+     [
+      3.944,
+      0,
+      0
+     ],
+     [
+      0,
+      3.944,
+      0
+     ],
+     [
+      0,
+      0,
+      3.944
+     ]
+    ],
+    "nelements": 1,
+    "nsites": 4,
+    "space_group_it_number": null,
+    "species": [
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_49_555"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_50_555"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_51_555"
+     }
+    ],
+    "species_at_sites": [
+     "Pt1",
+     "Pt1_49_555",
+     "Pt1_50_555",
+     "Pt1_51_555"
+    ],
+    "structure_features": []
+   },
+   "id": "1011103",
+   "links": {
+    "self": "https://www.crystallography.net/cod/optimade/v1.1.0/structures/1011103"
+   },
+   "relationships": {
+    "references": {
+     "data": [
+      {
+       "id": "1011103",
+       "type": "references"
+      }
+     ]
+    }
+   },
+   "type": "structures"
+  },
+  {
+   "attributes": {
+    "cartesian_site_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      2.39479681573265e-16,
+      1.9555,
+      1.9555
+     ],
+     [
+      1.9555,
+      1.19739840786632e-16,
+      1.9555
+     ],
+     [
+      1.9555,
+      1.9555,
+      0
+     ]
+    ],
+    "chemical_formula_descriptive": "Pt",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "last_modified": "2020-10-21T18:00:00Z",
+    "lattice_vectors": [
+     [
+      3.911,
+      0,
+      0
+     ],
+     [
+      0,
+      3.911,
+      0
+     ],
+     [
+      0,
+      0,
+      3.911
+     ]
+    ],
+    "nelements": 1,
+    "nsites": 4,
+    "space_group_it_number": null,
+    "species": [
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_49_555"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_50_555"
+     },
+     {
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1
+      ],
+      "name": "Pt1_51_555"
+     }
+    ],
+    "species_at_sites": [
+     "Pt1",
+     "Pt1_49_555",
+     "Pt1_50_555",
+     "Pt1_51_555"
+    ],
+    "structure_features": []
+   },
+   "id": "1011107",
+   "links": {
+    "self": "https://www.crystallography.net/cod/optimade/v1.1.0/structures/1011107"
+   },
+   "relationships": {
+    "references": {
+     "data": [
+      {
+       "id": "1011107",
+       "type": "references"
+      }
+     ]
+    }
+   },
+   "type": "structures"
+  }
+ ],
+ "links": {
+  "base_url": "https://www.crystallography.net/cod/optimade/v1.1.0/",
+  "first": {
+   "href": "https://www.crystallography.net/cod/optimade/v1.1.0/structures?page_limit=2&filter=elements%20HAS%20ALL%20%22Pt%22%20AND%20nelements%3D1&response_fields=chemical_formula_reduced%2Cchemical_formula_descriptive%2Cnsites%2Cnelements%2Clattice_vectors%2Ccartesian_site_positions%2Cspecies%2Cspecies_at_sites%2Cstructure_features%2Cdimension_types%2Cspace_group_it_number%2Clast_modified"
+  },
+  "next": {
+   "href": "https://www.crystallography.net/cod/optimade/v1.1.0/structures?page_offset=2&page_limit=2&filter=elements%20HAS%20ALL%20%22Pt%22%20AND%20nelements%3D1&response_fields=chemical_formula_reduced%2Cchemical_formula_descriptive%2Cnsites%2Cnelements%2Clattice_vectors%2Ccartesian_site_positions%2Cspecies%2Cspecies_at_sites%2Cstructure_features%2Cdimension_types%2Cspace_group_it_number%2Clast_modified"
+  }
+ },
+ "meta": {
+  "api_version": "1.1.0",
+  "data_available": 535261,
+  "data_returned": 17,
+  "implementation": {
+   "issue_tracker": {
+    "href": "https://projects.ibt.lt/repositories/projects/cod-optimade/issues"
+   },
+   "maintainer": {
+    "email": "cod-bugs@ibt.lt"
+   },
+   "name": "Crystallography Open Database",
+   "source_url": "svn://www.crystallography.net/cod/trunk/cod/cgi-bin/optimade.pl@303339",
+   "version": "1-dev"
+  },
+  "last_id": "1011107",
+  "more_data_available": true,
+  "provider": {
+   "description": "Crystallography Open Database",
+   "name": "Crystallography Open Database",
+   "prefix": "cod"
+  },
+  "query": {
+   "representation": "/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3D1&page_limit=2&response_fields=chemical_formula_reduced%2Cchemical_formula_descriptive%2Cnsites%2Cnelements%2Clattice_vectors%2Ccartesian_site_positions%2Cspecies%2Cspecies_at_sites%2Cstructure_features%2Cdimension_types%2Cspace_group_it_number%2Clast_modified"
+  },
+  "schema": "https://schemas.optimade.org/openapi/v1.1.0/optimade.json",
+  "time_stamp": "2026-12-16T11:42:01Z"
+ }
+}

@@ -1,0 +1,154 @@
+{
+ "data": [
+  {
+   "id": "mp-126",
+   "type": "structures",
+   "attributes": {
+    "last_modified": "2023-03-11T00:09:28.715000",
+    "nelements": 1,
+    "chemical_formula_descriptive": "Pt",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "lattice_vectors": [
+     [
+      2.41467637,
+      -0.0,
+      1.39411444
+     ],
+     [
+      0.80489179,
+      2.27657954,
+      1.39411444
+     ],
+     [
+      0.0,
+      0.0,
+      2.78822786
+     ]
+    ],
+    "space_group_it_number": null,
+    "cartesian_site_positions": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "nsites": 1,
+    "species": [
+     {
+      "name": "Pt",
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1.0
+      ],
+      "mass": null,
+      "original_name": null,
+      "attached": null,
+      "nattached": null
+     }
+    ],
+    "species_at_sites": [
+     "Pt"
+    ],
+    "structure_features": []
+   }
+  },
+  {
+   "id": "mp-2646979",
+   "type": "structures",
+   "attributes": {
+    "last_modified": "2022-06-21T21:41:56.617000",
+    "nelements": 1,
+    "chemical_formula_descriptive": "Pt",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "lattice_vectors": [
+     [
+      -1.58422,
+      1.58422,
+      1.58422
+     ],
+     [
+      1.58422,
+      -1.58422,
+      1.58422
+     ],
+     [
+      1.58422,
+      1.58422,
+      -1.58422
+     ]
+    ],
+    "space_group_it_number": null,
+    "cartesian_site_positions": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "nsites": 1,
+    "species": [
+     {
+      "name": "Pt",
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1.0
+      ],
+      "mass": null,
+      "original_name": null,
+      "attached": null,
+      "nattached": null
+     }
+    ],
+    "species_at_sites": [
+     "Pt"
+    ],
+    "structure_features": []
+   }
+  }
+ ],
+ "meta": {
+  "query": {
+   "representation": "/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3d1&response_fields=chemical_formula_reduced%2cchemical_formula_descriptive%2cnsites%2cnelements%2clattice_vectors%2ccartesian_site_positions%2cspecies%2cspecies_at_sites%2cstructure_features%2cdimension_types%2cspace_group_it_number%2clast_modified&page_limit=2"
+  },
+  "api_version": "1.2.0",
+  "more_data_available": true,
+  "schema": "https://schemas.optimade.org/openapi/v1.2.0/optimade.json",
+  "time_stamp": "2026-12-16T11:41:57.265247",
+  "data_returned": 3,
+  "provider": {
+   "name": "Materials Project - OPTIMADE",
+   "description": "The Materials Project OPTIMADE endpoint",
+   "prefix": "mp",
+   "homepage": "https://materialsproject.org/"
+  },
+  "data_available": 154387,
+  "implementation": {
+   "name": "OPTIMADE Python Tools",
+   "version": "1.5.0",
+   "source_url": "https://github.com/Materials-Consortia/optimade-python-tools",
+   "maintainer": {
+    "email": "dev@optimade.org"
+   },
+   "issue_tracker": "https://github.com/Materials-Consortia/optimade-python-tools/issues"
+  }
+ },
+ "included": [],
+ "links": {
+  "next": "http://optimade.materialsproject.org/v1/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3D1&response_fields=chemical_formula_reduced%2Cchemical_formula_descriptive%2Cnsites%2Cnelements%2Clattice_vectors%2Ccartesian_site_positions%2Cspecies%2Cspecies_at_sites%2Cstructure_features%2Cdimension_types%2Cspace_group_it_number%2Clast_modified&page_limit=2&page_offset=2"
+ }
+}

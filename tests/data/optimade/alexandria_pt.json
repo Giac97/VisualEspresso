@@ -1,0 +1,176 @@
+{
+ "data": [
+  {
+   "id": "agm002180024",
+   "type": "structures",
+   "attributes": {
+    "last_modified": "2023-11-16T07:57:59Z",
+    "nelements": 1,
+    "chemical_formula_descriptive": "Pt2",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "lattice_vectors": [
+     [
+      2.76450717,
+      0.0,
+      0.0
+     ],
+     [
+      -1.38225359,
+      2.39413344,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      4.77020562
+     ]
+    ],
+    "cartesian_site_positions": [
+     [
+      1.3822535971558692,
+      0.7980444720195552,
+      3.577654215
+     ],
+     [
+      -1.71558692319997e-08,
+      1.5960889679804449,
+      1.192551405
+     ]
+    ],
+    "nsites": 2,
+    "species": [
+     {
+      "name": "Pt",
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1.0
+      ],
+      "mass": null,
+      "original_name": null,
+      "attached": null,
+      "nattached": null
+     }
+    ],
+    "species_at_sites": [
+     "Pt",
+     "Pt"
+    ],
+    "structure_features": []
+   }
+  },
+  {
+   "id": "agm002180025",
+   "type": "structures",
+   "attributes": {
+    "last_modified": "2023-11-16T07:57:59Z",
+    "nelements": 1,
+    "chemical_formula_descriptive": "Pt4",
+    "chemical_formula_reduced": "Pt",
+    "dimension_types": [
+     1,
+     1,
+     1
+    ],
+    "lattice_vectors": [
+     [
+      2.78829865,
+      0.0,
+      0.0
+     ],
+     [
+      -1.39414933,
+      2.41473747,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      9.35043449
+     ]
+    ],
+    "cartesian_site_positions": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      1.3941493372748268,
+      0.8049124819508751,
+      7.0128258675
+     ],
+     [
+      0.0,
+      0.0,
+      4.675217245
+     ],
+     [
+      -1.7274826631856557e-08,
+      1.6098249880491249,
+      2.3376086225
+     ]
+    ],
+    "nsites": 4,
+    "species": [
+     {
+      "name": "Pt",
+      "chemical_symbols": [
+       "Pt"
+      ],
+      "concentration": [
+       1.0
+      ],
+      "mass": null,
+      "original_name": null,
+      "attached": null,
+      "nattached": null
+     }
+    ],
+    "species_at_sites": [
+     "Pt",
+     "Pt",
+     "Pt",
+     "Pt"
+    ],
+    "structure_features": []
+   }
+  }
+ ],
+ "meta": {
+  "query": {
+   "representation": "/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3d1&response_fields=chemical_formula_reduced%2cchemical_formula_descriptive%2cnsites%2cnelements%2clattice_vectors%2ccartesian_site_positions%2cspecies%2cspecies_at_sites%2cstructure_features%2cdimension_types%2clast_modified&page_limit=2"
+  },
+  "api_version": "1.1.0",
+  "more_data_available": true,
+  "schema": "https://schemas.optimade.org/openapi/v1.1.0/optimade.json",
+  "time_stamp": "2026-12-16T11:42:14Z",
+  "data_returned": 23,
+  "provider": {
+   "name": "Alexandria",
+   "description": "A collection of databases from the group of Prof. Miguel A. L. Marques at Ruhr University Bochum.",
+   "prefix": "alexandria",
+   "homepage": "https://alexandria.icams.rub.de/"
+  },
+  "data_available": 5777914,
+  "implementation": {
+   "name": "OPTIMADE Python tools",
+   "version": "0.25.3",
+   "source_url": "https://github.com/Materials-Consortia/optimade-python-tools",
+   "maintainer": {
+    "email": "dev@optimade.org"
+   },
+   "issue_tracker": "https://github.com/Materials-Consortia/optimade-python-tools/issues"
+  }
+ },
+ "included": [],
+ "links": {
+  "next": "https://alexandria.icams.rub.de/pbe/v1/structures?filter=elements+HAS+ALL+%22Pt%22+AND+nelements%3D1&response_fields=chemical_formula_reduced%2Cchemical_formula_descriptive%2Cnsites%2Cnelements%2Clattice_vectors%2Ccartesian_site_positions%2Cspecies%2Cspecies_at_sites%2Cstructure_features%2Cdimension_types%2Clast_modified&page_limit=2&page_offset=2"
+ }
+}

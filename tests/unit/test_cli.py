@@ -774,3 +774,51 @@ def test_build_adsorbate_and_defects(capsys, tmp_path) -> None:
     code, _, err = run(capsys, "build", "substitute", str(with_o), "x.xyz", "--site", "1")
     assert code == 1
     assert "--element" in err
+
+
+def test_search_databases(capsys, monkeypatch, tmp_path) -> None:
+    from pwgui.core.structure import optimade
+    from tests.unit.structure.test_optimade import Fake, recorded
+
+    fake = Fake(mp=recorded("mp_pt"), alexandria=TimeoutError(), cod=recorded("cod_pt"))
+    monkeypatch.setattr(optimade, "_download", fake)
+    code, out, err = run(capsys, "search", "--elements", "Pt", "--nelements", "1", "--limit", "2")
+    assert code == 0
+    assert out.splitlines()[0] == 'filter: elements HAS ALL "Pt" AND nelements=1'
+    assert "Materials Project (mp): 3 matches, showing 2" in out
+    assert "  mp-126 " in out
+    assert "COD (cod): 17 matches, showing 2" in out
+    assert "error: Alexandria (PBE) did not answer within 30 s" in err
+    assert not any("oqmd" in url for url in fake.urls)  # not ticked by default
+    code, _, err = run(capsys, "search", "--provider", "mp", "--elements", "Qq")
+    assert code == 1
+    assert "Unknown element Qq" in err
+    code, _, err = run(capsys, "search", "--provider", "mp", "--nelements", "two")
+    assert code == 2
+
+
+def test_search_get_writes_and_stores(capsys, monkeypatch, tmp_path) -> None:
+    import json
+
+    from pwgui.core.project.store import Project
+    from pwgui.core.structure import optimade
+    from pwgui.core.structure.io import read_structure
+    from tests.unit.structure.test_optimade import Fake, recorded
+
+    answer = json.loads(recorded("mp_pt"))
+    answer["data"] = answer["data"][0]
+    monkeypatch.setattr(optimade, "_download", Fake(mp=json.dumps(answer).encode()))
+    out_file = tmp_path / "Pt.cif"
+    code, out, _ = run(
+        capsys, "search", "--provider", "mp", "--get", "mp-126", "-o", str(out_file),
+        "--project", str(tmp_path / "P"),
+    )  # fmt: skip
+    assert code == 0
+    assert out.startswith(f"Pt (Materials Project mp-126): Pt, 1 atoms -> {out_file}")
+    assert read_structure(out_file).nat == 1
+    with Project.open_or_create(tmp_path / "P") as project:
+        (record,) = project.list_structures()
+        assert project.get_structure(record.id).provenance["id"] == "mp-126"
+    code, _, err = run(capsys, "search", "--get", "mp-126", "-o", str(out_file))
+    assert code == 2  # three default databases: which one?
+    assert "--get needs one --provider" in err
