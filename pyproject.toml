@@ -42,6 +42,7 @@ dev = [
     "pytest>=8",
     "pytest-qt>=4.4",
     "pytest-cov",
+    "pytest-timeout>=2.3",
     "ruff",
     "mypy",
     "pre-commit",
@@ -118,6 +119,10 @@ markers = [
     "gui: needs PySide6 (runs offscreen)",
 ]
 qt_api = "pyside6"
+# A hanging test fails with its stack instead of stalling the suite (twice, unexplained, in
+# M2). The signal method fails only that test, so fixtures still cancel its detached runs.
+# Tests marked qe get QE_TIMEOUT_S (tests/conftest.py): real workflows take minutes.
+timeout = 120
 
 # --------------------------------------------------------------------------- import-linter
 [tool.importlinter]

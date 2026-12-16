@@ -6,6 +6,14 @@ from pathlib import Path
 import pytest
 
 DATA = Path(__file__).parent / "data"
+#: per-test timeout (s) of tests marked qe; the others get pyproject's ``timeout``
+QE_TIMEOUT_S = 900
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    for item in items:
+        if item.get_closest_marker("qe") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(QE_TIMEOUT_S))
 
 
 @pytest.fixture(autouse=True)

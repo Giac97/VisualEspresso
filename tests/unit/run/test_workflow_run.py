@@ -204,7 +204,18 @@ def test_killed_supervisor_interrupts_the_workflow(lib, cfg, tmp_path, monkeypat
 
     monkeypatch.setenv("PWGUI_FAKE_HOLD", "nscf")
     job = submit_workflow(plan_workflow(si_calc(lib), ["dos"]), tmp_path / "wf", cfg)
-    wait_for(lambda: job.current_step() == "nscf" and job.info().get("pw_start"))
+
+    def nscf_running() -> bool:
+        # "current" names the step before its process starts; until then pid and pw_start are
+        # still the finished scf's (a race seen on a loaded machine)
+        info = job.info()
+        return (
+            job.current_step() == "nscf"
+            and bool(info.get("pw_start"))
+            and process_alive(info["pid"], info["pw_start"])
+        )
+
+    wait_for(nscf_running)
     info = job.info()
     os.kill(info["supervisor_pid"], signal.SIGKILL)
     wait_for(lambda: job.status() == "interrupted")
