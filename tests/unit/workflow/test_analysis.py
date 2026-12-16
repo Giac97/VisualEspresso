@@ -123,6 +123,30 @@ def test_work_function_step(post_run) -> None:
         analyze_step(steps, step, ["Si"] * 4)
 
 
+def test_two_sided_work_function_step(post_run) -> None:
+    steps = post_run("pt-o-slab")
+    step = Step("potential", "pp", "scf", {"plot_num": 11, "work_function": True})
+    summary = analyze_step(steps, step, ["Pt", "Pt", "Pt", "O"])
+    assert summary is not None
+    sides = summary["sides"]
+    assert list(sides) == ["top", "bottom"]
+    assert sides["top"]["work_function_ev"] == pytest.approx(6.0734, abs=1e-3)
+    assert sides["bottom"]["work_function_ev"] == pytest.approx(5.7692, abs=1e-3)
+    assert summary["work_function_ev"] == sides["top"]["work_function_ev"]
+    table = rows(summary)
+    assert table["Work function (top)"] == f"{sides['top']['work_function_ev']:.4f}"
+    assert table["Work function (bottom)"] == f"{sides['bottom']['work_function_ev']:.4f}"
+    assert "Work function" not in table  # one value per surface, never their mix
+    assert set(table) >= {"Vacuum level (top)", "Vacuum level spread (bottom)"}
+    assert analysis_summary(summary) == (
+        f"work function {sides['top']['work_function_ev']:.3f} eV (top), "
+        f"{sides['bottom']['work_function_ev']:.3f} eV (bottom)"
+    )
+    data = load_step_results(steps / "potential")
+    assert data["drop_region"][1] - data["drop_region"][0] == pytest.approx(1.8584, abs=1e-3)
+    assert set(data["sides"]) == {"top", "bottom"}
+
+
 def test_steps_without_analysis_and_failures(post_run, tmp_path) -> None:
     steps = post_run("si")
     assert analyze_step(steps, Step("scf", "scf"), ["Si"]) is None

@@ -342,3 +342,56 @@ def test_spin_auto_follows_moments(qtbot) -> None:
     qtbot.addWidget(d)
     assert d.spin.currentData() == "auto"
     assert d.parameters()["system"]["nspin"] == 2
+
+
+# ----------------------------------------------------------------------------- dipole correction
+def na_slab(adsorbate: bool) -> Structure:
+    from ase import Atoms
+    from ase.build import fcc111
+
+    atoms = fcc111("Na", (1, 1, 3), a=5.3, vacuum=7.0)
+    if adsorbate:  # O on one side: the two surfaces differ
+        atoms += Atoms("O", positions=[[0.0, 0.0, atoms.positions[:, 2].max() + 1.2]])
+    return Structure.from_ase(atoms, label="Na(111)")
+
+
+def slab_dialog(qtbot, adsorbate: bool) -> CalculationSetupDialog:
+    d = CalculationSetupDialog(na_slab(adsorbate), Config.load())
+    qtbot.addWidget(d)
+    return d
+
+
+def test_dipole_correction_auto(qtbot) -> None:
+    d = slab_dialog(qtbot, adsorbate=False)
+    assert d.dipole.currentData() == "auto"
+    assert "tefield" not in d.parameters()["control"]
+    assert d.dipole_note.text() == "Off: both surfaces are the same, so the slab has no dipole."
+    d.property_checks["work_function"].setChecked(True)
+    d.refresh()
+    assert d.parameters()["control"]["dipfield"] is True
+    assert d.dipole_note.text().startswith("On: a work function is computed. Sawtooth drop at")
+    asym = slab_dialog(qtbot, adsorbate=True)
+    assert asym.parameters()["system"]["eamp"] == 0.0
+    assert asym.dipole_note.text().startswith("On: the two surfaces differ.")
+    assert asym.options().dipole_correction == "auto"
+
+
+def test_dipole_correction_off_and_on(qtbot, dialog) -> None:
+    d = slab_dialog(qtbot, adsorbate=True)
+    d.dipole.setCurrentIndex(d.dipole.findData("off"))
+    d.refresh()
+    assert "tefield" not in d.parameters()["control"]
+    assert d.dipole_note.text() == ""
+    options = d.options()
+    assert options.dipole_correction == "off"
+    other = slab_dialog(qtbot, adsorbate=True)
+    other.set_options(options)
+    assert other.dipole.currentData() == "off"
+    # bulk silicon: Auto says why it is off; On is an error under the field
+    assert dialog.dipole_note.text() == "Off: not a slab (vacuum along one cell vector only)."
+    dialog.dipole.setCurrentIndex(dialog.dipole.findData("on"))
+    dialog.refresh()
+    assert "dipole.not_slab" in [i.code for i in dialog.current_issues]
+    label = dialog._issue_labels["control.dipfield"]
+    assert not label.isHidden()
+    assert label.text().startswith("Error: A dipole correction needs a slab")

@@ -125,6 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--insulator", action="store_true", help="fixed occupations instead of smearing"
     )
     calc_options.add_argument(
+        "--dipole-correction",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help="slabs: auto turns it on for a work function or when the two surfaces differ",
+    )
+    calc_options.add_argument(
         "--fmax", type=float, help="relaxation: max force in eV/Å (default: from precision)"
     )
     calc_options.add_argument(
@@ -744,7 +750,9 @@ def _build_calculation(args: argparse.Namespace) -> Any:
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
     from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
     from pwgui.core.structure.io import read_structure
+    from pwgui.core.workflow.recipes import parse_properties
 
+    props = getattr(args, "properties", None)  # `input` has no --properties
     s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
     library = PseudoLibrary(Config.load().effective_pseudo_dirs(), cache=default_cache_path())
     library.refresh()
@@ -761,6 +769,8 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         functional=args.xc,
         spin=args.spin,
         occupations="fixed" if args.insulator else "smearing",
+        dipole_correction=args.dipole_correction,
+        properties=tuple(parse_properties(props)) if props else (),
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
     )
     from pwgui.core.qe.families import (

@@ -61,6 +61,7 @@ def validate_pw(calc: PwCalculation) -> list[Issue]:
     issues += _occupation_checks(calc)
     issues += _kpoint_checks(calc)
     issues += _hubbard_checks(calc)
+    issues += _dipole_checks(calc)
     return issues
 
 
@@ -497,6 +498,96 @@ def _geometry_checks(calc: PwCalculation) -> Iterator[Issue]:
             )
         if len(reported) >= 10:
             return
+
+
+def _dipole_checks(calc: PwCalculation) -> Iterator[Issue]:
+    """A sawtooth (``tefield``) needs ``edir``; a dipole correction (``dipfield``) also needs a
+    slab, the drop along its normal and in its vacuum, and ``eamp = 0`` (or it adds a field)."""
+    from pwgui.core.qe import dipole
+
+    tefield = calc.get("control", "tefield") is True
+    dipfield = calc.get("control", "dipfield") is True
+    if dipfield and not tefield:
+        yield Issue(
+            "warning",
+            "dipole.ignored",
+            "dipfield is set but tefield is not: pw.x adds no dipole correction. Set tefield "
+            "too (the Dipole correction option does both).",
+            "control.dipfield",
+        )
+    if not tefield:
+        return
+    s = calc.structure
+    axis = dipole.slab_axis(s)
+    if dipfield and axis is None:
+        yield Issue(
+            "error",
+            "dipole.not_slab",
+            "A dipole correction needs a slab: vacuum (at least "
+            f"{dipole.MIN_SLAB_VACUUM:g} Å) along one cell vector only. Turn it off, or add "
+            "vacuum along the surface normal.",
+            "control.dipfield",
+        )
+        return
+    edir = calc.get("system", "edir")
+    if not isinstance(edir, int) or edir not in (1, 2, 3):
+        yield Issue(
+            "error",
+            "dipole.edir",
+            "tefield needs edir, the cell vector (1, 2 or 3) along which the sawtooth "
+            "potential varies: the slab normal.",
+            "system.edir",
+        )
+        return
+    if not dipfield or axis is None:
+        return
+    if edir != axis + 1:
+        yield Issue(
+            "error",
+            "dipole.axis",
+            f"edir = {edir}, but the slab's vacuum is along cell vector {axis + 1}: the "
+            f"correction must act along the surface normal. Set edir = {axis + 1}.",
+            "system.edir",
+        )
+        return
+    saw = dipole.sawtooth_from(calc.params())
+    assert saw is not None
+    distance = dipole.drop_distance(s, saw)
+    region = f"[{saw.emaxpos:g}, {saw.emaxpos + saw.eopreg:g}]"
+    suggestion = dipole.sawtooth(s)
+    hint = (
+        f" Use emaxpos = {suggestion.emaxpos:g} and eopreg = {suggestion.eopreg:g} (the middle "
+        "of the vacuum)."
+        if suggestion is not None
+        else ""
+    )
+    if distance == 0.0:
+        yield Issue(
+            "error",
+            "dipole.in_atoms",
+            f"The sawtooth's drop ({region} of cell vector {edir}) contains atoms: pw.x then "
+            f"gives unphysical forces. Put it in the vacuum.{hint}",
+            "system.emaxpos",
+        )
+    elif distance < dipole.MARGIN:
+        yield Issue(
+            "warning",
+            "dipole.near_atoms",
+            f"The sawtooth's drop ({region} of cell vector {edir}) is {distance:.2f} Å from an "
+            f"atom; keep it at least {dipole.MARGIN:g} Å away, where the density is "
+            f"negligible.{hint}",
+            "system.emaxpos",
+        )
+    if saw.eamp != 0.0:
+        unset = calc.get("system", "eamp") is None
+        default = " (pw.x's default when eamp is not set)" if unset else ""
+        yield Issue(
+            "warning",
+            "dipole.field",
+            f"eamp = {saw.eamp:g} Ha a.u.{default} adds an external electric field to the "
+            "dipole correction. Set eamp = 0 for the correction alone.",
+            "system.eamp",
+        )
 
 
 #: pw.x's limit on species (``nsx = ntypx = 10`` in Modules/parameters.f90)

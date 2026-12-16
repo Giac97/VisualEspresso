@@ -152,7 +152,7 @@ class _Renderer:
         issues = list(inp.validate())
         if step.options.get("work_function"):
             axis = step.options.get("axis")
-            issues += work_function_issues(parent.structure, axis)
+            issues += work_function_issues(parent.structure, axis, parent.params())
         return RenderedStep(step, inp.to_text(force=True), tuple(issues), None)
 
 

@@ -14,7 +14,7 @@ import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
 
@@ -235,6 +235,7 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         ] = {}
         self._ticks: list[tuple[float, str]] = []
         self._tick_lines: list[pg.InfiniteLine] = []
+        self._regions: dict[str, tuple[list[tuple[float, float]], str, list[Any]]] = {}
         item = self.getPlotItem()
         item.setLabel("bottom", x_label)
         item.setLabel("left", y_label)
@@ -312,6 +313,37 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
 
     def lines(self) -> dict[str, tuple[float, str]]:
         return {name: (value, label) for name, (value, _, label, _) in self._lines.items()}
+
+    def set_line_label_position(self, name: str, position: float) -> None:
+        """Where along a line its label sits (0: left or bottom end, 1: right or top end), so
+        close lines keep their labels apart."""
+        line = self._lines[name][3]
+        line.label.setPosition(position)
+        line.label.anchors = [(0, 1), (0, 1)] if position < 0.5 else [(1, 1), (1, 1)]
+        line.label.updatePosition()
+
+    def set_region(self, name: str, spans: Sequence[tuple[float, float]], label: str = "") -> None:
+        """Shaded x ranges (one name, several spans: a region across a periodic boundary); the
+        label is their tooltip. An empty list removes them."""
+        item = self.getPlotItem()
+        old = self._regions.pop(name, None)
+        if old is not None:
+            for graphic in old[2]:
+                item.removeItem(graphic)
+        if not spans:
+            return
+        graphics: list[Any] = []
+        for lo, hi in spans:
+            region = pg.LinearRegionItem(values=(lo, hi), movable=False)
+            region.setZValue(-10)  # under the curves
+            region.setToolTip(label)
+            item.addItem(region, ignoreBounds=True)
+            graphics.append(region)
+        self._regions[name] = ([(float(a), float(b)) for a, b in spans], label, graphics)
+        self._style_regions()
+
+    def regions(self) -> dict[str, tuple[list[tuple[float, float]], str]]:
+        return {name: (spans, label) for name, (spans, label, _) in self._regions.items()}
 
     def set_points(
         self, name: str, points: Sequence[tuple[float, float]], labels: Sequence[str] = ()
@@ -441,6 +473,17 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         for _, scatter, texts in self._points.values():
             self._style_points(scatter, texts)
         self._style_ticks()
+        self._style_regions()
+
+    def _style_regions(self) -> None:
+        t = tokens()
+        fill = QColor(t.accent)
+        fill.setAlpha(40)
+        for _, _, graphics in self._regions.values():
+            for graphic in graphics:
+                graphic.setBrush(pg.mkBrush(fill))
+                for line in graphic.lines:
+                    line.setPen(pg.mkPen(fill, width=0))
 
 
 class SlicePlot(pg.PlotWidget):  # type: ignore[misc]

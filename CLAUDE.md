@@ -223,6 +223,15 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   them to Å, e/Å³ and eV. projwfc.x's PDOS grid can have one point more than dos.x's for the same
   window. A workflow step's analysis (`core/workflow/analysis.py`) runs in `check_workflow`, and
   its failures are notes (`analysis_error`), never exceptions.
+- **Dipole correction** (`core/qe/dipole.py`): `tefield` and `dipfield` (in `&CONTROL`) plus
+  `edir`, `emaxpos`, `eopreg` and **`eamp = 0`** (`&SYSTEM`); `eamp` defaults to 0.001 Ha a.u.,
+  an external field on top. The sawtooth drops over [emaxpos, emaxpos + eopreg] of cell vector
+  `edir` (modulo 1), which must lie in the vacuum. `CalcOptions.dipole_correction` "auto" turns
+  it on for slabs with a work function or two different surfaces (symmetry decides); bands and
+  nscf children inherit it. pp.x's plot_num 11 includes the sawtooth, and the SCF's XML records
+  it (`input/electric_field`), so the work-function analysis splits the vacuum at the drop and
+  reports each side, averaged next to the drop (the potential still rises near a surface).
+  Fixtures for it need real cutoffs: at 25 Ry, O on Pt(111) gives the dipole's sign wrong.
 - Use the **HUBBARD card** syntax (QE ≥ 7.1), not the legacy `lda_plus_u`/`Hubbard_U` namelist variables.
 - pw.x writes a **`CRASH` file** in its working directory on error. When it reads from stdin, it also copies stdin
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.

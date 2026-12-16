@@ -115,6 +115,10 @@ pwgui-gui            # or: python -m pwgui.gui
   alone, by element, site or orbital), with the gap marked, spin up and down, and every value in a
   table or CSV. **Analysis → Volumetric Data** shows densities and ELF as isosurfaces with a slice
   plane, and a slab's averaged potential with its work function.
+- **Dipole correction** for slabs (Hamiltonian page, `--dipole-correction`): Auto turns it on when
+  the two surfaces differ or a work function is computed, with pw.x's sawtooth in the middle of
+  the vacuum. Each surface then gets its own work function (O on Pt(111): 6.07 eV on the O side,
+  5.77 eV on the bare side).
 - The Jobs panel streams pw.x output and shows the energy when the run is done. **Monitor** (or a
   double-click) opens a live view: SCF convergence, energy, forces and pressure per ionic step against
   their thresholds, the current geometry, and the same data as tables.

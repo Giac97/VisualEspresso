@@ -174,8 +174,20 @@ def volume_structure(volume: VolumeData) -> Structure:
 
 
 @dataclass(frozen=True)
+class ProfileSide:
+    """One surface's vacuum level of a dipole-corrected slab (``top`` or ``bottom``)."""
+
+    name: str
+    vacuum_level_ev: float
+    work_function_ev: float
+    region: tuple[float, float]  # Å, may pass the cell boundary
+
+
+@dataclass(frozen=True, eq=False)
 class WorkFunctionProfile:
-    """The potential averaged over planes along ``axis``: planar and macroscopic (eV)."""
+    """The potential averaged over planes along ``axis``: planar and macroscopic (eV). With a
+    dipole correction, ``sides`` has the top and bottom surfaces and ``drop_region`` the
+    sawtooth's drop; the vacuum level and region are then the top side's."""
 
     z: NDArray[np.float64]  # Å along the axis
     planar: NDArray[np.float64]
@@ -185,6 +197,8 @@ class WorkFunctionProfile:
     vacuum_level_ev: float
     vacuum_region: tuple[float, float]  # Å
     period_ang: float | None
+    sides: tuple[ProfileSide, ...] = ()
+    drop_region: tuple[float, float] | None = None
 
     @property
     def work_function_ev(self) -> float:
@@ -221,6 +235,20 @@ def load_work_function(workdir: str | Path, step_name: str) -> WorkFunctionProfi
             vacuum_level_ev=float(data["vacuum_level_ev"]),
             vacuum_region=(float(region[0]), float(region[1])),
             period_ang=data.get("period_ang"),
+            sides=tuple(
+                ProfileSide(
+                    name,
+                    float(side["vacuum_level_ev"]),
+                    float(side["work_function_ev"]),
+                    (float(side["region"][0]), float(side["region"][1])),
+                )
+                for name, side in (data.get("sides") or {}).items()
+            ),
+            drop_region=(
+                None
+                if data.get("drop_region") is None
+                else (float(data["drop_region"][0]), float(data["drop_region"][1]))
+            ),
         )
     except (KeyError, TypeError, ValueError, IndexError) as exc:
         raise StepAnalysisError(f"{stepdir}: incomplete work-function results ({exc}).") from None
@@ -239,6 +267,7 @@ __all__ = [
     "PREVIEW_POINTS",
     "QUANTITY_TEXT",
     "IsoSettings",
+    "ProfileSide",
     "SliceData",
     "VolumeStep",
     "WorkFunctionProfile",

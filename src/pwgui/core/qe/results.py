@@ -364,6 +364,12 @@ def _electronic_rows(e: Mapping[str, Any], add: Callable[..., None]) -> None:
                 ", ".join(f"{c.get('element', '')}{c['atom']} {c['total']:.3f}" for c in charges),
                 "e",
             )
+    elif kind == "work_function" and e.get("sides"):  # dipole-corrected: one per surface
+        for name, side in e["sides"].items():
+            add(f"Work function ({name})", side.get("work_function_ev"), "eV", ".4f")
+        for name, side in e["sides"].items():
+            add(f"Vacuum level ({name})", side.get("vacuum_level_ev"), "eV", ".4f")
+            add(f"Vacuum level spread ({name})", side.get("spread_ev"), "eV", ".4f")
     elif kind == "work_function":
         add("Work function", e.get("work_function_ev"), "eV", ".4f")
         add("Vacuum level", e.get("vacuum_level_ev"), "eV", ".4f")

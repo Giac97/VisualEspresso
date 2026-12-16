@@ -440,14 +440,19 @@ class VolumeDocument(QWidget):
             ]
         )
         self.wf_plot.set_line("fermi", e_f, label=f"E_F {e_f:.3f} eV")
-        self.wf_plot.set_line("vacuum", vacuum, label=f"vacuum level {vacuum:.3f} eV")
-        self.wf_plot.set_title(f"Work function Φ = {profile.work_function_ev:.3f} eV")
-        lo, hi = profile.vacuum_region
         axis = AXES[profile.axis]
-        self.wf_summary.setText(
-            f"Φ = {profile.work_function_ev:.3f} eV  ·  vacuum level {vacuum:.3f} eV (averaged "
-            f"over {lo:.1f}–{hi:.1f} Å along {axis})  ·  E_F {e_f:.3f} eV"
-        )
+        if profile.sides:
+            self._show_sides(profile)
+        else:
+            self.wf_plot.set_line("vacuum", vacuum, label=f"vacuum level {vacuum:.3f} eV")
+            self.wf_plot.set_line("vacuum bottom", None)
+            self.wf_plot.set_region("dipole", [])
+            self.wf_plot.set_title(f"Work function Φ = {profile.work_function_ev:.3f} eV")
+            lo, hi = profile.vacuum_region
+            self.wf_summary.setText(
+                f"Φ = {profile.work_function_ev:.3f} eV  ·  vacuum level {vacuum:.3f} eV "
+                f"(averaged over {lo:.1f}–{hi:.1f} Å along {axis})  ·  E_F {e_f:.3f} eV"
+            )
         header, rows = profile_table(profile)
         self.wf_table.setColumnCount(len(header))
         self.wf_table.setRowCount(len(rows))
@@ -457,6 +462,34 @@ class VolumeDocument(QWidget):
                 item = QTableWidgetItem(f"{value:.4f}")
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.wf_table.setItem(r, c, item)
+
+    def _show_sides(self, profile: WorkFunctionProfile) -> None:
+        """A dipole-corrected slab: one vacuum level per surface, and the sawtooth's drop
+        shaded (split in two where it passes the cell boundary)."""
+        sides = {side.name: side for side in profile.sides}
+        top, bottom = sides["top"], sides["bottom"]
+        for name, side in (("vacuum", top), ("vacuum bottom", bottom)):
+            level = side.vacuum_level_ev
+            self.wf_plot.set_line(name, level, label=f"{side.name} {level:.3f} eV")
+        # the top surface's vacuum is to the right of the slab, the bottom's to the left
+        self.wf_plot.set_line_label_position("vacuum", 0.96)
+        self.wf_plot.set_line_label_position("vacuum bottom", 0.04)
+        length = float(profile.z[1] - profile.z[0]) * len(profile.z)
+        spans: list[tuple[float, float]] = []
+        if profile.drop_region is not None:
+            lo, hi = profile.drop_region
+            spans = [(lo, min(hi, length))] + ([(0.0, hi - length)] if hi > length else [])
+        self.wf_plot.set_region("dipole", spans, "Dipole correction: the sawtooth's drop")
+        self.wf_plot.set_title(
+            f"Work function Φ = {top.work_function_ev:.3f} eV (top), "
+            f"{bottom.work_function_ev:.3f} eV (bottom)"
+        )
+        self.wf_summary.setText(
+            f"Φ = {top.work_function_ev:.3f} eV (top) and {bottom.work_function_ev:.3f} eV "
+            f"(bottom)  ·  vacuum levels {top.vacuum_level_ev:.3f} and "
+            f"{bottom.vacuum_level_ev:.3f} eV, each averaged next to the dipole correction's "
+            f"drop (shaded) along {AXES[profile.axis]}  ·  E_F {profile.fermi_ev:.3f} eV"
+        )
 
     def _focus_work_function(self) -> None:
         if self.profile is not None and self.current_step().work_function:

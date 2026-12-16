@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config
+from pwgui.core.qe import dipole
 from pwgui.core.qe.families import (
     FAMILIES,
     FamilyError,
@@ -172,6 +173,11 @@ VDW = [
     ("ts", "Tkatchenko–Scheffler"),
     ("mbd", "MBD"),
     ("xdm", "XDM"),
+]
+DIPOLE = [
+    ("auto", "Auto (slabs that need it)"),
+    ("on", "On"),
+    ("off", "Off"),
 ]
 PAGE_MAX_WIDTH = 720  # px; long form rows are hard to scan
 log = logging.getLogger(__name__)
@@ -433,6 +439,14 @@ class CalculationSetupDialog(QDialog):
         self._field(form, "van der Waals correction", self.vdw)
         self.charge = _dspin(-20, 20, 0, 1, 2, self)
         self._field(form, "Total charge (e)", self.charge)
+        self.dipole = _combo(DIPOLE, self)
+        self.dipole.setToolTip(
+            "For slabs: cancels the artificial field across the vacuum (Bengtsson). Auto turns "
+            "it on when the two surfaces differ or a work function is computed."
+        )
+        self._field(form, "Dipole correction", self.dipole, "control.dipfield")
+        self.dipole_note = self._note("")
+        form.addRow("", self.dipole_note)
         return self._page(form, self._hubbard_box())
 
     def _hubbard_box(self) -> QGroupBox:
@@ -1310,6 +1324,7 @@ class CalculationSetupDialog(QDialog):
             degauss_ev=self.degauss.value(),
             vdw=self.vdw.currentData() or None,
             charge=self.charge.value(),
+            dipole_correction=self.dipole.currentData(),
             scf=ScfOptions(
                 conv_thr_ev=self._edited_value(self.conv_thr),
                 mixing_beta=self.mixing_beta.value(),
@@ -1382,6 +1397,7 @@ class CalculationSetupDialog(QDialog):
         self.degauss.setValue(options.degauss_ev)
         self._select(self.vdw, options.vdw or "")
         self.charge.setValue(options.charge)
+        self._select(self.dipole, options.dipole_correction)
         scf = options.scf
         if scf.conv_thr_ev is not None:
             self.conv_thr.setText(self._number_text(scf.conv_thr_ev))
@@ -1709,6 +1725,7 @@ class CalculationSetupDialog(QDialog):
         calc = self.calculation()
         self.kmesh_label.setText(kpoints_text(calc.kpoints))
         self.preview.setPlainText(calc.to_text(force=True))
+        self.dipole_note.setText(self._dipole_text(calc))
         issues = self._bad_numbers() + calc.validate()
         family = self.selected_family()
         if family is not None:
@@ -1740,6 +1757,28 @@ class CalculationSetupDialog(QDialog):
         self._show_issues(issues)
         self._update_run_button()
         self._update_export_button()
+
+    def _dipole_text(self, calc: PwCalculation) -> str:
+        """What the dipole correction does here: where its sawtooth falls, or why it is off."""
+        saw = dipole.sawtooth_from(calc.params())
+        if saw is not None:
+            where = (
+                f"Sawtooth drop at {saw.emaxpos:g}–{saw.emaxpos + saw.eopreg:g} of cell vector "
+                f"{saw.edir}"
+            )
+            if self.dipole.currentData() != "auto":
+                return where + "."
+            why = (
+                "a work function is computed"
+                if self.property_checks["work_function"].isChecked()
+                else "the two surfaces differ"
+            )
+            return f"On: {why}. {where}, in the vacuum."
+        if self.dipole.currentData() != "auto":
+            return ""
+        if dipole.slab_axis(self.structure) is None:
+            return "Off: not a slab (vacuum along one cell vector only)."
+        return "Off: both surfaces are the same, so the slab has no dipole."
 
     # ------------------------------------------------------------------ properties (workflow)
     def _refresh_workflow(self, calc: PwCalculation) -> list[Issue]:

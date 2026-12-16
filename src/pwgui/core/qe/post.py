@@ -359,15 +359,10 @@ def _pp_checks(inp: NamelistInput, parent: PwCalculation) -> Iterator[Issue]:
 def vacuum_widths(structure: Structure) -> tuple[float, float, float]:
     """Widest atom-free slab (Å) along each cell axis, measured perpendicular to the planes of the
     other two axes, between nuclei. A single layer along an axis gives that axis's plane spacing."""
-    cell = np.asarray(structure.cell, float)
-    spacing = 1.0 / np.linalg.norm(np.linalg.inv(cell).T, axis=1)
-    frac = np.asarray(structure.scaled_positions, float) % 1.0
-    widths = []
-    for axis in range(3):
-        f = np.sort(frac[:, axis])
-        gaps = np.diff(np.concatenate([f, [f[0] + 1.0]]))
-        widths.append(float(gaps.max() * spacing[axis]))
-    return widths[0], widths[1], widths[2]
+    from pwgui.core.qe.dipole import vacuum_gaps
+
+    a, b, c = (g.width_ang for g in vacuum_gaps(structure))
+    return a, b, c
 
 
 def work_function_axis(structure: Structure) -> int:
@@ -375,12 +370,34 @@ def work_function_axis(structure: Structure) -> int:
     return int(np.argmax(vacuum_widths(structure)))
 
 
-def work_function_issues(structure: Structure, axis: int | None = None) -> list[Issue]:
+def work_function_issues(
+    structure: Structure,
+    axis: int | None = None,
+    scf_parameters: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[Issue]:
     """Checks for a work function: a vacuum of at least :data:`MIN_WORK_FUNCTION_VACUUM` along the
-    averaging axis (by default, the axis with the widest vacuum)."""
+    averaging axis (by default, the axis with the widest vacuum), and, given the SCF's
+    parameters, a dipole correction when the slab's two surfaces differ."""
+    from pwgui.core.qe import dipole
+
     widths = vacuum_widths(structure)
     chosen = work_function_axis(structure) if axis is None else axis
     if widths[chosen] >= MIN_WORK_FUNCTION_VACUUM:
+        if (
+            scf_parameters is not None
+            and dipole.sawtooth_from(scf_parameters) is None
+            and dipole.sides_differ(structure)
+        ):
+            return [
+                Issue(
+                    "warning",
+                    "workfunction.no_dipole",
+                    "The slab's two surfaces differ and the SCF has no dipole correction: the "
+                    "vacuum gets an artificial field, and one work function is reported for "
+                    "both sides, right for neither. Turn the dipole correction on (Auto does).",
+                    "workfunction.dipole",
+                )
+            ]
         return []
     label = "abc"[chosen]
     if axis is None:

@@ -24,6 +24,7 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
+from pwgui.core.qe import dipole
 from pwgui.core.qe.fortran import format_value
 from pwgui.core.qe.kpath import DEFAULT_PATH_DENSITY
 from pwgui.core.qe.kpoints import (
@@ -55,6 +56,8 @@ Spin = Literal["auto", "none", "collinear", "noncollinear", "soc"]
 Occupations = Literal["smearing", "fixed", "tetrahedra_opt"]
 CellFreedom = Literal["all", "ibrav", "shape", "volume", "2Dxy"]
 #: what a workflow computes after the SCF (core.workflow.recipes.plan_workflow)
+DipoleMode = Literal["auto", "on", "off"]
+DIPOLE_MODES: tuple[str, ...] = ("auto", "on", "off")
 Property = Literal["bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 
@@ -180,6 +183,8 @@ class CalcOptions:
     vdw: str | None = None  # vdw_corr, e.g. "dft-d3"
     charge: float = 0.0
     hubbard: HubbardSpec | None = None
+    #: slabs: "auto" turns it on for a work function or when the two surfaces differ (M3 D5)
+    dipole_correction: DipoleMode = "auto"
     scf: ScfOptions = field(default_factory=ScfOptions)
     relax: RelaxOptions = field(default_factory=RelaxOptions)
     md: MdOptions = field(default_factory=MdOptions)
@@ -385,6 +390,9 @@ def build_pw(
         if calc in CELL_CALCULATIONS:
             params["cell"] = {"cell_dofree": options.relax.cell}
 
+    for namelist, values in _dipole_parameters(structure, options).items():
+        params.setdefault(namelist, {}).update(values)
+
     for namelist, values in options.overrides.items():
         section = params.setdefault(namelist.lower(), {})
         for name, value in values.items():
@@ -402,6 +410,31 @@ def build_pw(
         hubbard=options.hubbard,
         qe_version=qe_version,
     )
+
+
+def dipole_wanted(structure: Structure, options: CalcOptions) -> bool:
+    """Whether ``options`` ask for a dipole correction on ``structure``: "on", or "auto" for a
+    slab with a work function to compute or two different surfaces."""
+    mode = options.dipole_correction
+    if mode not in DIPOLE_MODES:
+        raise OptionsError(
+            f"Unknown dipole correction {mode!r}; use one of {', '.join(DIPOLE_MODES)}."
+        )
+    if mode != "auto":
+        return mode == "on"
+    if dipole.slab_axis(structure) is None:
+        return False
+    return "work_function" in options.properties or dipole.sides_differ(structure)
+
+
+def _dipole_parameters(structure: Structure, options: CalcOptions) -> dict[str, dict[str, Any]]:
+    if not dipole_wanted(structure, options):
+        return {}
+    saw = dipole.sawtooth(structure)
+    if saw is not None:
+        return saw.parameters()
+    # "on" where no sawtooth fits: written as asked, and pw_checks says why it cannot work
+    return {"control": {"tefield": True, "dipfield": True}, "system": {"eamp": 0.0}}
 
 
 # ---------------------------------------------------------------------- bands and nscf steps
@@ -597,6 +630,11 @@ def _guess(calc: PwCalculation, precision: PrecisionName) -> CalcOptions:
     degauss = _from_qe(system.get("degauss"), RY_EV)
     if degauss is not None:
         options = dataclasses.replace(options, degauss_ev=degauss)
+    # "auto" when it gives the same answer; the placement itself is left to with_leftovers
+    lower = {k.lower(): v for k, v in control.items()}
+    has_dipole = lower.get("tefield") is True and lower.get("dipfield") is True
+    if has_dipole != dipole_wanted(structure, options):
+        options = dataclasses.replace(options, dipole_correction="on" if has_dipole else "off")
 
     # cutoffs: None while the level gives the same numbers
     wfc, rho = system.get("ecutwfc"), system.get("ecutrho")
@@ -780,6 +818,7 @@ __all__ = [
     "CALCULATIONS",
     "DEFAULT_DEGAUSS_EV",
     "DEFAULT_DOS_STEP_EV",
+    "DIPOLE_MODES",
     "PRECISION_LEVELS",
     "CalcOptions",
     "MdOptions",
@@ -793,6 +832,7 @@ __all__ = [
     "build_nscf",
     "build_pw",
     "cutoffs",
+    "dipole_wanted",
     "irreducible_kpoints",
     "kpoints_for",
     "occupied_bands",

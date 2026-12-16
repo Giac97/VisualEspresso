@@ -14,8 +14,9 @@ read go into ``<case>.tar.gz``, laid out as ``steps/<name>/…`` like a workflow
 - dos.x's file, projwfc.x's files and pp.x's cube files.
 
 The settings are coarse on purpose (small files); the numbers are pinned in
-``tests/unit/qe/test_post_out.py`` and ``tests/unit/qe/test_electronic.py``: update them after
-regenerating.
+``tests/unit/qe/test_post_out.py``, ``tests/unit/qe/test_electronic.py``,
+``tests/unit/workflow/test_analysis.py`` and ``tests/unit/workflow/test_volumetric.py``: update
+them after regenerating. ``pt-o-slab`` needs the Pt and O pslibrary files.
 """
 
 from __future__ import annotations
@@ -47,6 +48,9 @@ from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import plan_workflow
 
 ROOT = Path(__file__).resolve().parents[1]
+#: pslibrary 1.0.0 PAW files (tools/fetch_test_pseudos.py)
+PT = "Pt.pbe-n-kjpaw_psl.1.0.0.UPF"
+OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 #: files kept from each step directory (glob patterns)
 KEEP = (
     "*.in",
@@ -125,7 +129,27 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI)}, options)
         return plan_workflow(calc, ["work_function"], name="Si(111)")
 
-    return {"si": si, "fe": fe, "si-slab": si_slab}
+    def pt_o_slab() -> Workflow:
+        # Pt(111) with O on one side: the dipole correction (Auto) splits the vacuum, and the
+        # two sides' work functions differ (M3 WP5)
+        from pwgui.core.structure.sites import AdsorbateSpec, add_adsorbate
+        from pwgui.core.structure.surface import SlabSpec, build_slab
+
+        pt = Structure.from_ase(bulk("Pt", "fcc", a=3.97), label="Pt")
+        slab = build_slab(pt, SlabSpec("111", layers=3, vacuum=14.0))
+        s = add_adsorbate(slab, AdsorbateSpec("O", site=2))  # the fcc hollow
+        # ecutwfc as the pseudopotentials suggest (Low): at 25 Ry, O's charge transfer and so
+        # the sign of the surface dipole come out wrong. A lower ecutrho keeps the cube small.
+        options = CalcOptions(
+            precision="low",
+            kspacing=0.4,
+            ecutrho_ry=200.0,
+            properties=("work_function",),
+        )
+        calc = build_pw(s, {"Pt": lib.get(PT), "O": lib.get(OXYGEN)}, options)
+        return plan_workflow(calc, ["work_function"], name="Pt(111)/O")
+
+    return {"si": si, "fe": fe, "si-slab": si_slab, "pt-o-slab": pt_o_slab}
 
 
 def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]:

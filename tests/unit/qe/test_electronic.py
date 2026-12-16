@@ -12,6 +12,7 @@ from ase.build import bulk
 from pwgui.core.qe.electronic import (
     AnalysisError,
     BandStructure,
+    Drop,
     band_edges,
     layer_heights,
     layer_period,
@@ -24,7 +25,7 @@ from pwgui.core.qe.electronic import (
 from pwgui.core.qe.kpath import KPath, kpath
 from pwgui.core.qe.post_out import VolumeData, read_cube
 from pwgui.core.structure.model import Structure
-from pwgui.core.workflow.analysis import read_fermi
+from pwgui.core.workflow.analysis import read_drop, read_fermi
 
 XML = "out/pwgui.save/data-file-schema.xml"
 
@@ -170,6 +171,53 @@ def test_work_function_of_a_silicon_111_slab(post_run) -> None:
     # an explicit axis gives the same answer; the in-plane axes have no vacuum
     assert work_function(potential, fermi, axis=2).work_function_ev == wf.work_function_ev
     assert vacuum_axis(potential) == 2
+
+
+def test_two_sided_work_function_of_pt_111_with_oxygen(post_run) -> None:
+    """Pt(111), 3 layers, O in the fcc hollow on top, with pw.x's dipole correction (M3 WP5)."""
+    steps = post_run("pt-o-slab")
+    xml = steps / "scf" / XML
+    fermi = read_fermi(xml)
+    assert fermi == pytest.approx(3.4107, abs=1e-4)  # pw.out: the Fermi energy is 3.4107 ev
+    drop = read_drop(xml)
+    assert drop == Drop(axis=2, start=0.9824, width=0.1)  # pw.in: edir 3, emaxpos, eopreg
+    potential = read_cube(steps / "potential" / "pwgui.plot11.cube", "potential")
+    wf = work_function(potential, fermi, drop=drop)
+    top, bottom = wf.sides
+    assert (top.name, bottom.name) == ("top", "bottom")
+    # O raises the work function of its side (the §0 run at 322 Ry: 6.087 and 5.790 eV)
+    assert top.work_function_ev == pytest.approx(6.0734, abs=1e-3)
+    assert bottom.work_function_ev == pytest.approx(5.7692, abs=1e-3)
+    assert top.spread_ev < 0.01
+    assert bottom.spread_ev < 0.05
+    assert wf.work_function_ev == top.work_function_ev
+    assert wf.vacuum_region == top.region
+    length = 18.5841611374
+    lo, hi = wf.drop_region
+    assert lo == pytest.approx(0.9824 * length, abs=1e-3)
+    assert hi - lo == pytest.approx(0.1 * length, abs=1e-3)
+    # each side's window lies in its own vacuum, between the surface and the drop
+    o_height, bottom_pt = 0.6882101097 * length, 0.3766648356 * length
+    assert o_height < top.region[0] < top.region[1] < lo
+    assert hi - length < bottom.region[0] % length < bottom.region[1] % length < bottom_pt
+    # without the split, one value right for neither side
+    plain = work_function(potential, fermi)
+    assert bottom.work_function_ev + 0.1 < plain.work_function_ev < top.work_function_ev - 0.1
+    assert plain.sides == ()
+
+
+def test_the_drop_must_be_in_the_vacuum(post_run) -> None:
+    steps = post_run("pt-o-slab")
+    fermi = read_fermi(steps / "scf" / XML)
+    potential = read_cube(steps / "potential" / "pwgui.plot11.cube", "potential")
+    with pytest.raises(AnalysisError, match="does not fall in the vacuum"):
+        work_function(potential, fermi, drop=Drop(2, 0.45, 0.1))  # in the slab
+    with pytest.raises(AnalysisError, match="along cell vector 1"):
+        work_function(potential, fermi, axis=2, drop=Drop(0, 0.5, 0.1))
+
+
+def test_no_drop_without_a_dipole_correction(post_run) -> None:
+    assert read_drop(post_run("si-slab") / "scf" / XML) is None
 
 
 def test_work_function_needs_the_potential(post_run) -> None:

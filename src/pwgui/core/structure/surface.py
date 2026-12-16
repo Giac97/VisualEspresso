@@ -144,17 +144,23 @@ def slab_layers(structure: Structure, tolerance: float = LAYER_TOLERANCE) -> lis
     return group_layers(structure.positions @ slab_normal(structure), tolerance)
 
 
-def is_symmetric_slab(structure: Structure, symprec: float = 1e-3) -> bool:
-    """Whether a symmetry of the slab maps its normal (the third axis) onto minus itself, so
-    both surfaces are the same."""
+def is_symmetric_slab(structure: Structure, symprec: float = 1e-3, axis: int = 2) -> bool:
+    """Whether a symmetry of the slab maps its normal (cell vector ``axis``, by default the
+    third) onto minus itself, so both surfaces are the same. Kinds and magnetic moments tell
+    sites apart."""
     import spglib
 
-    cell: Any = (structure.cell, structure.scaled_positions, structure.numbers)
+    from pwgui.core.structure.symmetry import _spglib_cell
+
+    cell, _ = _spglib_cell(structure)
     data = spglib.get_symmetry(cell, symprec=symprec)
     if data is None:
         return False
-    # fractional rotations act on column vectors; c is normal to a and b
-    return any(r[2, 2] == -1 and r[0, 2] == 0 and r[1, 2] == 0 for r in data["rotations"])
+    # fractional rotations act on column vectors: column ``axis`` is the image of that vector
+    others = [i for i in range(3) if i != axis]
+    return any(
+        r[axis, axis] == -1 and all(r[i, axis] == 0 for i in others) for r in data["rotations"]
+    )
 
 
 def _formula(symbols: Sequence[str]) -> str:

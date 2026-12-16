@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe.electronic import band_edges, read_bands, work_function
+from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
 from pwgui.core.qe.kpath import KPath
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.structure.model import element_of_kind
@@ -56,6 +56,27 @@ def read_fermi(xml: Path) -> float | None:
         return None
     text = band.findtext("fermi_energy") or band.findtext("highestOccupiedLevel")
     return float(text) * HA_EV if text else None
+
+
+def read_drop(xml: Path) -> Drop | None:
+    """The dipole correction's sawtooth drop that a pw.x run used (its XML's input
+    ``electric_field``), or None without a dipole correction."""
+    try:
+        field = ET.parse(xml).getroot().find("input/electric_field")
+    except (OSError, ET.ParseError) as exc:
+        raise StepAnalysisError(f"{xml}: cannot read the pw.x XML ({exc}).") from None
+    if field is None or (field.findtext("dipole_correction") or "").strip() != "true":
+        return None
+    try:
+        return Drop(
+            int(field.findtext("electric_field_direction") or "") - 1,
+            float(field.findtext("potential_max_position") or ""),
+            float(field.findtext("potential_decrease_width") or ""),
+        )
+    except ValueError:
+        raise StepAnalysisError(
+            f"{xml}: the dipole correction's settings (electric_field) are incomplete."
+        ) from None
 
 
 def _tolist(value: Any) -> Any:
@@ -261,11 +282,21 @@ def _pp(
         return summary
     if step.parent is None:
         raise StepAnalysisError(f"Step {step.name!r} has no SCF to take the Fermi energy from.")
-    fermi = read_fermi(step_xml(steps / step.parent, entries.get(step.parent)))
+    scf_xml = step_xml(steps / step.parent, entries.get(step.parent))
+    fermi = read_fermi(scf_xml)
     if fermi is None:
         raise StepAnalysisError(f"The SCF step {step.parent!r} wrote no Fermi energy.")
     axis = step.options.get("axis")
-    wf = work_function(volume, fermi, None if axis is None else int(axis))
+    wf = work_function(volume, fermi, None if axis is None else int(axis), drop=read_drop(scf_xml))
+    sides = {
+        side.name: {
+            "work_function_ev": side.work_function_ev,
+            "vacuum_level_ev": side.vacuum_level_ev,
+            "spread_ev": side.spread_ev,
+            "region": list(side.region),
+        }
+        for side in wf.sides
+    }
     write_step_results(
         stepdir,
         "work_function",
@@ -278,6 +309,8 @@ def _pp(
             "vacuum_level_ev": wf.vacuum_level_ev,
             "fermi_ev": wf.fermi_ev,
             "axis": wf.axis,
+            "sides": sides,
+            "drop_region": None if wf.drop_region is None else list(wf.drop_region),
         },
     )
     summary.update(
@@ -289,6 +322,10 @@ def _pp(
         axis=wf.axis,
         period_ang=wf.period_ang,
     )
+    if sides:
+        summary["sides"] = {
+            name: {k: v for k, v in side.items() if k != "region"} for name, side in sides.items()
+        }
     return summary
 
 
@@ -312,6 +349,11 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
         spilling = analysis.get("spilling")
         return f"spilling {spilling:.4f}" if spilling is not None else ""
     if kind == "work_function":
+        sides = analysis.get("sides") or {}
+        if sides:
+            return "work function " + ", ".join(
+                f"{side['work_function_ev']:.3f} eV ({name})" for name, side in sides.items()
+            )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
     if kind == "volume":
@@ -331,6 +373,7 @@ __all__ = [
     "analysis_summary",
     "analyze_step",
     "load_step_results",
+    "read_drop",
     "read_fermi",
     "step_xml",
     "write_step_results",

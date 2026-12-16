@@ -74,6 +74,25 @@ def slab_dir(post_run):
     return workflow_dir(post_run, "si-slab", Structure.from_ase(atoms), SLAB_STEPS)
 
 
+def pt_o_dir(post_run):
+    from pwgui.core.structure.io import read_structure
+
+    structure = read_structure(post_run("pt-o-slab") / "scf" / "pw.in")
+    return workflow_dir(post_run, "pt-o-slab", structure, SLAB_STEPS)
+
+
+def test_two_sided_profile(post_run) -> None:
+    profile = load_work_function(pt_o_dir(post_run), "potential")
+    top, bottom = profile.sides
+    assert (top.name, bottom.name) == ("top", "bottom")
+    assert top.work_function_ev == pytest.approx(6.0734, abs=1e-3)
+    assert bottom.work_function_ev == pytest.approx(5.7692, abs=1e-3)
+    assert profile.work_function_ev == pytest.approx(top.work_function_ev)
+    assert profile.drop_region is not None
+    lo, hi = profile.drop_region
+    assert hi > 18.5841611374 > lo  # the drop passes the cell boundary
+
+
 def test_volume_steps_and_loading(post_run) -> None:
     workdir = si_dir(post_run)
     (step,) = volume_steps(workdir)

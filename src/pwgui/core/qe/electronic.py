@@ -8,6 +8,8 @@
 - :func:`work_function` takes pp.x's bare + Hartree potential (``plot_num = 11``): its planar
   average along the vacuum axis, the macroscopic average over one layer period, and the vacuum
   level as the mean over the middle of the vacuum, with its spread. WF = V_vac − E_F.
+  With a dipole correction, pp.x's potential includes pw.x's sawtooth: the vacuum is split at
+  its drop and each side gets its own vacuum level and work function (:class:`VacuumSide`).
 """
 
 from __future__ import annotations
@@ -293,9 +295,36 @@ def layer_period(
     return float(spacings.sum())
 
 
+@dataclass(frozen=True)
+class Drop:
+    """Where pw.x's sawtooth falls (a dipole correction), in fractions of cell vector
+    ``axis``: from ``start`` over ``width``, modulo 1 (``emaxpos``, ``eopreg``)."""
+
+    axis: int
+    start: float
+    width: float
+
+
+@dataclass(frozen=True)
+class VacuumSide:
+    """One side of a dipole-corrected slab: ``top`` faces up along the axis, ``bottom`` down."""
+
+    name: str
+    region: tuple[float, float]  # Å, where the vacuum level is averaged (may pass the boundary)
+    vacuum_level_ev: float
+    spread_ev: float
+    fermi_ev: float
+
+    @property
+    def work_function_ev(self) -> float:
+        return self.vacuum_level_ev - self.fermi_ev
+
+
 @dataclass(frozen=True, eq=False)
 class WorkFunction:
-    """A slab's work function from its bare + Hartree potential."""
+    """A slab's work function from its bare + Hartree potential. With a dipole correction,
+    ``sides`` holds the top and bottom surfaces' values, and the vacuum level and region are
+    the top side's."""
 
     axis: int
     z: NDArray[np.float64]  # Å
@@ -306,6 +335,8 @@ class WorkFunction:
     vacuum_level_ev: float
     spread_ev: float  # max − min of the planar average there
     fermi_ev: float
+    sides: tuple[VacuumSide, ...] = ()  # (top, bottom) with a dipole correction
+    drop_region: tuple[float, float] | None = None  # Å, the sawtooth's drop (may pass the boundary)
 
     @property
     def work_function_ev(self) -> float:
@@ -322,45 +353,98 @@ def vacuum_axis(volume: VolumeData) -> int:
     return int(np.argmax(widths))
 
 
+def _average(
+    z: NDArray[np.float64],
+    planar: NDArray[np.float64],
+    a: float,
+    b: float,
+    length: float,
+    axis: int,
+) -> tuple[tuple[float, float], float, float]:
+    """(region, mean, spread) of the planar average over [a, b] (Å; b may pass ``length``)."""
+    inside = (((z - a) % length) <= (b - a)) & (b > a)
+    if inside.sum() < 2:
+        raise AnalysisError(
+            f"The vacuum along axis {axis + 1} is narrower than the grid can sample; add vacuum."
+        )
+    values = planar[inside]
+    region = (a % length, (a % length) + (b - a))
+    return region, float(values.mean()), float(np.max(values) - np.min(values))
+
+
 def work_function(
-    potential: VolumeData, fermi_ev: float, axis: int | None = None, plateau: float = 0.5
+    potential: VolumeData,
+    fermi_ev: float,
+    axis: int | None = None,
+    plateau: float = 0.5,
+    drop: Drop | None = None,
 ) -> WorkFunction:
     """The work function from pp.x's ``plot_num = 11`` potential (eV) and the SCF's Fermi
     energy. The vacuum level is the mean of the planar average over the middle ``plateau``
     fraction of the widest gap between atomic layers along ``axis`` (default: the widest
-    vacuum); its spread says how flat the potential is there."""
+    vacuum); its spread says how flat the potential is there.
+
+    With a dipole correction (``drop``, from the SCF), the gap is split at the sawtooth's drop:
+    the stretch above the top layer gives the top surface's vacuum level, the stretch past the
+    drop the bottom surface's. Each is averaged over the ``plateau`` fraction of its stretch
+    next to the drop, where the potential is flat, two grid planes clear of the drop."""
     if potential.quantity != "potential":
         raise AnalysisError(
             f"A work function needs the electrostatic potential (pp.x plot_num = 11), not "
             f"{potential.quantity!r}."
         )
-    axis = vacuum_axis(potential) if axis is None else axis
+    if axis is None:
+        axis = drop.axis if drop is not None else vacuum_axis(potential)
     z, planar = planar_average(potential, axis)
     length = axis_length(potential.cell, axis)
     heights = layer_heights(potential, axis)
     start, end = vacuum_gap(heights, length)
-    middle = (start + end) / 2
-    half = (end - start) * plateau / 2
-    lo, hi = middle - half, middle + half
     dz = length / z.size
-    inside = (((z - lo) % length) <= (hi - lo)) & (hi > lo)
-    if inside.sum() < 2:
-        raise AnalysisError(
-            f"The vacuum along axis {axis + 1} is narrower than the grid can sample; add vacuum."
-        )
     period = layer_period(heights, (start, end), length)
     macro = macroscopic_average(planar, dz, period) if period else None
-    region = planar[inside]
+    if drop is not None and drop.axis != axis:
+        raise AnalysisError(
+            f"The dipole correction acts along cell vector {drop.axis + 1}, but the potential is "
+            f"averaged along {axis + 1}: average along the slab normal."
+        )
+    if drop is None:
+        middle, half = (start + end) / 2, (end - start) * plateau / 2
+        region, level, spread = _average(z, planar, middle - half, middle + half, length, axis)
+        return WorkFunction(axis, z, planar, macro, period, region, level, spread, fermi_ev)
+    origin = float((np.asarray(potential.origin) @ np.linalg.inv(potential.cell))[axis])
+    d0 = ((drop.start - origin) % 1.0) * length
+    if d0 < start:
+        d0 += length
+    d1 = d0 + drop.width * length
+    if not (start < d0 and d1 < end):
+        raise AnalysisError(
+            "The dipole correction's sawtooth does not fall in the vacuum between the slab's "
+            "surfaces, so the two sides cannot be told apart. Check emaxpos and eopreg."
+        )
+    # each side's potential flattens away from its surface: average over the part of its
+    # stretch next to the drop (``plateau`` of it), clear of the drop's edge
+    edge = 2 * dz
+    windows = (
+        ("top", d0 - (d0 - start) * plateau, d0 - edge),
+        ("bottom", d1 + edge, d1 + (end - d1) * plateau),
+    )
+    sides = []
+    for name, a, b in windows:
+        region, level, spread = _average(z, planar, a, b, length, axis)
+        sides.append(VacuumSide(name, region, level, spread, fermi_ev))
+    top = sides[0]
     return WorkFunction(
-        axis=axis,
-        z=z,
-        planar=planar,
-        macroscopic=macro,
-        period_ang=period,
-        vacuum_region=(lo % length, (lo % length) + (hi - lo)),
-        vacuum_level_ev=float(region.mean()),
-        spread_ev=float(np.max(region) - np.min(region)),
-        fermi_ev=fermi_ev,
+        axis,
+        z,
+        planar,
+        macro,
+        period,
+        top.region,
+        top.vacuum_level_ev,
+        top.spread_ev,
+        fermi_ev,
+        sides=tuple(sides),
+        drop_region=(d0 % length, (d0 % length) + (d1 - d0)),
     )
 
 
@@ -368,6 +452,8 @@ __all__ = [
     "AnalysisError",
     "BandEdges",
     "BandStructure",
+    "Drop",
+    "VacuumSide",
     "WorkFunction",
     "axis_length",
     "band_edges",

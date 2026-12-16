@@ -22,7 +22,13 @@ from pwgui.core.workflow.volumetric import iso_settings, volume_steps
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.main_window import MainWindow
 from pwgui.gui.settings import GuiSettings
-from tests.unit.workflow.test_volumetric import FE_STEPS, si_dir, slab_dir, workflow_dir
+from tests.unit.workflow.test_volumetric import (
+    FE_STEPS,
+    pt_o_dir,
+    si_dir,
+    slab_dir,
+    workflow_dir,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -138,6 +144,36 @@ def test_work_function_plot(qtbot, post_run, tmp_path, monkeypatch) -> None:
     doc.export_profile()
     qtbot.waitUntil(target.is_file, timeout=5000)
     assert target.read_text() == csv_text
+    doc.dispose()
+
+
+def test_two_sided_work_function_plot(qtbot, post_run) -> None:
+    doc = open_doc(qtbot, pt_o_dir(post_run))
+    qtbot.waitUntil(lambda: doc.profile is not None, timeout=10000)
+    profile = doc.profile
+    top, bottom = profile.sides
+    plot = doc.wf_plot
+    lines = plot.lines()
+    assert lines["vacuum"][0] == pytest.approx(top.vacuum_level_ev)
+    assert lines["vacuum"][1] == f"top {top.vacuum_level_ev:.3f} eV"
+    assert lines["vacuum bottom"][0] == pytest.approx(bottom.vacuum_level_ev)
+    assert lines["vacuum bottom"][1].startswith("bottom ")
+    # the drop passes the cell boundary: shaded in two pieces
+    spans, label = plot.regions()["dipole"]
+    length = 18.5841611374
+    lo, hi = profile.drop_region
+    assert spans == [
+        (pytest.approx(lo), pytest.approx(length, abs=1e-3)),  # the cube's grid: 6 decimals
+        (0.0, pytest.approx(hi - length, abs=1e-3)),
+    ]
+    assert "sawtooth" in label
+    assert plot.title == (
+        f"Work function Φ = {top.work_function_ev:.3f} eV (top), "
+        f"{bottom.work_function_ev:.3f} eV (bottom)"
+    )
+    assert f"{bottom.work_function_ev:.3f} eV (bottom)" in doc.wf_summary.text()
+    plot.restyle()  # restyling keeps the region
+    assert "dipole" in plot.regions()
     doc.dispose()
 
 
