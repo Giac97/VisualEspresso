@@ -7,12 +7,11 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M3, Builders and databases** (slabs, defects, adsorbates, OPTIMADE search,
-  3D editing). Its plan is [`docs/implementation/M3.md`](docs/implementation/M3.md). Follow its
-  work-package order (as reordered in its §2) and its decisions; if the implementation has to
-  deviate, update the plan in the same change. M0–M2 ([`M0.md`](docs/implementation/M0.md),
-  [`M1.md`](docs/implementation/M1.md), [`M2.md`](docs/implementation/M2.md)) are done, except the
-  first CI run on GitHub.
+- Milestones M0–M3 are done ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md),
+  builders and databases), except the first CI run on GitHub. No next milestone is planned yet
+  (M4, remote execution, is deferred; PLAN §5 lists M5 next). Before starting one, write its plan
+  as `docs/implementation/M<n>.md` and follow it; if the implementation has to deviate, update the
+  plan in the same change.
 - Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
   SSH or scheduler code until M4 is scheduled.
 
@@ -315,6 +314,9 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `tools/make_post_fixtures.py` (same privacy check, reproducible tarballs). Tests unpack them with the
   `post_run` fixture. After regenerating them, update the values pinned in `test_post_out.py`,
   `test_electronic.py` and `tests/unit/workflow/test_analysis.py`.
+  `pt-o-slab` also pins `tests/gui/test_acceptance_m3.py` and the real-QE
+  `tests/integration/test_m3_acceptance_qe.py` (same settings; Pt and O pslibrary files from
+  `tools/fetch_test_pseudos.py`).
 - Run diagnoses (`core/qe/pw_out.py` `diagnose`) are `Diagnosis(code, message, suggestion)`. Tests assert on
   the code. Each code has a test from a real output or from pw.x's exact message text (taken from the QE
   sources, not invented).

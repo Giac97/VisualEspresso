@@ -63,7 +63,9 @@ jobs:
     # the M1 acceptance (a detached Si vc-relax converging to the pinned lattice), bands.x,
     # dos.x, projwfc.x and pp.x reading PWGui's post-processing inputs after bands/nscf steps, and
     # the M2 acceptance: Si bands and DOS, Fe PDOS, the Al(111) work function and a detached
-    # workflow recorded from its reopened project (numbers pinned from QE 7.5).
+    # workflow recorded from its reopened project (numbers pinned from QE 7.5); the M3 acceptance:
+    # Pt(111) slabs from the builders with the dipole correction, the clean slab's two work
+    # functions agreeing and O raising its side's (pymatgen from the builders extra).
     runs-on: ubuntu-latest
     defaults:
       run:

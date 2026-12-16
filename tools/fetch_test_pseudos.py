@@ -30,6 +30,13 @@ FILES = {
     "Al.pbe-n-kjpaw_psl.1.0.0.UPF": (
         "450c947cbbf30c33a5a77685bbe9a270947816f8a93837c02c749d0ee4e3ab4a"
     ),
+    #: pinned 2026-12-16 (M3 WP9: Pt(111) with O)
+    "Pt.pbe-n-kjpaw_psl.1.0.0.UPF": (
+        "9428c97d57d459481728457f576689163d965b359f85a8b811d76099f85f4d48"
+    ),
+    "O.pbe-n-kjpaw_psl.1.0.0.UPF": (
+        "6d4f573d1f5d8fab1d334ed76fefbac21fdbb2c406af7f85ab8c6aab0e84ccc0"
+    ),
 }
 
 

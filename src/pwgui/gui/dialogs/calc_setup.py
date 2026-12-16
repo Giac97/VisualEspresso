@@ -1768,10 +1768,10 @@ class CalculationSetupDialog(QDialog):
             )
             if self.dipole.currentData() != "auto":
                 return where + "."
-            why = (
-                "a work function is computed"
-                if self.property_checks["work_function"].isChecked()
-                else "the two surfaces differ"
+            why = (  # the physical reason first: a work function alone needs it less
+                "the two surfaces differ"
+                if dipole.sides_differ(self.structure)
+                else "a work function is computed"
             )
             return f"On: {why}. {where}, in the vacuum."
         if self.dipole.currentData() != "auto":

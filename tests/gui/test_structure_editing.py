@@ -296,3 +296,16 @@ def test_running_an_edited_structure_saves_it(window, tmp_path, monkeypatch) -> 
     assert not doc.modified
     record = {r.id: r for r in project.list_structures()}[calc.structure.id]
     assert record.parent_id == fe().id
+
+
+def test_coordinates_never_show_negative_zero(qtbot) -> None:
+    from ase import Atoms
+
+    s = Structure.from_ase(
+        Atoms("H2", positions=[[-1e-9, -4e-5, 1.0], [1, 1, -1e-12]], cell=[5] * 3)
+    )
+    d = StructureDocument("s9", s, "test")
+    qtbot.addWidget(d)
+    texts = [cell(d, r, c).text() for r in range(2) for c in range(3, 9)]
+    assert not any(t.startswith("-0.0") and float(t) == 0 for t in texts), texts
+    d.dispose()

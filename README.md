@@ -4,19 +4,21 @@ A graphical environment for [Quantum ESPRESSO](https://www.quantum-espresso.org)
 structures, set up `pw.x` calculations with sensible defaults, run them, analyze the results, and export
 ready-to-run input decks for use on other machines.
 
-> **Status: pre-alpha (milestone M2, electronic structure, locally).** The core works end to end
+> **Status: pre-alpha (milestone M3, builders and databases, locally).** The core works end to end
 > for `pw.x` and its post-processing programs:
 > - a schema-driven input writer and validator, built from QE's own `.def` files;
 > - a pseudopotential library;
 > - local runs with results parsing;
 > - workflows: band structures, DOS and PDOS, densities and work functions from one calculation;
+> - structure builders (crystals, supercells, slabs, defects, adsorbates) and OPTIMADE database search;
 > - portable input decks;
 > - a project store.
 >
-> The GUI covers import, calculation setup, live monitoring, results, band structure and DOS plots,
-> volumetric data, projects and deck export. Start with the tutorials:
+> The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
+> live monitoring, results, band structure and DOS plots, volumetric data, projects and deck export. Start with the tutorials:
 > - [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md);
-> - [Band structure and DOS of silicon](docs/tutorial/silicon-bands-and-dos.md).
+> - [Band structure and DOS of silicon](docs/tutorial/silicon-bands-and-dos.md);
+> - [Work function of Pt(111) with oxygen](docs/tutorial/pt111-oxygen-work-function.md).
 >
 > See [`PLAN.md`](PLAN.md) for the roadmap, and [`M1.md`](docs/implementation/M1.md) and
 > [`M2.md`](docs/implementation/M2.md) for what is built.

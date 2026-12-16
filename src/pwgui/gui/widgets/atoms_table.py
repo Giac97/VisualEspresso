@@ -68,6 +68,12 @@ _ORDERS = {
 }
 
 
+def _fixed(value: float, digits: int) -> str:
+    """``value`` with ``digits`` decimals, never "-0.0000" (a coordinate a hair below zero)."""
+    text = f"{value:.{digits}f}"
+    return text[1:] if text.startswith("-") and float(text) == 0 else text
+
+
 def _atoms(n: int) -> str:
     return f"{n} atom{'s' if n != 1 else ''}"
 
@@ -278,8 +284,8 @@ class AtomsTable(QWidget):
                     str(row + 1),
                     s.symbols[row],
                     s.kinds[row],
-                    *(f"{v:.6f}" for v in frac[row]),
-                    *(f"{v:.4f}" for v in s.positions[row]),
+                    *(_fixed(v, 6) for v in frac[row]),
+                    *(_fixed(v, 4) for v in s.positions[row]),
                     f"{moments[row]:g}",
                 ]
                 for col, text in enumerate(cells):

@@ -550,6 +550,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - **3D editing:** measure, add and move with typed values and picked atoms; no dragging.
     - **Deferred:** interfaces (to M7), interstitials, molecules from SMILES, Materials
       Project's own API.
+31. **M3 done (2026-12-16),** detailed in [`docs/implementation/M3.md`](docs/implementation/M3.md) WP9:
+    - M3's goal is tested twice. In the GUI, mp-126 from a recorded Materials Project answer
+      becomes a Pt(111) slab with O in the fcc hollow and its two work functions, without a
+      text field, against a replayed real workflow. With QE, clean Pt(111) gives 5.79 eV on
+      both sides and O raises its side by 0.30 eV (6.07 and 5.77 eV).
+    - The acceptance slab has 14 Å of vacuum, not the planned 7 Å: the dipole's drop needs room,
+      and the fixture is the same slab.
+    - The tutorial's real run (mp-126's lattice: 6.17 and 5.79 eV) found one GUI bug: "-0.0000"
+      coordinates in the atom table.
+    - M3 is done except the first CI run, which needs a GitHub repository.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
