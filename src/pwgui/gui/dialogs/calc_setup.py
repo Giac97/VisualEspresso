@@ -135,7 +135,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("dos", "Density of states / PDOS (an SCF, then DOS)", None),
     ("convergence", "Convergence test (cutoff, k-points)", None),
     ("eos", "Equation of state (volume scan, Birch–Murnaghan fit)", None),
-    ("elastic", "Elastic constants", "M5"),
+    ("elastic", "Elastic constants (strain patterns, stress–strain fit)", None),
     ("phonons", "Phonons (DFPT)", "M6"),
     ("neb", "Transition state (NEB)", "M6"),
 ]
@@ -152,18 +152,37 @@ PROPERTY_TEXT: dict[Property, str] = {
 }
 RELAX_TYPES = {"relax", "vc-relax"}
 #: calculation types that are a scan of an SCF (CalcOptions.study)
-STUDY_TYPES: dict[str, StudyKind] = {"convergence": "convergence", "eos": "eos"}
-#: what an equation of state starts from (its root calculation)
-EOS_STARTS = [
+STUDY_TYPES: dict[str, StudyKind] = {
+    "convergence": "convergence",
+    "eos": "eos",
+    "elastic": "elastic",
+}
+#: studies of a structure at its equilibrium: they may start from a relaxation
+EQUILIBRIUM_STUDIES = {"eos", "elastic"}
+#: what such a study starts from (its root calculation)
+STUDY_STARTS = [
     ("scf", "This structure as it is (scf)"),
     ("relax", "A relaxation of the ions (relax)"),
     ("vc-relax", "A relaxation of ions and cell (vc-relax)"),
 ]
-EOS_RELAX = [
+STUDY_RELAX = [
     ("auto", "When symmetry leaves them free"),
     ("yes", "Always"),
     ("no", "Never"),
 ]
+#: strain magnitudes of an elastic study (each applied with both signs)
+STRAIN_PRESETS: list[tuple[tuple[float, ...], str]] = [
+    ((0.005, 0.01), "±0.5 % and ±1 % (4 runs per pattern)"),
+    ((0.01,), "±1 % (2 runs per pattern)"),
+    ((0.0025, 0.005, 0.0075, 0.01), "±0.25 % to ±1 % (8 runs per pattern)"),
+]
+
+
+def _strain_key(magnitudes: Sequence[float]) -> str:
+    """Combo data for strain magnitudes (Qt matches strings, not tuples)."""
+    return ",".join(f"{float(m):g}" for m in magnitudes)
+
+
 SCAN_TEXT: dict[ScanParameter, str] = {
     "ecutwfc": "Plane-wave cutoff (ecutwfc, at the current dual)",
     "ecutrho": "Charge-density cutoff (the dual ecutrho/ecutwfc; US and PAW files only)",
@@ -452,33 +471,55 @@ class CalculationSetupDialog(QDialog):
                 "thresholds of the best-converged run (energy, pressure, forces)."
             )
         )
+        self.start_box = QGroupBox("Structure")
+        start_form = QFormLayout(self.start_box)
+        self.study_start = _combo(STUDY_STARTS, self)
+        start_form.addRow("Start from", self.study_start)
+        self.study_relax = _combo(STUDY_RELAX, self)
+        start_form.addRow("Relax the ions", self.study_relax)
+        start_form.addRow(
+            self._note(
+                "After a relaxation the runs deform its result; ions are relaxed at fixed cell "
+                "in each run when the deformation leaves them free (by symmetry)."
+            )
+        )
         self.eos_box = QGroupBox("Equation of state")
         eos_form = QFormLayout(self.eos_box)
-        self.eos_start = _combo(EOS_STARTS, self)
-        eos_form.addRow("Start from", self.eos_start)
         self.eos_range = _dspin(1, 20, 6, 1, 1, self)
         self.eos_range.setSuffix(" %")
         eos_form.addRow("Volume range ±", self.eos_range)
         self.eos_points = _ispin(5, 15, 7, self)
         eos_form.addRow("Volumes", self.eos_points)
-        self.eos_relax = _combo(EOS_RELAX, self)
-        eos_form.addRow("Relax the ions", self.eos_relax)
         eos_form.addRow(
             self._note(
-                "Runs the structure at evenly spaced volumes (cell scaled, ions relaxed at "
-                "fixed cell when they are free) and fits a third-order Birch–Murnaghan "
-                "equation: V₀, B₀ and B′. After a relaxation, the volumes scale its result."
+                "Runs the structure at evenly spaced volumes (cell scaled evenly) and fits a "
+                "third-order Birch–Murnaghan equation: V₀, B₀ and B′."
+            )
+        )
+        self.elastic_box = QGroupBox("Elastic constants")
+        elastic_form = QFormLayout(self.elastic_box)
+        self.strains = QComboBox(self)
+        for magnitudes, text in STRAIN_PRESETS:
+            self.strains.addItem(text, _strain_key(magnitudes))
+        elastic_form.addRow("Strains", self.strains)
+        elastic_form.addRow(
+            self._note(
+                "Strains the cell with the patterns its Laue class needs (cubic 2, hexagonal 3, "
+                "… triclinic 6), in the standardized conventional frame, and fits stress to "
+                "strain: the C_ij matrix, bulk and shear moduli, and Born stability."
             )
         )
         self.study_panel = QWidget(self)
         panel = QVBoxLayout(self.study_panel)
         panel.setContentsMargins(0, 0, 0, 0)
         panel.addWidget(self.scan_box)
+        panel.addWidget(self.start_box)
         panel.addWidget(self.eos_box)
+        panel.addWidget(self.elastic_box)
         self._field(form, "", self.study_panel, "study")
-        self.study_panel.setVisible(False)
-        self.scan_box.setVisible(False)
-        self.eos_box.setVisible(False)
+        for box in (self.study_panel, self.scan_box, self.start_box, self.eos_box):
+            box.setVisible(False)
+        self.elastic_box.setVisible(False)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
         self.prefix_edit = QLineEdit("pwgui")
@@ -1169,7 +1210,7 @@ class CalculationSetupDialog(QDialog):
         for check in self.scan_checks.values():
             check.toggled.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
-        self.eos_start.currentIndexChanged.connect(self._on_calc_type_changed)
+        self.study_start.currentIndexChanged.connect(self._on_calc_type_changed)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
         self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
@@ -1276,15 +1317,17 @@ class CalculationSetupDialog(QDialog):
         study = STUDY_TYPES.get(calc)
         self.study_panel.setVisible(study is not None)
         self.scan_box.setVisible(study == "convergence")
+        self.start_box.setVisible(study in EQUILIBRIUM_STUDIES)
         self.eos_box.setVisible(study == "eos")
+        self.elastic_box.setVisible(study == "elastic")
         if study is not None:
             self.calc_type_note.setText(
                 "A scan: one workflow of runs, one after another. Properties are computed in a "
                 "calculation of their own."
             )
             self.calc_type_note.show()
-        if study == "eos":
-            calc = self.eos_start.currentData()  # its settings: relaxation, cell
+        if study in EQUILIBRIUM_STUDIES:
+            calc = self.study_start.currentData()  # its settings: relaxation, cell
         self.relax_box.setEnabled(calc in RELAX_TYPES)
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
@@ -1318,19 +1361,20 @@ class CalculationSetupDialog(QDialog):
 
     def scan_options(self) -> ScanOptions:
         ticked = tuple(p for p, check in self.scan_checks.items() if check.isChecked())
-        relax = self.eos_relax.currentData()
+        relax = self.study_relax.currentData()
         return ScanOptions(
             convergence=ticked,
             volume_range=round(self.eos_range.value() / 100, 6),
             volume_points=self.eos_points.value(),
             relax_ions=None if relax == "auto" else relax == "yes",
+            strain_magnitudes=tuple(float(m) for m in str(self.strains.currentData()).split(",")),
         )
 
     def _calculation(self) -> str:
         """pw.x's calculation: the type's, or a study's starting calculation."""
         study = self.study()
-        if study == "eos":
-            return str(self.eos_start.currentData())
+        if study in EQUILIBRIUM_STUDIES:
+            return str(self.study_start.currentData())
         return "scf" if study else str(self.calc_type.currentData())
 
     def properties(self) -> tuple[Property, ...]:
@@ -1484,12 +1528,17 @@ class CalculationSetupDialog(QDialog):
         scan = options.scan
         for parameter, check in self.scan_checks.items():
             check.setChecked(parameter in scan.convergence)
-        if options.study == "eos":
-            self._select(self.eos_start, options.calculation)
+        if options.study in EQUILIBRIUM_STUDIES:
+            self._select(self.study_start, options.calculation)
         self.eos_range.setValue(scan.volume_range * 100)
         self.eos_points.setValue(scan.volume_points)
         ions = "auto" if scan.relax_ions is None else "yes" if scan.relax_ions else "no"
-        self._select(self.eos_relax, ions)
+        self._select(self.study_relax, ions)
+        key = _strain_key(scan.strain_magnitudes)
+        if self.strains.findData(key) < 0:
+            text = ", ".join(f"±{m * 100:g} %" for m in scan.strain_magnitudes)
+            self.strains.addItem(text, key)
+        self.strains.setCurrentIndex(self.strains.findData(key))
         self._select(self.precision, options.precision)  # applies the level's values
         self.title_edit.setText(options.title)
         self.prefix_edit.setText(options.prefix)

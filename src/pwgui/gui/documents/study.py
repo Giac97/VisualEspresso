@@ -5,6 +5,10 @@ An equation of state (WP3, :class:`EosDocument`) shows E(V) and P(V) per atom wi
 Birch–Murnaghan fit, the fitted V₀, B₀ and B′ with the fit's warnings, and a table of every run;
 "Open Structure at V₀" asks for the scaled structure (core ``eos_structure``).
 
+Elastic constants (WP4, :class:`ElasticDocument`): the C_ij matrix with standard errors, the
+Voigt/Reuss/Hill moduli and Born stability, stress–strain plots per strain pattern and every
+run's stress, all in the standardized conventional frame (stated in the header).
+
 A convergence test (WP2) shows, for each scanned parameter, how far each run is from the
 best-converged one: |ΔE| per atom on a log scale with the precision level's threshold and the
 suggested value marked, and a table with every run (energy, pressure and force differences).
@@ -15,6 +19,7 @@ suggested value marked, and a table with every run (energy, pressure and force d
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -34,9 +39,10 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.core.analysis.convergence import ScanResult
+from pwgui.core.analysis.elastic import PATTERN_NAMES, ElasticFit
 from pwgui.core.qe.options import ScanParameter
 from pwgui.core.structure.model import Structure
-from pwgui.core.workflow.studies import ConvergenceData, EosData, eos_structure
+from pwgui.core.workflow.studies import ConvergenceData, ElasticData, EosData, eos_structure
 from pwgui.errors import PwguiError
 from pwgui.gui.plots import Curve, CurvesPlot, SeriesPlot
 
@@ -318,7 +324,192 @@ class EosDocument(QWidget):
             self.structure_requested.emit(structure)
 
 
-#: every study document (MainWindow keeps one per workflow)
-STUDY_DOCUMENTS = (StudyDocument, EosDocument)
+RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+STRESS_NAMES = ("σ_xx", "σ_yy", "σ_zz", "σ_yz", "σ_xz", "σ_xy")
+#: a stress component is plotted when the strain changes it by more than this (GPa)
+VISIBLE_STRESS_GPA = 0.05
 
-__all__ = ["STUDY_DOCUMENTS", "EosDocument", "StudyDocument", "eos_summary"]
+
+def elastic_summary(data: ElasticData) -> str:
+    frame = f"{data.space_group}, Laue class {data.laue_class}, standardized conventional frame"
+    fit = data.fit
+    if fit is None:
+        return f"{frame}  ·  No fit: {data.fit_error}"
+    m = fit.moduli
+    stability = "mechanically stable" if m.stable else "mechanically UNSTABLE"
+    return (
+        f"{frame}  ·  {fit.independent} independent constants  ·  K_H {m.bulk_hill:.1f} GPa"
+        f"  ·  G_H {m.shear_hill:.1f} GPa  ·  E {m.young_hill:.1f} GPa"
+        f"  ·  ν {m.poisson_hill:.3f}  ·  {stability}"
+    )
+
+
+def _cell(value: float, error: float) -> str:
+    if abs(value) < 5e-3 and not error > 5e-3:
+        return "0"
+    if math.isnan(error):
+        return f"{value:.1f}"
+    return f"{value:.1f} ± {error:.1f}"
+
+
+class ElasticDocument(QWidget):
+    """Elastic constants: C_ij, moduli, stress–strain plots and the runs."""
+
+    def __init__(self, data: ElasticData, workdir: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.data = data
+        self.workdir = Path(workdir)
+        fit = data.fit
+        self.title = QLabel(data.name, self)
+        self.title.setProperty("role", "heading")
+        self.summary = QLabel(elastic_summary(data), self)
+        self.summary.setWordWrap(True)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        warnings = [f"Warning: {i.message}" for i in (fit.issues if fit else ())]
+        self.warnings = QLabel("\n".join(warnings), self)
+        self.warnings.setWordWrap(True)
+        self.warnings.setProperty("role", "issue-warning")
+        self.warnings.setVisible(bool(warnings))
+
+        self.tabs = QTabWidget(self)
+        self.matrix = self._table(6, 6, [f"{j + 1}" for j in range(6)])
+        self.matrix.setVerticalHeaderLabels([f"{i + 1}" for i in range(6)])
+        self.matrix.verticalHeader().setVisible(True)
+        self.matrix.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.moduli_table = self._table(0, 4, ["", "Voigt", "Reuss", "Hill"])
+        if fit is not None:
+            for i in range(6):
+                for j in range(6):
+                    item = QTableWidgetItem(_cell(float(fit.c[i, j]), float(fit.errors[i, j])))
+                    item.setTextAlignment(RIGHT)
+                    self.matrix.setItem(i, j, item)
+            self._fill_moduli(fit)
+        matrix_page = QWidget(self.tabs)
+        matrix_column = QVBoxLayout(matrix_page)
+        caption = QLabel(
+            "C_ij in GPa (Voigt notation: 1 xx, 2 yy, 3 zz, 4 yz, 5 xz, 6 xy), with the fit's "
+            "standard errors; the Laue class's symmetry is imposed.",
+            matrix_page,
+        )
+        caption.setWordWrap(True)
+        caption.setProperty("role", "muted")
+        matrix_column.addWidget(caption)
+        matrix_column.addWidget(self.matrix)
+        self.tabs.addTab(matrix_page, "Stiffness C")
+        self.tabs.addTab(self.moduli_table, "Moduli")
+
+        self.plots: dict[str, CurvesPlot] = {}
+        plots_page = QWidget(self.tabs)
+        plots_row = QHBoxLayout(plots_page)
+        for j in sorted({p.pattern for p in data.points}):
+            plot = self._pattern_plot(j, fit)
+            self.plots[PATTERN_NAMES[j]] = plot
+            plots_row.addWidget(plot)
+        self.tabs.addTab(plots_page, "Stress–strain")
+
+        self.runs = self._table(len(data.points), 8, ["Run", "Strain (%)", *STRESS_NAMES])
+        for row, p in enumerate(data.points):
+            cells = [p.step, f"{p.strain * 100:+.2f}", *(f"{x:.3f}" for x in p.stress)]
+            for col, text in enumerate(cells):
+                self.runs.setItem(row, col, QTableWidgetItem(text))
+        self.tabs.addTab(self.runs, "Runs (GPa)")
+
+        self.notes = QLabel("\n".join(data.notes), self)
+        self.notes.setWordWrap(True)
+        self.notes.setProperty("role", "muted")
+        self.notes.setVisible(bool(data.notes))
+        column = QVBoxLayout(self)
+        column.addWidget(self.title)
+        column.addWidget(self.summary)
+        column.addWidget(self.warnings)
+        column.addWidget(self.tabs, 1)
+        column.addWidget(self.notes)
+
+    def _table(self, rows: int, columns: int, headers: list[str]) -> QTableWidget:
+        table = QTableWidget(rows, columns, self)
+        table.setHorizontalHeaderLabels(headers)
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
+        return table
+
+    def _fill_moduli(self, fit: ElasticFit) -> None:
+        m = fit.moduli
+        rows = [
+            (
+                "Bulk modulus K (GPa)",
+                f"{m.bulk_voigt:.2f}",
+                f"{m.bulk_reuss:.2f}",
+                f"{m.bulk_hill:.2f}",
+            ),
+            (
+                "Shear modulus G (GPa)",
+                f"{m.shear_voigt:.2f}",
+                f"{m.shear_reuss:.2f}",
+                f"{m.shear_hill:.2f}",
+            ),
+            ("Young's modulus E (GPa)", "", "", f"{m.young_hill:.2f}"),
+            ("Poisson's ratio ν", "", "", f"{m.poisson_hill:.3f}"),
+        ]
+        eigenvalues = ", ".join(f"{x:.1f}" for x in m.eigenvalues)
+        verdict = "stable: every" if m.stable else "UNSTABLE: not every"
+        rows.append(
+            ("Born stability", f"{verdict} eigenvalue of C is positive ({eigenvalues} GPa)", "", "")
+        )
+        self.moduli_table.setRowCount(len(rows))
+        for r, cells in enumerate(rows):
+            for c, text in enumerate(cells):
+                self.moduli_table.setItem(r, c, QTableWidgetItem(text))
+        self.moduli_table.setSpan(len(rows) - 1, 1, 1, 3)
+
+    def _pattern_plot(self, pattern: int, fit: ElasticFit | None) -> CurvesPlot:
+        name = PATTERN_NAMES[pattern]
+        ions = "ions relaxed" if self.data.relax_ions.get(name) else "ions fixed"
+        plot = CurvesPlot(
+            f"Strain {name} ({ions}): runs (circles), fit (lines)",
+            f"strain {name} (%)",
+            "stress (GPa)",
+            self,
+            legend_corner="bottom",
+        )
+        plot.set_title(plot.title)
+        points = [p for p in self.data.points if p.pattern == pattern]
+        strains = [p.strain for p in points]
+        shown = [
+            i
+            for i in range(6)
+            if max((p.stress[i] for p in points), default=0.0)
+            - min((p.stress[i] for p in points), default=0.0)
+            > VISIBLE_STRESS_GPA
+        ]
+        if fit is not None and strains:
+            lo, hi = min(strains), max(strains)
+            xs = np.array([lo, hi])
+            plot.set_curves(
+                [
+                    Curve(
+                        STRESS_NAMES[i],
+                        xs * 100,
+                        fit.residual_stress[i] + fit.c[i, pattern] * xs,
+                        color=k,
+                    )
+                    for k, i in enumerate(shown)
+                ]
+            )
+        plot.set_points("Runs", [(p.strain * 100, p.stress[i]) for p in points for i in shown])
+        return plot
+
+
+#: every study document (MainWindow keeps one per workflow)
+STUDY_DOCUMENTS = (StudyDocument, EosDocument, ElasticDocument)
+
+__all__ = [
+    "STUDY_DOCUMENTS",
+    "ElasticDocument",
+    "EosDocument",
+    "StudyDocument",
+    "elastic_summary",
+    "eos_summary",
+]

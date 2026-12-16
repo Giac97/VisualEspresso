@@ -2,6 +2,7 @@
 """Convergence tests in the GUI (M5 WP2): the setup dialog's calculation type, the study run
 as a workflow with the fake programs, its results document and "Use These Values"."""
 
+import dataclasses
 import sys
 
 import pytest
@@ -177,8 +178,8 @@ def test_equation_of_state_type(qtbot, dialog) -> None:
     assert workflow.name.startswith("EOS: ")
     assert len(tabs(dialog)) == 7  # the SCF is the point at V × 1 (Si: ions not free)
     assert not dialog.relax_box.isEnabled()
-    dialog.eos_start.setCurrentIndex(dialog.eos_start.findData("vc-relax"))
-    dialog.eos_relax.setCurrentIndex(dialog.eos_relax.findData("yes"))
+    dialog.study_start.setCurrentIndex(dialog.study_start.findData("vc-relax"))
+    dialog.study_relax.setCurrentIndex(dialog.study_relax.findData("yes"))
     dialog.eos_points.setValue(9)
     dialog.refresh()
     options = dialog.options()
@@ -254,3 +255,110 @@ def test_eos_runs_and_opens(qtbot, window, monkeypatch) -> None:
     assert eos.summary.text().startswith("No fit: An equation of state needs at least 5")
     assert not eos.structure_button.isEnabled()
     assert eos.table.rowCount() == 5
+
+
+# ---------------------------------------------------------------------- elastic constants
+def test_elastic_constants_type(qtbot, dialog) -> None:
+    dialog.set_calculation_type("elastic")
+    dialog.refresh()
+    assert not dialog.elastic_box.isHidden()
+    assert not dialog.start_box.isHidden()
+    assert dialog.eos_box.isHidden()
+    options = dialog.options()
+    assert (options.study, options.scan.strain_magnitudes) == ("elastic", (0.005, 0.01))
+    workflow = dialog.workflow()
+    assert workflow.name.startswith("Elastic: ")
+    assert len(tabs(dialog)) == 9  # the SCF, then e1 and e4 at ±0.5 % and ±1 %
+    dialog.strains.setCurrentIndex(dialog.strains.findData("0.01"))
+    dialog.study_start.setCurrentIndex(dialog.study_start.findData("vc-relax"))
+    dialog.refresh()
+    assert len(tabs(dialog)) == 5
+    other = CalculationSetupDialog(si(), Config.load())
+    qtbot.addWidget(other)
+    other.set_options(dialog.options())
+    assert other.options().scan.strain_magnitudes == (0.01,)
+    assert other.options().calculation == "vc-relax"
+    custom = dataclasses.replace(
+        dialog.options(), scan=ScanOptions(strain_magnitudes=(0.002, 0.004))
+    )
+    other.set_options(custom)  # not a preset: added to the list
+    assert other.options().scan.strain_magnitudes == (0.002, 0.004)
+    assert "±0.2 %" in other.strains.currentText()
+
+
+def si_elastic_data():
+    import numpy as np
+
+    from pwgui.core.analysis.elastic import PATTERN_NAMES, fit_elastic, symmetric_basis
+    from pwgui.core.structure.symmetry import standard_frame
+    from pwgui.core.workflow.studies import ElasticData, ElasticPoint
+    from tests.unit.analysis.test_elastic import SI_RUNS
+
+    points = []
+    strains = []
+    for pattern, strain, stress in SI_RUNS:
+        j = PATTERN_NAMES.index(pattern)
+        points.append(ElasticPoint(f"{pattern}_{strain:+.4f}", j, strain, tuple(stress)))
+        e = np.zeros(6)
+        e[j] = strain
+        strains.append(e)
+    basis = symmetric_basis(standard_frame(si()).point_group)
+    fit = fit_elastic(strains, [p.stress for p in points], basis)
+    return ElasticData(
+        "Elastic: Si", "low", "m-3m", "Fd-3m (#227)", {"e1": False, "e4": True},
+        tuple(points), fit, "", (),
+    )  # fmt: skip
+
+
+def test_elastic_document(qtbot, tmp_path) -> None:
+    from pwgui.gui.documents.study import ElasticDocument
+
+    doc = ElasticDocument(si_elastic_data(), tmp_path)
+    qtbot.addWidget(doc)
+    summary = doc.summary.text()
+    assert "Fd-3m (#227), Laue class m-3m, standardized conventional frame" in summary
+    assert "3 independent constants" in summary
+    assert "mechanically stable" in summary
+    assert doc.warnings.isHidden()
+    assert doc.matrix.item(0, 0).text().startswith("153.6 ± ")
+    assert doc.matrix.item(0, 1).text().startswith("57.1 ± ")
+    assert doc.matrix.item(3, 3).text().startswith("74.4 ± ")
+    assert doc.matrix.item(0, 3).text() == "0"
+    assert doc.moduli_table.item(0, 3).text() == "89.30"  # K_H
+    assert set(doc.plots) == {"e1", "e4"}
+    # e1 changes σ_xx, σ_yy and σ_zz; e4 only σ_yz
+    assert list(doc.plots["e1"].curves()) == ["σ_xx", "σ_yy", "σ_zz"]
+    assert list(doc.plots["e4"].curves()) == ["σ_yz"]
+    assert len(doc.plots["e4"].points()["Runs"]) == 4
+    assert doc.runs.rowCount() == 8
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake programs are POSIX scripts")
+def test_elastic_runs_and_opens(qtbot, window, monkeypatch) -> None:
+    from pwgui.gui.documents.study import ElasticDocument
+
+    opened = []
+
+    def fake_exec(dialog) -> int:
+        opened.append(dialog.options().study)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(CalculationSetupDialog, "exec", fake_exec)
+    doc = window.open_example("Si (diamond)")
+    window.act_elastic.trigger()
+    assert opened == ["elastic"]
+    library = window.pseudo_library()
+    options = CalcOptions(study="elastic", scan=ScanOptions(strain_magnitudes=(0.01,)))
+    calc = build_pw(doc.structure, {"Si": library.choose("Si")}, options)
+    job = window.submit_workflow(plan_study(calc, options, "Si"), RunSpec(), "Si Cij")
+    qtbot.waitUntil(lambda: job.finished, timeout=60000)
+    assert job.status == "done", job.message
+    window.open_workflow_step(job, "e4_+0.0100")
+    qtbot.waitUntil(lambda: bool(window.study_documents()), timeout=10000)
+    (elastic,) = window.study_documents()
+    assert isinstance(elastic, ElasticDocument)
+    assert window.tab_title(elastic) == "Elastic: Si Cij"
+    assert elastic.runs.rowCount() == 4
+    # the fake pw.x gives every run one stress: C = 0, which is not stable
+    assert "mechanically UNSTABLE" in elastic.summary.text()
+    assert not elastic.warnings.isHidden()

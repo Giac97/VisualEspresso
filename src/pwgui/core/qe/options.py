@@ -181,8 +181,10 @@ class ScanOptions:
     #: equation of state: volumes V × (1 ± volume_range), ``volume_points`` of them, evenly spaced
     volume_range: float = 0.06
     volume_points: int = 7
-    #: relax the ions at each volume (decision D3); None: when symmetry leaves them free
+    #: relax the ions at each volume or strain (decision D3); None: when symmetry leaves them free
     relax_ions: bool | None = None
+    #: elastic constants: each strain pattern at ± these magnitudes
+    strain_magnitudes: tuple[float, ...] = (0.005, 0.01)
 
 
 @dataclass(frozen=True)

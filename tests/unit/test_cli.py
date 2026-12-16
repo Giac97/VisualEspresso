@@ -651,6 +651,25 @@ def test_run_eos_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_elastic_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    cif = data_dir / "structures" / "si-diamond.cif"
+    code, out, err = run(
+        capsys, "run", str(cif), str(tmp_path / "w"), "--study", "elastic", "--strains", "0.01"
+    )
+    assert code == 0, err
+    assert "Fd-3m (#227), Laue class m-3m" in out
+    # the fake pw.x writes one XML (one stress) for every run: C fits to zero, unstable
+    assert "C (GPa), 3 independent constants:" in out
+    code, _, err = run(
+        capsys, "run", str(cif), str(tmp_path / "x"), "--study", "elastic", "--strains", "a"
+    )
+    assert code != 0
+    assert "--strains: 'a' is not a list of numbers" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))

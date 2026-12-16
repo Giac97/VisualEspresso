@@ -30,13 +30,14 @@ from pwgui.core.analysis.convergence import (
     ScanResult,
     analyze_scan,
 )
+from pwgui.core.analysis.elastic import ElasticFit
 from pwgui.core.analysis.eos import MIN_POINTS, EosFit, fit_birch_murnaghan
 from pwgui.core.qe.kpoints import KMesh, effective_spacing, mesh_from_spacing
 from pwgui.core.qe.options import CalcOptions, ScanParameter
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.edit import volume_scaled
 from pwgui.core.structure.model import Structure
-from pwgui.core.structure.symmetry import internal_degrees_of_freedom
+from pwgui.core.structure.symmetry import internal_degrees_of_freedom, standard_frame
 from pwgui.core.workflow.model import Step, Study, Workflow
 from pwgui.core.workflow.variants import VariantOptions
 from pwgui.errors import StructureError, WorkflowError
@@ -53,6 +54,8 @@ ROOT = "scf"
 #: an equation of state's largest volume change, and most points
 MAX_VOLUME_RANGE = 0.2
 MAX_VOLUME_POINTS = 15
+#: an elastic study's largest strain
+MAX_STRAIN_MAGNITUDE = 0.05
 #: a scan point before it runs: step name, scanned value, label, variant options
 Point = tuple[str, float, str, dict[str, Any]]
 
@@ -142,6 +145,8 @@ def plan_study(calc: PwCalculation, options: CalcOptions, name: str = "") -> Wor
         return _plan_convergence(calc, options, label)
     if study == "eos":
         return _plan_eos(calc, options, label)
+    if study == "elastic":
+        return _plan_elastic(calc, options, label)
     raise WorkflowError(f"The {study} study is not available yet.")
 
 
@@ -218,6 +223,83 @@ def _plan_eos(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow
         points.append([step_name, factor])
     record = {"precision": options.precision, "relax_ions": relax_ions, "points": points}
     return Workflow(f"EOS: {label}", calc, tuple(steps), Study("eos", record))
+
+
+def _starting_calculation(calc: PwCalculation, what: str) -> str:
+    calculation = str(calc.get("control", "calculation", "scf"))
+    if calculation not in ("scf", "relax", "vc-relax"):
+        raise WorkflowError(
+            f"{what} starts from a single point or a relaxation, not {calculation}."
+        )
+    return calculation
+
+
+def _plan_elastic(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow:
+    from pwgui.core.analysis.elastic import (
+        PATTERN_NAMES,
+        strain_patterns,
+        strain_tensor,
+        symmetric_basis,
+    )
+    from pwgui.core.structure.edit import strained
+
+    _starting_calculation(calc, "An elastic-constant study")
+    structure = calc.structure
+    if not all(structure.pbc):
+        raise WorkflowError(
+            "Elastic constants need a crystal periodic in all three directions; this structure "
+            "is not (a slab, wire or molecule)."
+        )
+    magnitudes = sorted({float(m) for m in options.scan.strain_magnitudes})
+    if not magnitudes or not all(0 < m <= MAX_STRAIN_MAGNITUDE for m in magnitudes):
+        raise WorkflowError(
+            f"Strain magnitudes must be between 0 and {MAX_STRAIN_MAGNITUDE:.0%} "
+            f"(e.g. 0.005 and 0.01), not {options.scan.strain_magnitudes}."
+        )
+    try:
+        frame = standard_frame(structure)
+    except StructureError as exc:
+        raise WorkflowError(str(exc)) from None
+    rotation = np.asarray(frame.rotation)
+    patterns = strain_patterns(symmetric_basis(frame.point_group))
+    steps = [Step(ROOT, "pw")]
+    points: list[list[Any]] = []
+    relaxed: dict[str, bool] = {}
+    for j in patterns:
+        name = PATTERN_NAMES[j]
+
+        def user_strain(m: float, j: int = j) -> np.ndarray:
+            voigt = np.zeros(6)
+            voigt[j] = m
+            # the standard frame's strain, in the structure's frame
+            return np.asarray(rotation.T @ strain_tensor(voigt) @ rotation, dtype=float)
+
+        relax = options.scan.relax_ions
+        if relax is None:
+            try:
+                deformed = strained(structure, user_strain(magnitudes[-1]))
+                relax = internal_degrees_of_freedom(deformed) > 0
+            except StructureError:
+                relax = True
+        relaxed[name] = relax
+        for m in [-x for x in reversed(magnitudes)] + magnitudes:
+            step_name = f"{name}_{m:+.4f}"
+            eps = user_strain(m)
+            variant = VariantOptions(
+                strain=tuple(tuple(float(x) for x in row) for row in eps),  # type: ignore[arg-type]
+                relax_ions=relax,
+            )
+            steps.append(Step(step_name, "variant", ROOT, variant.to_dict()))
+            points.append([step_name, j, m])
+    record = {
+        "precision": options.precision,
+        "rotation": [list(row) for row in frame.rotation],
+        "laue_class": frame.laue_class,
+        "space_group": frame.space_group,
+        "relax_ions": relaxed,
+        "points": points,
+    }
+    return Workflow(f"Elastic: {label}", calc, tuple(steps), Study("elastic", record))
 
 
 # ---------------------------------------------------------------------- results
@@ -434,7 +516,102 @@ def load_eos(workdir: str | Path) -> EosData:
     )
 
 
-def load_study(workdir: str | Path) -> ConvergenceData | EosData:
+# ---------------------------------------------------------------------- elastic constants
+@dataclass(frozen=True)
+class ElasticPoint:
+    """One strained run: its pattern (Voigt index), signed strain and stress (Voigt, GPa, in
+    the standard frame)."""
+
+    step: str
+    pattern: int
+    strain: float
+    stress: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class ElasticData:
+    """An elastic-constant study as far as its runs finished, and its fit (None:
+    ``fit_error`` says why)."""
+
+    name: str
+    precision: str
+    laue_class: str
+    space_group: str
+    relax_ions: Mapping[str, bool]
+    points: tuple[ElasticPoint, ...]
+    fit: ElasticFit | None
+    fit_error: str
+    notes: tuple[str, ...]
+
+
+def load_elastic(workdir: str | Path) -> ElasticData:
+    """The elastic-constant study in ``workdir``: its finished runs' stresses, rotated to the
+    standard frame, and the fit. Raises WorkflowError if the folder holds no such study."""
+    from pwgui.core.analysis.elastic import fit_elastic, stress_voigt, symmetric_basis
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.workflow import STEPS_DIR
+    from pwgui.core.workflow.analysis import step_xml
+    from pwgui.errors import PwguiError
+
+    workdir = Path(workdir)
+    workflow, states, entries = _read_study(workdir)
+    study = workflow.study
+    if study is None or study.kind != "elastic":
+        raise WorkflowError(f"{workdir}: the workflow is not an elastic-constant study.")
+    options = study.options
+    rotation = np.asarray(options.get("rotation") or np.eye(3), dtype=float)
+    notes: list[str] = []
+    points: list[ElasticPoint] = []
+    for name, pattern, strain in options.get("points") or []:
+        state = states.get(name, "pending")
+        if state != "done":
+            if state not in ("pending", "running"):
+                notes.append(f"Run {name} {state}; left out.")
+            continue
+        try:
+            results = read_pw_xml(step_xml(workdir / STEPS_DIR / name, entries.get(name, {})))
+        except (OSError, ValueError, PwguiError) as exc:
+            notes.append(f"Run {name} cannot be read ({exc}).")
+            continue
+        if results.stress_gpa is None:
+            notes.append(f"Run {name} has no stress; left out.")
+            continue
+        stress = rotation @ np.asarray(results.stress_gpa) @ rotation.T
+        voigt = tuple(float(x) for x in stress_voigt(stress))
+        points.append(ElasticPoint(name, int(pattern), float(strain), voigt))
+    # the point group in the frame the strains were applied in
+    try:
+        frame = standard_frame(workflow.root.structure)
+        to_stored = rotation @ np.asarray(frame.rotation).T
+        group = [to_stored @ np.asarray(g) @ to_stored.T for g in frame.point_group]
+    except StructureError as exc:
+        notes.append(f"Symmetry analysis failed ({exc}); no symmetry imposed.")
+        group = [np.eye(3)]
+    fit: ElasticFit | None = None
+    fit_error = ""
+    strains = []
+    for p in points:
+        e = np.zeros(6)
+        e[p.pattern] = p.strain
+        strains.append(e)
+    try:
+        fit = fit_elastic(strains, [p.stress for p in points], symmetric_basis(group))
+    except ValueError as exc:
+        fit_error = str(exc)
+    return ElasticData(
+        workflow.name,
+        str(options.get("precision", "normal")),
+        str(options.get("laue_class", "")),
+        str(options.get("space_group", "")),
+        dict(options.get("relax_ions") or {}),
+        tuple(points),
+        fit,
+        fit_error,
+        tuple(notes),
+    )
+
+
+def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData:
     """The study in a workflow folder, by its kind. Raises WorkflowError for a workflow
     without a study (or one whose results cannot be shown yet)."""
     kind = study_kind(workdir)
@@ -442,6 +619,8 @@ def load_study(workdir: str | Path) -> ConvergenceData | EosData:
         return load_convergence(workdir)
     if kind == "eos":
         return load_eos(workdir)
+    if kind == "elastic":
+        return load_elastic(workdir)
     raise WorkflowError(
         f"{workdir}: not a study" if kind is None else f"{workdir}: {kind} results come later."
     )
@@ -475,11 +654,14 @@ def eos_structure(data: EosData) -> Structure:
 
 __all__ = [
     "ConvergenceData",
+    "ElasticData",
+    "ElasticPoint",
     "EosData",
     "EosPoint",
     "eos_scales",
     "eos_structure",
     "load_convergence",
+    "load_elastic",
     "load_eos",
     "load_study",
     "plan_study",

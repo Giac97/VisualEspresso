@@ -161,10 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--study",
-        choices=["convergence", "eos"],
+        choices=["convergence", "eos", "elastic"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
         "mesh; the dual too with --scan) prints the suggested values; eos (volumes around the "
-        "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit",
+        "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit; "
+        "elastic (strain patterns of the Laue class in the standard frame) prints Cij and moduli",
+    )
+    properties.add_argument(
+        "--strains",
+        metavar="LIST",
+        default="0.005,0.01",
+        help="elastic: strain magnitudes, applied with both signs (0.005,0.01)",
     )
     properties.add_argument(
         "--volume-range",
@@ -1043,6 +1050,7 @@ def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
             _scan_options(args.scan),
             volume_range=args.volume_range,
             volume_points=args.volume_points,
+            strain_magnitudes=tuple(_numbers(args.strains, "--strains")),
         ),
     )
 
@@ -1109,6 +1117,8 @@ def _run_workflow(
         _print_convergence(job.workdir)
     elif workflow.study is not None and workflow.study.kind == "eos":
         _print_eos(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "elastic":
+        _print_elastic(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1124,6 +1134,38 @@ def _print_convergence(workdir: Path) -> None:
             mark = "  ok" if d.within else ""
             print(f"  {d.point.label:>14}  ΔE {d.energy_mev_per_atom:8.3f} meV/atom{extra}{mark}")
         print(f"  {scan.message}")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+
+
+def _print_elastic(workdir: Path) -> None:
+    from pwgui.core.workflow.studies import load_elastic
+
+    data = load_elastic(workdir)
+    print(f"{data.space_group}, Laue class {data.laue_class} (standardized conventional frame)")
+    fit = data.fit
+    if fit is None:
+        print(f"no fit: {data.fit_error}")
+    else:
+        print(f"C (GPa), {fit.independent} independent constants:")
+        for row in fit.c:
+            print("  " + " ".join(f"{x:9.2f}" for x in row))
+        m = fit.moduli
+        print(
+            f"bulk modulus  K_V {m.bulk_voigt:.2f}  K_R {m.bulk_reuss:.2f}  "
+            f"K_H {m.bulk_hill:.2f} GPa"
+        )
+        print(
+            f"shear modulus G_V {m.shear_voigt:.2f}  G_R {m.shear_reuss:.2f}  "
+            f"G_H {m.shear_hill:.2f} GPa"
+        )
+        print(
+            f"Young's modulus {m.young_hill:.2f} GPa, Poisson's ratio {m.poisson_hill:.3f}, "
+            f"{'stable' if m.stable else 'UNSTABLE'} (smallest eigenvalue "
+            f"{min(m.eigenvalues):.2f} GPa)"
+        )
+        for issue in fit.issues:
+            print(f"warning: {issue.message}", file=sys.stderr)
     for note in data.notes:
         print(f"note: {note}", file=sys.stderr)
 

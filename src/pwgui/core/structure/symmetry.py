@@ -149,10 +149,70 @@ def internal_degrees_of_freedom(s: Structure, symprec: float = DEFAULT_SYMPREC) 
     return max(0, round(symmetric - translations))
 
 
+#: point group (Hermann–Mauguin, as spglib names it) → Laue class
+LAUE_CLASSES: dict[str, str] = {
+    **dict.fromkeys(("1", "-1"), "-1"),
+    **dict.fromkeys(("2", "m", "2/m"), "2/m"),
+    **dict.fromkeys(("222", "mm2", "mmm"), "mmm"),
+    **dict.fromkeys(("4", "-4", "4/m"), "4/m"),
+    **dict.fromkeys(("422", "4mm", "-42m", "4/mmm"), "4/mmm"),
+    **dict.fromkeys(("3", "-3"), "-3"),
+    **dict.fromkeys(("32", "3m", "-3m"), "-3m"),
+    **dict.fromkeys(("6", "-6", "6/m"), "6/m"),
+    **dict.fromkeys(("622", "6mm", "-6m2", "6/mmm"), "6/mmm"),
+    **dict.fromkeys(("23", "m-3"), "m-3"),
+    **dict.fromkeys(("432", "-43m", "m-3m"), "m-3m"),
+}
+
+
+@dataclass(frozen=True)
+class StandardFrame:
+    """The Cartesian frame of spglib's standardized conventional cell (a along x, b in the xy
+    plane, its symmetry axes along the axes), seen from a structure's own frame."""
+
+    #: rotation from the structure's Cartesian frame to the standard one (r_std = R r)
+    rotation: tuple[tuple[float, ...], ...]
+    #: the point group's rotations, Cartesian, in the standard frame
+    point_group: tuple[tuple[tuple[float, ...], ...], ...]
+    laue_class: str
+    space_group: str  # "Fd-3m (#227)"
+
+
+def standard_frame(s: Structure, symprec: float = DEFAULT_SYMPREC) -> StandardFrame:
+    """The standardized conventional frame of ``s`` (decision D4 of M5: elastic constants)."""
+    cell, _ = _spglib_cell(s)
+    try:
+        data = spglib.get_symmetry_dataset(cell, symprec=symprec)
+    except Exception as exc:  # spglib.error.SpglibError
+        raise StructureError(f"Symmetry analysis failed: {exc}") from exc
+    if data is None:
+        raise StructureError("Symmetry analysis failed (spglib returned no result).")
+    rotation = np.asarray(data.std_rotation_matrix, dtype=float)
+    lattice = np.asarray(s.cell, dtype=float).T  # columns: the cell vectors
+    inverse = np.linalg.inv(lattice)
+    unique: dict[tuple[int, ...], np.ndarray] = {}
+    for w in np.asarray(data.rotations):
+        unique.setdefault(tuple(int(x) for x in w.ravel()), w)
+    point_group = []
+    for w in unique.values():
+        cartesian = rotation @ (lattice @ w @ inverse) @ rotation.T
+        point_group.append(tuple(tuple(float(round(x, 12)) for x in row) for row in cartesian))
+    pointgroup = str(data.pointgroup).strip()
+    return StandardFrame(
+        rotation=tuple(tuple(float(x) for x in row) for row in rotation),
+        point_group=tuple(point_group),
+        laue_class=LAUE_CLASSES.get(pointgroup, "-1"),
+        space_group=f"{data.international} (#{data.number})",
+    )
+
+
 __all__ = [
+    "LAUE_CLASSES",
+    "StandardFrame",
     "SymmetryInfo",
     "crystal_system",
     "internal_degrees_of_freedom",
+    "standard_frame",
     "standardize",
     "symmetry_info",
 ]

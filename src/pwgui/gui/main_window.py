@@ -87,6 +87,7 @@ from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.studies import (
     ConvergenceData,
+    ElasticData,
     EosData,
     load_study,
     suggested_options,
@@ -111,7 +112,12 @@ from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
-from pwgui.gui.documents.study import STUDY_DOCUMENTS, EosDocument, StudyDocument
+from pwgui.gui.documents.study import (
+    STUDY_DOCUMENTS,
+    ElasticDocument,
+    EosDocument,
+    StudyDocument,
+)
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager, workflow_view
@@ -428,6 +434,12 @@ class MainWindow(QMainWindow):
             tip="Birch–Murnaghan fit of the equation of state selected in the project tree or "
             "monitored",
         )
+        self.act_elastic_results = self._action(
+            "E&lastic Constants",
+            self.show_study,
+            tip="C_ij and moduli of the elastic-constant study selected in the project tree or "
+            "monitored",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -523,8 +535,15 @@ class MainWindow(QMainWindow):
             "Birch–Murnaghan fit: V₀, B₀ and B′"
         )
         self.act_eos.triggered.connect(partial(self.new_calculation, calculation_type="eos"))
+        self.act_elastic = workflows.addAction("Elastic &Constants…")
+        self.act_elastic.setToolTip(
+            "Strain the cell with the patterns of its Laue class and fit stress to strain: "
+            "C_ij, bulk and shear moduli, stability"
+        )
+        self.act_elastic.triggered.connect(
+            partial(self.new_calculation, calculation_type="elastic")
+        )
         for text, ms in [
-            ("Elastic Constants", "M5"),
             ("Phonons (DFPT)", "M6"),
             ("Transition State (NEB)", "M6"),
         ]:
@@ -534,6 +553,7 @@ class MainWindow(QMainWindow):
         analysis.addActions([self.act_band_structure, self.act_dos, self.act_volumetric])
         analysis.addAction(self.act_convergence_results)
         analysis.addAction(self.act_eos_results)
+        analysis.addAction(self.act_elastic_results)
         for text, ms in [
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -702,7 +722,7 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
-    def study_documents(self) -> list[StudyDocument | EosDocument]:
+    def study_documents(self) -> list[StudyDocument | EosDocument | ElasticDocument]:
         return [
             w
             for i in range(self.documents.count())
@@ -715,8 +735,8 @@ class MainWindow(QMainWindow):
         target = self._workflow_target()
         if target is None:
             self.statusBar().showMessage(
-                "Select a convergence test or an equation of state in the project tree, or "
-                "show its monitor.",
+                "Select a convergence test, equation of state or elastic-constant study in the "
+                "project tree, or show its monitor.",
                 10000,
             )
             return
@@ -729,9 +749,16 @@ class MainWindow(QMainWindow):
             if doc.workdir == workdir:
                 self.close_tab(self.documents.indexOf(doc))
 
-        def shown(data: ConvergenceData | EosData) -> None:
-            doc: StudyDocument | EosDocument
-            if isinstance(data, EosData):
+        def shown(data: ConvergenceData | EosData | ElasticData) -> None:
+            doc: StudyDocument | EosDocument | ElasticDocument
+            if isinstance(data, ElasticData):
+                if not data.points:
+                    why = data.notes[0] if data.notes else "no run has finished yet"
+                    self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                    return
+                doc = ElasticDocument(data, workdir, self)
+                title = f"Elastic: {name}"
+            elif isinstance(data, EosData):
                 if not data.points:
                     why = data.notes[0] if data.notes else "no run has finished yet"
                     self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)

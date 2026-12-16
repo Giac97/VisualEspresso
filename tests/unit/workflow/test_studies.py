@@ -242,3 +242,96 @@ def test_eos_run_and_read_back(lib, fake_qe, tmp_path, monkeypatch) -> None:
     assert np.allclose(at_v0.scaled_positions, calc.structure.scaled_positions)
     with pytest.raises(WorkflowError, match="not a convergence test"):
         load_convergence(tmp_path / "wf")
+
+
+# ---------------------------------------------------------------------- elastic constants
+def test_elastic_plan_for_si(lib) -> None:
+    calc, opts = si_calc(lib, study="elastic")
+    wf = plan_from_options(calc, opts)
+    assert wf.name == "Elastic: Si"
+    record = wf.study.options
+    assert (record["laue_class"], record["space_group"]) == ("m-3m", "Fd-3m (#227)")
+    assert record["relax_ions"] == {"e1": False, "e4": True}  # shear frees Si's ions
+    assert [s.name for s in wf.variants()] == [
+        f"{p}_{m:+.4f}" for p in ("e1", "e4") for m in (-0.01, -0.005, 0.005, 0.01)
+    ]
+    assert all(r.ok and not r.provisional for r in render_all(wf).values())
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"scan": ScanOptions(strain_magnitudes=(0.1,))}, "between 0 and 5%"),
+        ({"scan": ScanOptions(strain_magnitudes=())}, "between 0 and 5%"),
+        ({"calculation": "md"}, "not md"),
+    ],
+)
+def test_impossible_elastic(lib, changes, match) -> None:
+    calc, opts = si_calc(lib, study="elastic", **changes)
+    with pytest.raises(WorkflowError, match=match):
+        plan_study(calc, opts)
+
+
+def test_elastic_needs_a_3d_crystal(lib) -> None:
+    slab = bulk("Si", "diamond", a=5.47)
+    slab.pbc = (True, True, False)
+    opts = CalcOptions(study="elastic")
+    calc = build_pw(Structure.from_ase(slab), {"Si": lib.get(SI_PAW)}, opts)
+    with pytest.raises(WorkflowError, match="periodic in all three"):
+        plan_study(calc, opts)
+
+
+SI_PAW = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_elastic_in_a_rotated_frame(lib, fake_qe, tmp_path, monkeypatch) -> None:
+    """Si in an arbitrary orientation: the strains are applied in the standard frame and the
+    constants come back in it."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    from pwgui.core.analysis.elastic import rotate_stiffness, strain_tensor, to_tensor
+    from pwgui.core.qe import results
+    from pwgui.core.structure.io import read_structure
+    from pwgui.core.workflow.studies import load_elastic, load_study
+
+    turn = Rotation.from_euler("zyx", [25, 40, -15], degrees=True).as_matrix()
+    atoms = bulk("Si", "diamond", a=5.47)
+    atoms.set_cell(atoms.cell[:] @ turn.T, scale_atoms=True)
+    s = Structure.from_ase(atoms, label="Si")
+    opts = CalcOptions(study="elastic", precision="low")
+    calc = build_pw(s, {"Si": lib.get(SI_PAW)}, opts)
+    wf = plan_study(calc, opts)
+    rotation = np.array(wf.study.options["rotation"])
+    assert not np.allclose(rotation, np.eye(3))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=1))
+    assert job.wait(timeout_s=60) == "done"
+
+    c_std = np.zeros((6, 6))
+    c_std[:3, :3] = 57.0
+    np.fill_diagonal(c_std[:3, :3], 154.0)
+    c_std[3, 3] = c_std[4, 4] = c_std[5, 5] = 74.0
+    c_user = to_tensor(rotate_stiffness(c_std, rotation.T))  # in the structure's own frame
+    cell0 = calc.structure.cell
+
+    def fake_read(xml):  # each run's stress from its rendered cell and c_user
+        stepdir = next(p for p in Path(xml).parents if (p / "pw.in").is_file())
+        cell = read_structure(stepdir / "pw.in").cell
+        deformation = np.linalg.solve(cell0, cell).T  # cell = cell0 (I + ε)ᵀ
+        eps = (deformation + deformation.T) / 2 - np.eye(3)
+        stress = np.einsum("ijkl,kl->ij", c_user, eps) + 0.2 * np.eye(3)
+        return SimpleNamespace(structure=None, stress_gpa=stress)
+
+    monkeypatch.setattr(results, "read_pw_xml", fake_read)
+    data = load_elastic(tmp_path / "wf")
+    assert data.notes == ()
+    assert len(data.points) == 8
+    assert data.fit is not None, data.fit_error
+    assert np.allclose(data.fit.c, c_std, atol=1e-6)
+    assert np.allclose(data.fit.residual_stress[:3], 0.2, atol=1e-8)
+    assert isinstance(load_study(tmp_path / "wf"), type(data))
+    assert strain_tensor([0, 0, 0, 0.01, 0, 0])[1, 2] == 0.005
