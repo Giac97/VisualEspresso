@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Structure set-up helpers: magnetic orderings (ferro, antiferro by layer or by sublattice) and
-constraints for relaxations (fix a slab's bottom, fix all but a selection).
+"""Structure set-up helpers: magnetic orderings (ferro, antiferro by layer or by sublattice),
+constraints for relaxations (fix a slab's bottom, fix all but a selection), and the 3D view's
+editing tools (add an atom, move atoms).
 
 Every helper returns a new :class:`Structure` (provenance: the input), and raises
 :class:`~pwgui.errors.StructureError` with a suggestion when the request cannot be met.
@@ -15,7 +16,9 @@ from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
+from pwgui.core.qe.validate import Issue
 from pwgui.core.structure.model import Structure
 from pwgui.errors import StructureError
 
@@ -28,6 +31,8 @@ VACUUM_GAP = 5.0
 #: neighbours within (1 + this) × the shortest distance form the sublattice network
 NEIGHBOUR_TOLERANCE = 0.05
 _AXES = "abc"
+#: atoms closer than this (Å) overlap: an added or moved atom this close gets a warning
+MIN_DISTANCE = 0.5
 
 
 def _derived(original: Structure, new: Structure, op: str) -> Structure:
@@ -251,15 +256,127 @@ def set_fixed(structure: Structure, indices: Sequence[int], fixed: bool) -> Stru
     return structure.with_fixed(values)
 
 
+# ============================================================================ adding, moving
+def cartesian(
+    structure: Structure, position: ArrayLike, fractional: bool = False
+) -> NDArray[np.float64]:
+    """``position`` in Å: fractional coordinates are converted with the structure's cell."""
+    vector = np.asarray(position, dtype=float).reshape(3)
+    return vector @ structure.cell if fractional else vector
+
+
+def add_atom(
+    structure: Structure,
+    element: str,
+    position: ArrayLike,
+    fractional: bool = False,
+    near: int | None = None,
+) -> Structure:
+    """``structure`` with one more atom of ``element`` at ``position`` (Å, or fractional);
+    with ``near`` (an atom's index), ``position`` is an offset from that atom."""
+    where = cartesian(structure, position, fractional)
+    if near is not None:
+        (site,) = structure.site_indices([near])
+        where = structure.positions[site] + where
+    return structure.with_atoms_added([element], [where])
+
+
+def translate(
+    structure: Structure, indices: Sequence[int], vector: ArrayLike, fractional: bool = False
+) -> Structure:
+    """``structure`` with the atoms ``indices`` moved by ``vector`` (Å, or fractional)."""
+    sites = structure.site_indices(indices)
+    if not sites:
+        raise StructureError("Select the atoms to move first.")
+    shift = cartesian(structure, vector, fractional)
+    positions = structure.positions.copy()
+    positions[sites] += shift
+    return structure.with_positions(positions)
+
+
+def set_position(
+    structure: Structure, index: int, position: ArrayLike, fractional: bool = False
+) -> Structure:
+    """``structure`` with atom ``index`` at ``position`` (Å, or fractional)."""
+    (site,) = structure.site_indices([index])
+    positions = structure.positions.copy()
+    positions[site] = cartesian(structure, position, fractional)
+    return structure.with_positions(positions)
+
+
+def closest_atoms(structure: Structure, indices: Sequence[int]) -> list[tuple[int, int, float]]:
+    """For each atom in ``indices``: (atom, its closest other atom, distance in Å), periodic
+    images included (an atom's own images count: a tiny cell is an overlap too)."""
+    from ase.geometry import get_distances
+
+    sites = structure.site_indices(indices)
+    result = []
+    for i in sites:
+        _, dist = get_distances(
+            structure.positions[i].reshape(1, 3),
+            structure.positions,
+            cell=structure.cell,
+            pbc=structure.pbc,
+        )
+        d = dist[0].copy()
+        d[i] = np.inf
+        own = _shortest_lattice_vector(structure)
+        j = int(np.argmin(d))
+        if own < d[j]:
+            result.append((i, i, own))
+        elif np.isfinite(d[j]):
+            result.append((i, j, float(d[j])))
+    return result
+
+
+def _shortest_lattice_vector(structure: Structure) -> float:
+    periodic = [structure.cell[k] for k in range(3) if structure.pbc[k]]
+    if not periodic:
+        return float("inf")
+    best = float("inf")
+    for coefficients in itertools.product((-1, 0, 1), repeat=len(periodic)):
+        if any(coefficients):
+            vector = sum(c * v for c, v in zip(coefficients, periodic, strict=True))
+            best = min(best, float(np.linalg.norm(vector)))
+    return best
+
+
+def placement_issues(structure: Structure, indices: Sequence[int]) -> list[Issue]:
+    """Warnings for the atoms ``indices`` (just added or moved) that overlap another atom."""
+    issues = []
+    symbols = structure.symbols
+    for i, j, distance in closest_atoms(structure, indices):
+        if distance >= MIN_DISTANCE:
+            continue
+        other = "its own periodic image" if i == j else f"{symbols[j]}{j + 1}"
+        issues.append(
+            Issue(
+                "warning",
+                "edit.overlap",
+                f"{symbols[i]}{i + 1} is {distance:.2f} Å from {other}: atoms this close "
+                "overlap. Check the position.",
+                "position",
+            )
+        )
+    return issues
+
+
 __all__ = [
     "MAGNETIC_ELEMENTS",
+    "MIN_DISTANCE",
+    "add_atom",
+    "cartesian",
+    "closest_atoms",
     "fix_all_but",
     "fix_below",
     "magnetic_sites",
+    "placement_issues",
     "set_antiferromagnetic_layers",
     "set_antiferromagnetic_sublattice",
     "set_ferromagnetic",
     "set_fixed",
     "set_moment",
     "set_nonmagnetic",
+    "set_position",
+    "translate",
 ]

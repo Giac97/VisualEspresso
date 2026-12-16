@@ -36,6 +36,7 @@ ATOM_SCALE = 0.45  # fraction of the covalent radius drawn as a sphere
 BOND_TOLERANCE = 1.15  # bond if d < tol * (r_cov_i + r_cov_j)
 BOND_RADIUS = 0.09  # Å
 SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
+MEASURE_RADIUS = 1.4 * 0.09  # Å: measurement lines are tubes a little thicker than bonds
 VOLUME_ATOM_FACTOR = 0.5  # atoms shrink while isosurfaces are shown, so they don't hide them
 CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
 
@@ -126,8 +127,11 @@ class StructureView(QWidget):
         self.show_cell = True
         self.show_bonds = True
         self.selection: list[int] = []
+        #: (points (n, 3) Å, text): lines through the measured atoms' images, labelled
+        self.measurement: tuple[np.ndarray, str] | None = None
         self._plotter: Any = None
         self._selection_actor: Any = None
+        self._measure_actors: list[Any] = []
         self._press: QPoint | None = None
         #: keep the camera framed on resizes until the user rotates, pans or zooms (a view
         #: created before the layout settles would otherwise stay framed for a tiny widget)
@@ -251,6 +255,48 @@ class StructureView(QWidget):
             merged, color=tokens().accent, opacity=0.35, pickable=False, render=False
         )
 
+    def set_measurement(self, points: np.ndarray | None, text: str = "") -> None:
+        """Draw lines through ``points`` (the measured atoms' images, in order) labelled
+        ``text``; ``None`` removes them. The camera stays."""
+        self.measurement = None if points is None else (np.asarray(points, dtype=float), text)
+        if self._plotter is None:
+            self._update_placeholder()
+            return
+        self._draw_measurement()
+        self._plotter.render()
+
+    def _draw_measurement(self) -> None:
+        import pyvista as pv
+
+        p = self._plotter
+        for actor in self._measure_actors:
+            p.remove_actor(actor, render=False)
+        self._measure_actors = []
+        if self.measurement is None:
+            return
+        points, text = self.measurement
+        color = tokens().accent
+        # thicker than a bond, so a measured bond shows instead of hiding the line
+        tube = pv.lines_from_points(points).tube(radius=MEASURE_RADIUS, n_sides=16)
+        self._measure_actors.append(
+            p.add_mesh(tube, color=color, smooth_shading=True, pickable=False, render=False)
+        )
+        self._measure_actors.append(
+            p.add_point_labels(
+                points.mean(axis=0).reshape(1, 3),
+                [text],
+                font_size=14,
+                text_color=color,
+                shape_color=tokens().viewer_background,
+                shape_opacity=0.8,
+                margin=4,
+                show_points=False,
+                always_visible=True,
+                pickable=False,
+                render=False,
+            )
+        )
+
     def camera_touched(self, _event: QEvent | None = None) -> None:
         """The user is moving the camera: resizes no longer re-frame it (Reset does)."""
         self._auto_frame = False
@@ -315,8 +361,10 @@ class StructureView(QWidget):
     def _update_placeholder(self) -> None:
         selected = f"\n{len(self.selection)} selected" if self.selection else ""
         surfaces = "".join(f"\nIsosurface {s.label}" for s in self.isosurfaces)
+        measured = f"\n{self.measurement[1]}" if self.measurement is not None else ""
         self.placeholder.setText(
             f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}{surfaces}"
+            f"{measured}"
             "\n\n3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
         )
 
@@ -357,6 +405,8 @@ class StructureView(QWidget):
             self._add_volume(pv)
         self._selection_actor = None  # cleared with the other actors
         self._draw_selection()
+        self._measure_actors = []
+        self._draw_measurement()
         if reset_camera:
             self.reset_camera()
         else:

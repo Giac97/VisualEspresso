@@ -135,6 +135,10 @@ pwgui-gui            # or: python -m pwgui.gui
   (by layer or by sublattice) and fix a slab's bottom layers. Click atoms in the view to select them.
   Edit → Undo/Redo works per tab, and **File → Save Structure to Project** (Ctrl+S) keeps the edited
   structure as a child of the original.
+- The view's tool bar has **Measure** (click 2 atoms for a distance, 3 for an angle, 4 for a
+  dihedral, across periodic boundaries), **Add Atom** (at a position in Å or fractional
+  coordinates, or at an offset from an atom) and **Move** (translate the selection, or set one
+  atom's position). Atoms closer than 0.5 Å get a warning; every edit can be undone.
 - **File → Import pw.x Input…** and **Import Input Deck…** open an existing input with its settings
   in the setup dialog (any `ibrav`). **Clone Settings…** in a calculation's context menu
   does the same for a project calculation. Settings without a field of their own are kept as Expert

@@ -362,6 +362,44 @@ class Structure:
             kinds[i] = symbol
         return self.replace(op=f"substitute:{symbol}", numbers=numbers, kinds=tuple(kinds))
 
+    def with_positions(self, positions: ArrayLike) -> Structure:
+        """New structure with these Cartesian positions ((nat, 3), Å); everything else kept."""
+        return self.replace(op="set_positions", positions=np.asarray(positions, dtype=float))
+
+    def with_atoms_added(
+        self,
+        elements: Sequence[str],
+        positions: ArrayLike,
+        kinds: Sequence[str] | None = None,
+    ) -> Structure:
+        """New structure with atoms appended: ``elements`` at Cartesian ``positions`` (Å).
+        They are free, without a moment, and their kind is the symbol unless ``kinds`` says
+        otherwise; the other sites keep everything."""
+        added = np.asarray(positions, dtype=float).reshape(-1, 3)
+        if len(added) != len(elements):
+            raise StructureError(f"{len(elements)} elements for {len(added)} positions.")
+        numbers = []
+        for element in elements:
+            z = atomic_numbers.get(element.strip().capitalize() if element else "", 0)
+            if z <= 0:
+                raise StructureError(f"{element!r} is not a chemical element (e.g. Fe, Co, O).")
+            numbers.append(z)
+        symbols = tuple(chemical_symbols[z] for z in numbers)
+        new_kinds = tuple(kinds) if kinds is not None else symbols
+        if len(new_kinds) != len(numbers):
+            raise StructureError(f"{len(new_kinds)} species labels for {len(numbers)} atoms.")
+        assert self.fixed is not None
+        return self.replace(
+            op="add_atoms:" + ",".join(chemical_symbols[z] for z in numbers),
+            positions=np.vstack([self.positions, added]),
+            numbers=np.concatenate([self.numbers, np.array(numbers, dtype=np.int64)]),
+            kinds=self.kinds + new_kinds,
+            fixed=np.vstack([self.fixed, np.zeros((len(numbers), 3), bool)]),
+            magmoms=None
+            if self.magmoms is None
+            else np.concatenate([self.magmoms, np.zeros(len(numbers))]),
+        )
+
     def without_atoms(self, indices: Sequence[int]) -> Structure:
         """New structure without the sites ``indices`` (at least one atom must remain)."""
         sites = set(self.site_indices(indices))

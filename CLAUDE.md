@@ -92,7 +92,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   (`widgets/atoms_table.py`). Every edit is a core call (`Structure.with_*`, `core/structure/edit.py`)
   emitted as `edited(structure, text)` and pushed on the document's `QUndoStack`. In a project, edits
   are stored only by Save Structure to Project (one child per save); `ask_save_structures` is the
-  prompt that tests patch.
+  prompt that tests patch. The document's tools sit at the front of the view's tool bar:
+  `mode` "select" or "measure" (`pick()`, core `measure.measure`, minimum image chained in pick
+  order; `view.set_measurement` draws it), and Add Atom / Move (`gui/dialogs/edit_atoms.py`,
+  core `edit.add_atom`, `translate`, `set_position`, `placement_issues`). Tests drive clicks
+  through `_on_atom_clicked(index, additive)` and patch the dialogs' `exec`.
 - `StructureView` (pyvistaqt/VTK): call `dispose()` before discarding it, and use `clear_actors()`, not
   `clear()`, which also removes the lights. Never override `QWidget.render`; the view uses `redraw()`.
   New geometries (`set_atoms`: trajectory steps, live relax updates, edits) keep the user's camera.

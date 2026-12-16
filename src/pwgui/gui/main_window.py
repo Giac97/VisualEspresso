@@ -619,6 +619,7 @@ class MainWindow(QMainWindow):
         self.undo_group.addStack(doc.undo_stack)
         doc.structure_changed.connect(lambda s, d=doc: self._on_structure_edited(d))
         doc.modified_changed.connect(lambda _m, d=doc: self._on_structure_edited(d))
+        doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
         label = structure.label or structure.formula
         index = self.documents.addTab(doc, tab_label(label))
         self.documents.setTabToolTip(index, source)
