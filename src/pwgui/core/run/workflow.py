@@ -264,9 +264,9 @@ class WorkflowJob(LocalJob):
 
 
 STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
-#: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF or relaxation runs;
-#: a bands or nscf XML has no total energy and says it did not converge)
-_RESULT_KINDS = frozenset({"pw", "scf"})
+#: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF, relaxation and variant
+#: runs; a bands or nscf XML has no total energy and says it did not converge)
+_RESULT_KINDS = frozenset({"pw", "scf", "variant"})
 
 
 @dataclass(frozen=True)
@@ -411,7 +411,9 @@ def supervise_workflow(
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped
-        if state == "done" and any(c.kind == "scf" for c in workflow.children(step.name)):
+        if state == "done" and any(
+            c.kind in ("scf", "variant") for c in workflow.children(step.name)
+        ):
             calc = rendered.calculation
             try:
                 if calc is None:

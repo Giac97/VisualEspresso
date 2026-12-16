@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Structure set-up helpers: magnetic orderings (ferro, antiferro by layer or by sublattice),
-constraints for relaxations (fix a slab's bottom, fix all but a selection), and the 3D view's
-editing tools (add an atom, move atoms).
+constraints for relaxations (fix a slab's bottom, fix all but a selection), the 3D view's
+editing tools (add an atom, move atoms), and the cell deformations of scans (strain, volume).
 
 Every helper returns a new :class:`Structure` (provenance: the input), and raises
 :class:`~pwgui.errors.StructureError` with a suggestion when the request cannot be met.
@@ -361,8 +361,62 @@ def placement_issues(structure: Structure, indices: Sequence[int]) -> list[Issue
     return issues
 
 
+#: the largest strain component a deformation accepts: scans use about 1 %
+MAX_STRAIN = 0.2
+
+
+def voigt_strain(voigt: ArrayLike) -> NDArray[np.float64]:
+    """The symmetric 3×3 strain of a Voigt vector (e1…e6 = xx, yy, zz, 2yz, 2xz, 2xy: shear
+    components are engineering strains, as in elastic-constant tables)."""
+    e = [float(x) for x in np.ravel(np.asarray(voigt, dtype=float))]
+    if len(e) != 6:
+        raise StructureError(f"A Voigt strain has 6 components, not {len(e)}.")
+    return np.array(
+        [[e[0], e[5] / 2, e[4] / 2], [e[5] / 2, e[1], e[3] / 2], [e[4] / 2, e[3] / 2, e[2]]]
+    )
+
+
+def strained(structure: Structure, strain: ArrayLike) -> Structure:
+    """The structure with every lattice vector a deformed to (1 + ε)·a and the atoms at the
+    same fractional positions. ``strain`` is a symmetric 3×3 tensor (or a Voigt 6-vector)."""
+    eps = np.asarray(strain, dtype=float)
+    if eps.shape == (6,):
+        eps = voigt_strain(eps)
+    if eps.shape != (3, 3) or not np.all(np.isfinite(eps)):
+        raise StructureError("A strain is a 3×3 tensor or a Voigt 6-vector of numbers.")
+    if not np.allclose(eps, eps.T, atol=1e-12):
+        raise StructureError("A strain must be symmetric (a rotation is not a deformation).")
+    if np.abs(eps).max() > MAX_STRAIN:
+        raise StructureError(
+            f"Strain components up to {MAX_STRAIN:g} are accepted; this one has "
+            f"{np.abs(eps).max():g}. Scans use about 0.01."
+        )
+    deform = np.eye(3) + eps
+    cell = structure.cell @ deform.T
+    positions = structure.scaled_positions @ cell
+    return structure.replace(op="strain", cell=cell, positions=positions)
+
+
+def volume_scaled(structure: Structure, factor: float) -> Structure:
+    """The structure with its volume times ``factor`` (cell scaled evenly, atoms at the same
+    fractional positions)."""
+    factor = float(factor)
+    if not (1 - MAX_STRAIN) ** 3 <= factor <= (1 + MAX_STRAIN) ** 3:
+        raise StructureError(
+            f"A volume factor between {(1 - MAX_STRAIN) ** 3:.2f} and "
+            f"{(1 + MAX_STRAIN) ** 3:.2f} is accepted, not {factor:g}."
+        )
+    scale = factor ** (1 / 3)
+    return structure.replace(
+        op=f"scale_volume:{factor:g}",
+        cell=structure.cell * scale,
+        positions=structure.positions * scale,
+    )
+
+
 __all__ = [
     "MAGNETIC_ELEMENTS",
+    "MAX_STRAIN",
     "MIN_DISTANCE",
     "add_atom",
     "cartesian",
@@ -378,5 +432,8 @@ __all__ = [
     "set_moment",
     "set_nonmagnetic",
     "set_position",
+    "strained",
     "translate",
+    "voigt_strain",
+    "volume_scaled",
 ]

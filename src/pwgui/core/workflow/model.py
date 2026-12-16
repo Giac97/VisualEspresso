@@ -3,9 +3,11 @@
 
 A :class:`Step` says *what* to run (its kind and options) and which step it reads from. Its input
 is rendered later (:mod:`pwgui.core.workflow.render`), at run time, from its parent's outputs:
-after a relaxation, the SCF and everything below it use the relaxed structure. A workflow is
-stored as JSON with a ``format`` number. That file is runtime data for the supervisor on this
-machine, so it keeps the pseudopotential files' paths.
+after a relaxation, the SCF and everything below it use the relaxed structure. Variant steps
+(M5) rerun the parent with changes (a strained cell, other cutoffs), and a workflow's
+:class:`Study` says what fit reads them. A workflow is stored as JSON with a ``format``
+number. That file is runtime data for the supervisor on this machine, so it keeps the
+pseudopotential files' paths.
 """
 
 from __future__ import annotations
@@ -19,16 +21,21 @@ from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.model import Structure
 from pwgui.errors import WorkflowError
 
-#: version of :meth:`Workflow.to_dict`
-WORKFLOW_FORMAT = 1
+#: version of :meth:`Workflow.to_dict` (2: variant steps and studies, M5)
+WORKFLOW_FORMAT = 2
+#: formats this version reads (1 is format 2 without variants and studies)
+READ_FORMATS = frozenset({1, 2})
 
-StepKind = Literal["pw", "scf", "bands", "nscf", "dos", "projwfc", "pp"]
+StepKind = Literal["pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp"]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
+StudyKind = Literal["convergence", "eos", "elastic"]
+STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
 
 #: executable of each step kind
 PROGRAMS: Mapping[StepKind, str] = {
     "pw": "pw.x",  # the root calculation, as given
     "scf": "pw.x",  # an SCF on the parent's final structure (after a relaxation)
+    "variant": "pw.x",  # the parent rerun with changes (core.workflow.variants), from scratch
     "bands": "pw.x",
     "nscf": "pw.x",
     "dos": "dos.x",
@@ -83,16 +90,38 @@ class Step:
         return cls(str(data["name"]), kind, data.get("parent"), dict(data.get("options") or {}))
 
 
+@dataclass(frozen=True)
+class Study:
+    """What a workflow's variants are for: the fit that reads them (convergence scan, equation of
+    state, elastic constants) and its options (JSON values)."""
+
+    kind: StudyKind
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "options": dict(self.options)}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Study:
+        kind = data.get("kind")
+        if kind not in STUDY_KINDS:
+            raise WorkflowError(f"Unknown study {kind!r}: use {', '.join(STUDY_KINDS)}.")
+        return cls(kind, dict(data.get("options") or {}))
+
+
 @dataclass(frozen=True, eq=False)
 class Workflow:
-    """A root calculation and its steps, parents before children (the order they run in)."""
+    """A root calculation and its steps, parents before children (the order they run in), and
+    for scans the :class:`Study` that reads the variants."""
 
     name: str
     root: PwCalculation
     steps: tuple[Step, ...]
+    study: Study | None = None
 
     def __post_init__(self) -> None:
         seen: set[str] = set()
+        kinds: dict[str, StepKind] = {}
         for i, step in enumerate(self.steps):
             if not step.name or "/" in step.name or step.name.startswith("."):
                 raise WorkflowError(f"Invalid step name {step.name!r}.")
@@ -109,6 +138,12 @@ class Workflow:
                 )
             if i == 0 and step.kind != "pw":
                 raise WorkflowError(f"The root step runs the calculation itself, not {step.kind}.")
+            if step.kind == "variant" and PROGRAMS[kinds[str(step.parent)]] != "pw.x":
+                raise WorkflowError(
+                    f"Variant {step.name!r} reruns a pw.x calculation; its parent "
+                    f"{step.parent!r} runs {PROGRAMS[kinds[str(step.parent)]]}."
+                )
+            kinds[step.name] = step.kind
             seen.add(step.name)
 
     def step(self, name: str) -> Step:
@@ -140,26 +175,33 @@ class Workflow:
             step = self.step(step.parent)
             yield step
 
+    def variants(self) -> list[Step]:
+        """The variant steps, in run order."""
+        return [s for s in self.steps if s.kind == "variant"]
+
     # ------------------------------------------------------------------ serialization
     def recipe(self) -> dict[str, Any]:
-        """The workflow without its root calculation: name and steps. Projects and decks keep
-        the root apart (as :meth:`PwCalculation.to_dict`, pseudopotentials by md5)."""
-        return {
+        """The workflow without its root calculation: name, steps and study. Projects and decks
+        keep the root apart (as :meth:`PwCalculation.to_dict`, pseudopotentials by md5)."""
+        out: dict[str, Any] = {
             "format": WORKFLOW_FORMAT,
             "name": self.name,
             "steps": [s.to_dict() for s in self.steps],
         }
+        if self.study is not None:
+            out["study"] = self.study.to_dict()
+        return out
 
     @classmethod
     def from_recipe(cls, data: Mapping[str, Any], root: PwCalculation) -> Workflow:
         """Inverse of :meth:`recipe`, around a root calculation loaded separately."""
         _check_format(data)
         steps = tuple(Step.from_dict(s) for s in data["steps"])
-        return cls(str(data.get("name", "")), root, steps)
+        return cls(str(data.get("name", "")), root, steps, _study(data))
 
     def to_dict(self) -> dict[str, Any]:
         root = self.root
-        return {
+        out = {
             "format": WORKFLOW_FORMAT,
             "name": self.name,
             "root": {
@@ -169,6 +211,9 @@ class Workflow:
             },
             "steps": [s.to_dict() for s in self.steps],
         }
+        if self.study is not None:
+            out["study"] = self.study.to_dict()
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Workflow:
@@ -180,11 +225,16 @@ class Workflow:
         pseudos = {k: PseudoInfo.from_json(v) for k, v in root["pseudos"].items()}
         calc = PwCalculation.from_dict(root["calculation"], structure, pseudos)
         steps = tuple(Step.from_dict(s) for s in data["steps"])
-        return cls(str(data.get("name", "")), calc, steps)
+        return cls(str(data.get("name", "")), calc, steps, _study(data))
+
+
+def _study(data: Mapping[str, Any]) -> Study | None:
+    study = data.get("study")
+    return None if study is None else Study.from_dict(study)
 
 
 def _check_format(data: Mapping[str, Any]) -> None:
-    if data.get("format") != WORKFLOW_FORMAT:
+    if data.get("format") not in READ_FORMATS:
         raise WorkflowError(
             f"Unsupported workflow format {data.get('format')!r} (expected "
             f"{WORKFLOW_FORMAT}); it was written by another PWGui version."
@@ -193,10 +243,14 @@ def _check_format(data: Mapping[str, Any]) -> None:
 
 __all__ = [
     "PROGRAMS",
+    "READ_FORMATS",
     "STARTS_FROM_PARENT",
     "STEP_KINDS",
+    "STUDY_KINDS",
     "WORKFLOW_FORMAT",
     "Step",
     "StepKind",
+    "Study",
+    "StudyKind",
     "Workflow",
 ]

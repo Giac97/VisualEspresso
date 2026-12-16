@@ -16,12 +16,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
-from pwgui.core.qe.options import PostOptions, build_bands, build_nscf
+from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
 from pwgui.core.qe.post import NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
+from pwgui.core.workflow.variants import variant_calculation
 from pwgui.errors import WorkflowError
 from pwgui.units import RY_EV
 
@@ -61,6 +62,18 @@ def scf_after(relaxed: PwCalculation, structure: Structure) -> PwCalculation:
     return dataclasses.replace(relaxed, structure=structure, parameters=params)
 
 
+def moves_atoms(workflow: Workflow, name: str) -> bool:
+    """Whether step ``name`` ends on another structure than it started with (a relaxation, or a
+    variant that relaxes its ions): its children need its final structure."""
+    step = workflow.step(name)
+    if step.kind == "pw":
+        calculation = str(workflow.root.get("control", "calculation", "scf"))
+        return calculation in RELAX_CALCULATIONS
+    if step.kind == "variant":
+        return bool(step.options.get("relax_ions"))
+    return False
+
+
 def _post(options: Mapping[str, Any]) -> PostOptions:
     fields = {f.name for f in dataclasses.fields(PostOptions)}
     return PostOptions(**{k: v for k, v in options.items() if k in fields})
@@ -86,6 +99,9 @@ class _Renderer:
             parent = self.calculation(step.parent)
             if step.kind == "scf":
                 calc = scf_after(parent, self.structures.get(step.parent, parent.structure))
+            elif step.kind == "variant":
+                structure = self.structures.get(step.parent, parent.structure)
+                calc = variant_calculation(parent, structure, step.options)
             elif step.kind == "bands":
                 post = _post(step.options)
                 path = kpath(parent.structure, post.path_density, post.path)
@@ -102,8 +118,19 @@ class _Renderer:
         step = self.workflow.step(name)
         rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
         chain = [step, *self.workflow.ancestors(name)]
-        waiting = any(s.kind == "scf" and s.parent not in self.structures for s in chain)
+        waiting = any(self._needs_final_structure(s) for s in chain)
         return dataclasses.replace(rendered, provisional=waiting) if waiting else rendered
+
+    def _needs_final_structure(self, step: Step) -> bool:
+        """Whether ``step`` reads a final structure that is not known yet: an SCF below a
+        relaxation, or a variant of a relaxation (a variant of an SCF uses its input structure)."""
+        if step.parent is None or step.parent in self.structures:
+            return False
+        if step.kind == "scf":
+            return True
+        if step.kind == "variant":
+            return moves_atoms(self.workflow, step.parent)
+        return False
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []
@@ -115,6 +142,11 @@ class _Renderer:
             calc = self.calculation(step.name)
         except KPathError as exc:
             issue = Issue("error", "kpath.invalid", str(exc), "path")
+            return RenderedStep(step, None, (issue,), None)
+        except WorkflowError as exc:
+            if step.kind != "variant":
+                raise
+            issue = Issue("error", "variant.invalid", str(exc), "variant")
             return RenderedStep(step, None, (issue,), None)
         issues += calc.validate()
         copy_from = step.parent if step.kind in STARTS_FROM_PARENT else None
@@ -179,6 +211,7 @@ def workflow_issues(workflow: Workflow) -> list[tuple[str, Issue]]:
 __all__ = [
     "KPATH_FILE",
     "RenderedStep",
+    "moves_atoms",
     "render_all",
     "render_step",
     "scf_after",

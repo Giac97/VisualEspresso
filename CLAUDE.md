@@ -191,6 +191,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   **Workflows** (`core/workflow/`, `core/run/workflow.py`) use the same supervisor: their
   `job.json` has `"kind": "workflow"`, and each step's input is rendered just before it runs, in
   `steps/<name>/`. Never pre-write step inputs: steps below a relaxation use its final structure.
+  **Variant steps** (M5, `core/workflow/variants.py`) rerun their parent from scratch with
+  changes (strain, volume, cutoffs, k-spacing, ions relaxed at fixed cell). They keep the
+  parent's k-mesh unless `kspacing` is set and always compute stress and forces. A variant of a
+  relaxation waits for its final structure (`render.moves_atoms`). A workflow's `Study` names the
+  fit that reads its variants (workflow format 2; format 1 still loads).
   In a project, a workflow is a `workflows` row plus one calculation per step (`workflow_id`,
   `step`); steps are recorded through `check_workflow` → `record_workflow` and deleted only with
   their workflow. Workflow decks render every step at export, so a relaxation root is refused.

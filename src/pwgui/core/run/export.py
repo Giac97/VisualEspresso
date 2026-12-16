@@ -136,7 +136,7 @@ def export_workflow_deck(
     dest = Path(dest)
     spec = run_spec or RunSpec()
     cfg = config or Config()
-    if any(step.kind == "scf" for step in workflow.steps):
+    if any(r.provisional for r in render_all(workflow).values()):
         raise ExportError(
             f"Workflow {workflow.name!r} starts with a relaxation: its later steps need the "
             "relaxed structure, which is only known after the run. Export after the "
