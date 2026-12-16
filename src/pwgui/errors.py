@@ -48,8 +48,13 @@ class WorkflowError(PwguiError):
 
 class OptimadeError(PwguiError):
     """A database (OPTIMADE provider) that did not answer, refused a query or sent an entry
-    PWGui cannot use. :attr:`provider` is the provider's key."""
+    PWGui cannot use. :attr:`provider` is the provider's key; :attr:`reason` says what went
+    wrong, for code (the message is for people): ``unreachable`` (no connection),
+    ``timeout``, ``refused`` (the provider rejected the query), ``invalid`` (not an OPTIMADE
+    answer), ``query`` (the query itself), ``entry`` (an entry PWGui cannot use) or
+    ``unknown``."""
 
-    def __init__(self, message: str, provider: str = "") -> None:
+    def __init__(self, message: str, provider: str = "", reason: str = "unknown") -> None:
         super().__init__(message)
         self.provider = provider
+        self.reason = reason

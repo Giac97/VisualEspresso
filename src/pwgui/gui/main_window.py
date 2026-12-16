@@ -96,6 +96,7 @@ from pwgui.gui.dialogs.builders import (
     SupercellDialog,
 )
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
+from pwgui.gui.dialogs.database_search import DatabaseSearchDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
@@ -332,6 +333,12 @@ class MainWindow(QMainWindow):
             ]
         }
         self._update_build_actions(False)
+        self.act_search_databases = self._action(
+            "Search Structure &Databases (OPTIMADE)…",
+            self.open_database_search,
+            tip="Find structures in Materials Project, Alexandria, COD or OQMD and import them",
+        )
+        self.search_dialog: DatabaseSearchDialog | None = None
         self.act_save_structure = self._action(
             "&Save Structure to Project",
             self.save_current_structure,
@@ -463,7 +470,7 @@ class MainWindow(QMainWindow):
         build.addActions(list(self.build_actions.values()))
         build.addAction(self._planned("&Interface…", "M7", "strain-matched heterostructures"))
         build.addSeparator()
-        build.addAction(self._planned("Search Structure &Databases (OPTIMADE)…", "M3"))
+        build.addAction(self.act_search_databases)
 
         calc = menu("&Calculation")
         calc.addAction(self.act_new_calc)
@@ -1549,6 +1556,21 @@ class MainWindow(QMainWindow):
                 else action.statusTip()
             )
 
+    def open_database_search(self) -> DatabaseSearchDialog:
+        """Show the database search (one dialog, kept with its results while the window
+        lives). Its imports open as new structures (in a project, they join it)."""
+        if self.search_dialog is None:
+            self.search_dialog = DatabaseSearchDialog(self.config, self)
+            self.search_dialog.import_requested.connect(self._import_found)
+        self.search_dialog.show()
+        self.search_dialog.raise_()
+        self.search_dialog.activateWindow()
+        return self.search_dialog
+
+    def _import_found(self, structure: Structure, source: str) -> None:
+        self.open_structure(structure, source)
+        self.statusBar().showMessage(f"Imported {structure.label or structure.formula}", 5000)
+
     def open_builder(self, kind: str) -> Structure | None:
         """Run a Build menu dialog on the current structure (Crystal: on nothing) and open its
         result as a new document. In a project the result joins it as a child of the current
@@ -2080,5 +2102,7 @@ class MainWindow(QMainWindow):
             results.dispose()
         for volume in self.volume_documents():
             volume.dispose()
+        if self.search_dialog is not None:
+            self.search_dialog.dispose()
         self.log_panel.uninstall()
         super().closeEvent(event)

@@ -2,6 +2,7 @@
 """OPTIMADE client on recorded answers (tests/data/optimade); never the network."""
 
 import copy
+import dataclasses
 import io
 import json
 import urllib.error
@@ -194,36 +195,70 @@ def test_relative_next_link() -> None:
 
 
 @pytest.mark.parametrize(
-    ("failure", "message"),
+    ("failure", "message", "reason"),
     [
         (
             http_error(400, recorded("alexandria_error_400")),
             "Alexandria (PBE) refused the query (HTTP 400): 'space_group_it_number' is not a "
             "known or searchable quantity. It may not support",
+            "refused",
         ),
-        (http_error(429, b"slow down"), "(HTTP 429). It limits how often"),
-        (TimeoutError("timed out"), "did not answer within 30 s"),
-        (urllib.error.URLError(TimeoutError()), "did not answer within 30 s"),
-        (urllib.error.URLError("Name or service not known"), "Could not reach Alexandria (PBE)"),
-        (ConnectionResetError("reset by peer"), "The connection to Alexandria (PBE)"),
+        (http_error(429, b"slow down"), "(HTTP 429). It limits how often", "refused"),
+        (TimeoutError("timed out"), "did not answer within 30 s", "timeout"),
+        (urllib.error.URLError(TimeoutError()), "did not answer within 30 s", "timeout"),
+        (
+            urllib.error.URLError("Name or service not known"),
+            "Could not reach Alexandria (PBE)",
+            "unreachable",
+        ),
+        (
+            ConnectionResetError("reset by peer"),
+            "The connection to Alexandria (PBE)",
+            "unreachable",
+        ),
     ],
 )
-def test_failures_name_the_provider(failure, message) -> None:
+def test_failures_name_the_provider(failure, message, reason) -> None:
     with pytest.raises(OptimadeError, match=r"search another database|remove it|wait") as info:
         search(ALEX, PT, fetch=Fake(alexandria=failure))
     assert message in str(info.value)
     assert info.value.provider == "alexandria"
+    assert info.value.reason == reason
 
 
 def test_refusal_in_a_json_body() -> None:
-    with pytest.raises(OptimadeError, match="COD refused the query: queries are not supported"):
+    refusal = "COD refused the query: queries are not supported"
+    with pytest.raises(OptimadeError, match=refusal) as info:
         search(COD, PT, fetch=Fake(cod=recorded("cod_error_501")))
+    assert info.value.reason == "refused"
 
 
 @pytest.mark.parametrize("body", [b"<html>Bad gateway</html>", b'{"meta": {}}', b"[]"])
 def test_malformed_answers(body) -> None:
-    with pytest.raises(OptimadeError, match="not an OPTIMADE response"):
+    with pytest.raises(OptimadeError, match="not an OPTIMADE response") as info:
         search(MP, PT, fetch=Fake(mp=body))
+    assert info.value.reason == "invalid"
+
+
+def test_query_errors_and_no_more_pages() -> None:
+    with pytest.raises(OptimadeError) as info:
+        search(MP, OptimadeQuery(), fetch=Fake())
+    assert info.value.reason == "query"
+    page = search(MP, PT, fetch=Fake(mp=recorded("mp_pt")))
+    last = dataclasses.replace(page, next_url=None)
+    with pytest.raises(OptimadeError, match="no more results") as info:
+        next_page(MP, last, fetch=Fake())
+    assert info.value.reason == "query"
+
+
+def test_entry_pages() -> None:
+    mp = first("mp_pt", "mp")
+    assert optimade.entry_page(mp) == "https://next-gen.materialsproject.org/materials/mp-126"
+    cod = first("cod_pt", "cod")
+    assert optimade.entry_page(cod) == "https://www.crystallography.net/cod/1011103.html"
+    alex = first("alexandria_pt", "alexandria")
+    assert optimade.entry_page(alex) == alex.url  # no page for people: the OPTIMADE address
+    assert alex.url.startswith("https://alexandria.icams.rub.de/pbe/v1/structures/")
 
 
 def test_one_failing_provider_does_not_block_the_others() -> None:

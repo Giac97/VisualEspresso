@@ -167,6 +167,10 @@ def _stylesheet(t: Tokens) -> str:
     QDockWidget::title           {{ padding: 4px 6px; }}
     QToolBar                     {{ spacing: 2px; }}
     QTabWidget::pane             {{ border-top: 1px solid {t.border}; }}
+    QToolButton[role="element"]:checked {{
+        background: {t.accent}; color: {t.on_accent}; border: 1px solid {t.accent};
+        border-radius: 3px; font-weight: 600;
+    }}
     """
 
 

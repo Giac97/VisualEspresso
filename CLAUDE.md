@@ -137,6 +137,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `dialog.built` (never `result`: it is `QDialog.result()`). `MainWindow.open_builder(kind)`
   opens the result as a new document. Buttons in dialogs other than the default are not
   auto-default.
+- Database search (`gui/dialogs/database_search.py`) is one non-modal dialog per window
+  (`MainWindow.open_database_search()`), kept with its results; `import_requested` opens a
+  structure. One background task per database, dropped by a generation counter on Stop or a
+  new search; failures stay in that database's row (`OptimadeError.reason`, "unreachable" and
+  "timeout" everywhere = offline). Tests serve `tests/data/optimade/` by patching
+  `optimade._download`. Qt item views re-show cell widgets: create them when needed, don't hide.
 - Volumetric data (`gui/documents/volume.py`) reads cubes in the background
   (`core/workflow/volumetric.py`). `StructureView.set_volume` draws isosurfaces on a
   downsampled grid; tests read `view.isosurfaces`/`view.plane` and `SlicePlot.values()`. The

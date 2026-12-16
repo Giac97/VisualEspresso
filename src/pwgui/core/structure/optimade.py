@@ -73,6 +73,8 @@ class Provider:
     description: str = ""
     #: Ticked in a new search (OQMD is listed but often does not answer).
     default: bool = True
+    #: The entry's page for people, with ``{id}``; empty: only the OPTIMADE address.
+    page_url: str = ""
 
     @property
     def host(self) -> str:
@@ -85,6 +87,7 @@ PROVIDERS: tuple[Provider, ...] = (
         "Materials Project",
         "https://optimade.materialsproject.org",
         "DFT (PBE, r²SCAN) structures; CC BY 4.0.",
+        page_url="https://next-gen.materialsproject.org/materials/{id}",
     ),
     Provider(
         "alexandria",
@@ -97,6 +100,7 @@ PROVIDERS: tuple[Provider, ...] = (
         "COD",
         "https://www.crystallography.net/cod/optimade",
         "Crystallography Open Database: experimental structures, some disordered; CC0.",
+        page_url="https://www.crystallography.net/cod/{id}.html",
     ),
     Provider(
         "oqmd",
@@ -122,6 +126,15 @@ def providers(config: Config | None = None) -> list[Provider]:
         host = urllib.parse.urlsplit(url).netloc or url
         result.append(Provider(f"custom:{host}", host, url, "Added in the configuration."))
     return result
+
+
+def entry_page(entry: Entry, config: Config | None = None) -> str:
+    """Where a browser shows ``entry``: the provider's own page if it has one, else the
+    entry's OPTIMADE address (JSON)."""
+    for p in providers(config):
+        if p.key == entry.provider and p.page_url:
+            return p.page_url.format(id=urllib.parse.quote(entry.id, safe=""))
+    return entry.url
 
 
 def provider(key: str, config: Config | None = None) -> Provider:
@@ -312,22 +325,25 @@ def _get(p: Provider, url: str, fetch: Fetch | None, timeout: float) -> dict[str
             f"{p.name} refused the query (HTTP {exc.code}){': ' + detail if detail else ''}. "
             f"{_refusal_hint(exc.code)}",
             p.key,
+            "refused",
         ) from None
     except TimeoutError as exc:
-        raise OptimadeError(_timeout_message(p, timeout), p.key) from exc
+        raise OptimadeError(_timeout_message(p, timeout), p.key, "timeout") from exc
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
-            raise OptimadeError(_timeout_message(p, timeout), p.key) from None
+            raise OptimadeError(_timeout_message(p, timeout), p.key, "timeout") from None
         raise OptimadeError(
             f"Could not reach {p.name} ({p.host}): {exc.reason}. Check the connection, or "
             "search another database.",
             p.key,
+            "unreachable",
         ) from None
     except OSError as exc:
         raise OptimadeError(
             f"The connection to {p.name} ({p.host}) failed: {exc}. Try again, or search "
             "another database.",
             p.key,
+            "unreachable",
         ) from None
     try:
         answer = json.loads(data)
@@ -339,12 +355,14 @@ def _get(p: Provider, url: str, fetch: Fetch | None, timeout: float) -> dict[str
             f"{p.name} refused the query{': ' + detail if detail else ''}. "
             "Remove that criterion or search another database.",
             p.key,
+            "refused",
         )
     if not isinstance(answer, dict) or "data" not in answer:
         raise OptimadeError(
             f"{p.name} answered with something that is not an OPTIMADE response. Its address "
             f"({p.base_url}) may be wrong, or the service may be down: search another database.",
             p.key,
+            "invalid",
         )
     return answer
 
@@ -455,7 +473,7 @@ def search(
     """The first page of ``p``'s matches for ``query``."""
     errors = [i for i in query_issues(query) if i.level == "error"]
     if errors:
-        raise OptimadeError(errors[0].message, p.key)
+        raise OptimadeError(errors[0].message, p.key, "query")
     filter_ = filter_text(query)
     params = {
         "filter": filter_,
@@ -471,7 +489,7 @@ def next_page(
 ) -> Page:
     """The page after ``page`` (an error if there is none)."""
     if page.next_url is None:
-        raise OptimadeError(f"{p.name} has no more results for this search.", p.key)
+        raise OptimadeError(f"{p.name} has no more results for this search.", p.key, "query")
     return _page(p, _get(p, page.next_url, fetch, timeout), page.filter)
 
 
@@ -510,7 +528,7 @@ def get_entry(
     item = data[0] if isinstance(data, list) and data else data
     entry = _entry(p, item)
     if entry is None:
-        raise OptimadeError(f"{p.name} has no structure '{entry_id}'.", p.key)
+        raise OptimadeError(f"{p.name} has no structure '{entry_id}'.", p.key, "entry")
     return entry
 
 
@@ -636,7 +654,7 @@ def to_structure(entry: Entry, retrieved: _dt.date | None = None) -> Structure:
     """The entry as a structure; its provenance names the database, id and address."""
     errors = [i for i in entry_issues(entry) if i.level == "error"]
     if errors:
-        raise OptimadeError(errors[0].message, entry.provider)
+        raise OptimadeError(errors[0].message, entry.provider, "entry")
     elements, _ = _sites(entry)
     a = entry.attributes
     p_name = next((p.name for p in PROVIDERS if p.key == entry.provider), entry.provider)
@@ -656,7 +674,7 @@ def to_structure(entry: Entry, retrieved: _dt.date | None = None) -> Structure:
             },
         )
     except PwguiError as exc:
-        raise OptimadeError(f"{entry.id}: {exc}", entry.provider) from None
+        raise OptimadeError(f"{entry.id}: {exc}", entry.provider, "entry") from None
 
 
 __all__ = [
@@ -668,6 +686,7 @@ __all__ = [
     "Page",
     "Provider",
     "entry_issues",
+    "entry_page",
     "filter_text",
     "get_entry",
     "next_page",

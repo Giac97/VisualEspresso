@@ -108,6 +108,10 @@ pwgui-gui            # or: python -m pwgui.gui
   and standard cells, surface slabs with every termination, adsorbates on top, bridge and hollow
   sites, and vacancies or substitutions. Each dialog previews the result in 3D, and the result
   opens as a new structure (in a project, as a child of the one it came from).
+- **Build → Search Structure Databases** asks Materials Project, Alexandria, COD and OQMD
+  (OPTIMADE) by elements, formula, number of sites or space group, with a periodic-table picker.
+  Results arrive per database; a row previews the structure with its space group and density,
+  and **Import** opens it (in a project, it joins it).
 - The setup dialog's **Properties** page adds a band structure, DOS, PDOS, densities, ELF or a
   slab's work function to the calculation. They run with it as one workflow, and the preview shows
   one tab per step. The monitor lists the steps with their state, time and result.
