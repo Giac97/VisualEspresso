@@ -122,6 +122,10 @@ def fake_qe(tmp_path) -> Path:
     pw.x ``calculation`` (``nscf``) or a program (``dos.x``). pw.x ``bands``/``nscf`` runs fail
     without their parent's charge density.
 
+    Other codes: ``wannier90.x``/``postw90.x`` print a version for ``-v`` and log ``All done``
+    to ``<seed>.wout`` (``PWGUI_FAKE_FAIL`` names them: an error that still exits 0, as
+    Wannier90 does); ``bader`` and ``btp2`` only exist.
+
     ``PWGUI_FAKE_STEPS=<dir>`` replays real workflow runs: every program prints the output of
     the step it runs as (``<dir>/<step>/<program>.out``, the step being its directory's name)
     and copies that step's other files except inputs (the ``post_run`` fixtures' layout)."""
@@ -209,4 +213,23 @@ fi
 echo "     JOB DONE."
 """,
         )
+    # Wannier90 3.1 (src/io.F90): -v prints the version; a run logs to <seed>.wout and, built
+    # without MPI, exits 0 even on errors (Fortran STOP), leaving "Exiting......." in the log.
+    for program, title, done in (
+        ("wannier90.x", "Wannier90", "All done: wannier90 exiting"),
+        ("postw90.x", "Postw90", "All done: postw90 exiting"),
+    ):
+        _script(
+            d / program,
+            f"""if [ "$1" = -v ]; then echo "{title}: 3.1.0"; exit 0; fi
+for seed in "$@"; do :; done
+test -f "$seed.win" || {{ echo " Exiting.......  no $seed.win"; exit 0; }}
+if [ "$PWGUI_FAKE_FAIL" = {program} ]; then
+  printf ' Exiting.......\n fake error\n' > "$seed.wout"; exit 0
+fi
+echo " {done}" > "$seed.wout"
+""",
+        )
+    for program in ("bader", "btp2"):  # found by the code registry; runs come with their WPs
+        _script(d / program, "exit 0\n")
     return d

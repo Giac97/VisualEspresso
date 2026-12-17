@@ -21,7 +21,7 @@ import re
 import shlex
 import shutil
 import string
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -130,7 +130,7 @@ def export_workflow_deck(
     The steps are rendered now, so a workflow whose steps need a relaxation's final structure
     is refused (ExportError). Raises ValidationError when a step has error-level issues,
     unless ``force``."""
-    from pwgui.core.run.workflow import SERIAL_PROGRAMS, STEPS_DIR
+    from pwgui.core.run.workflow import STEPS_DIR
     from pwgui.core.workflow.render import KPATH_FILE, render_all
 
     dest = Path(dest)
@@ -176,13 +176,8 @@ def export_workflow_deck(
     label = name or workflow.name or calc.structure.label or calc.structure.formula
     values = _values(label, deck_calc, cfg, spec)
     programs = list(dict.fromkeys(step.program for step in workflow.steps))
-    exe = cfg.find_executable("pw.x")
-    bindir = str(exe.parent) if exe is not None else ""
-    # BIN=${BIN-dir} keeps an empty BIN (programs from PATH); PW=${PW:-${BIN:+$BIN/}pw.x}
-    lines = [f"BIN=${{BIN-{shlex.quote(bindir)}}}" if bindir else "BIN=${BIN-}"]
-    lines += [f"{_program_var(p)}=${{{_program_var(p)}:-${{BIN:+$BIN/}}{p}}}" for p in programs]
-    values["programs"] = "\n".join(lines)
-    values["steps"] = _workflow_steps(deck_workflow, rendered, SERIAL_PROGRAMS)
+    values.update(_program_values(programs, cfg))
+    values["steps"] = _workflow_steps(deck_workflow, rendered)
     if "local" in scripts:
         path = dest / "run.sh"
         path.write_text(_template("run_workflow.sh").substitute(values))
@@ -198,14 +193,10 @@ def export_workflow_deck(
         + (f"reads from {s.parent}" if s.parent else "the root calculation")
         for s in workflow.steps
     )
-    program_lines = [f"  BIN={bindir or '(empty: programs from PATH)'}"] + [
-        f"  {_program_var(p)}=$BIN/{p}" for p in programs
-    ]
     readme = _template("README_workflow.txt").substitute(
         values,
         underline="=" * len(title),
         step_table=step_table,
-        program_lines="\n".join(program_lines),
         slurm_line=(
             "  job.slurm        Slurm template:      edit the lines marked EDIT, then  "
             "sbatch job.slurm"
@@ -231,19 +222,66 @@ def _program_var(program: str) -> str:
     return program.removesuffix(".x").upper()
 
 
-def _workflow_steps(
-    workflow: Workflow, rendered: Mapping[str, Any], serial: Collection[str]
-) -> str:
-    """The body of a workflow's run.sh: one block per step, in run order."""
+def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
+    """run.sh's program variables, with a check that each program is there, and the README's
+    and Slurm script's views of them."""
+    from pwgui.core.codes.registry import program as program_rules
+
+    exe = cfg.find_executable("pw.x")
+    bindir = str(exe.parent) if exe is not None else ""
+    # BIN=${BIN-dir} keeps an empty BIN (programs from PATH); PW=${PW:-${BIN:+$BIN/}pw.x}.
+    # A program found elsewhere (another code's directory) defaults to its own path.
+    lines = [f"BIN=${{BIN-{shlex.quote(bindir)}}}" if bindir else "BIN=${BIN-}"]
+    readme = [f"  BIN={bindir or '(empty: programs from PATH)'}"]
+    for p in programs:
+        found = cfg.find_executable(p)
+        own = found is not None and str(found.parent) != bindir
+        default = shlex.quote(str(found)) if own else f"${{BIN:+$BIN/}}{p}"
+        lines.append(f"{_program_var(p)}=${{{_program_var(p)}:-{default}}}")
+        readme.append(f"  {_program_var(p)}={found if own else f'$BIN/{p}'}")
+    names = ", ".join(_program_var(p) for p in programs)
+    lines += [
+        "for exe in " + " ".join(f'"${_program_var(p)}"' for p in programs) + "; do",
+        '    if ! command -v "$exe" > /dev/null 2>&1; then',
+        f"        echo \"run.sh: $exe not found: set BIN to the programs' directory or {names} "
+        'to each program" >&2',
+        "        exit 1",
+        "    fi",
+        "done",
+    ]
+    serial = [p for p in programs if not program_rules(p).mpi]
+    return {
+        "programs": "\n".join(lines),
+        "program_lines": "\n".join(readme),
+        "program_names": " ".join(f"{_program_var(p)}={p}" for p in programs),
+        "serial_note": f" On one process: {', '.join(serial)}." if serial else "",
+    }
+
+
+def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
+    """The body of a workflow's run.sh: one block per step, in run order, each run as its
+    program's convention says (core.codes.registry)."""
+    from pwgui.core.codes.registry import program as program_rules
+
     q = shlex.quote
     index = {s.name: i for i, s in enumerate(workflow.steps)}
     blocks: list[str] = []
     for i, step in enumerate(workflow.steps):
-        parallel = 0 if step.program in serial else 1
-        run = (
-            f'run_step {q(step.name)} "${_program_var(step.program)}" {q(step.input_name)} '
-            f"{q(step.output_name)} {parallel}"
-        )
+        rules = program_rules(step.program)
+        arguments = [rules.input_flag, step.input_name] if rules.input_flag else []
+        fields = [
+            "run_step",
+            q(step.name),
+            f'"${_program_var(step.program)}"',
+            q(step.output_name),
+            "1" if rules.mpi else "0",
+            "1" if rules.pools else "0",
+            q(rules.done_marker or ""),
+            q(rules.log or ""),
+            q(" ".join(rules.fail_files)),
+            *(q(a) for a in arguments),
+        ]
+        run = " ".join(fields)
         r = rendered[step.name]
         if r.copy_from is not None and r.calculation is not None:
             outdir = str(r.calculation.get("control", "outdir", DEFAULT_OUTDIR))

@@ -463,6 +463,10 @@ def build_parser() -> argparse.ArgumentParser:
             "--symprec", type=float, default=1e-5, help="symmetry tolerance in Å (default 1e-5)"
         )
 
+    codes = sub.add_parser(
+        "codes", help="list the codes PWGui runs: where their programs are and their versions"
+    )
+    codes.add_argument("--no-version", action="store_true", help="do not run them to read it")
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -706,6 +710,38 @@ def _cmd_search(args: argparse.Namespace) -> int:
     if chosen and failed == len(chosen):
         return 1
     print("\nFetch one with: pwgui search --provider KEY --get ID -o FILE")
+    return 0
+
+
+def _cmd_codes(args: argparse.Namespace) -> int:
+    from pwgui.core.codes.detect import codes_status, probe_version
+
+    cfg = Config.load()
+    for status in codes_status(cfg):
+        c = status.code
+        exe = status.probe_executable
+        if exe is None:
+            version = "not found"
+        elif args.no_version:
+            version = "found"
+        else:
+            probed = probe_version(c.name, exe)
+            if probed is None:
+                version = "found (does not run)"
+            elif probed.version is not None and c.name != "qe":
+                version = probed.version
+            else:
+                version = probed.detail
+        where = str(status.bin_dir) if status.bin_dir else "QE's directory or PATH"
+        if c.name == "qe":
+            where = str(status.bin_dir) if status.bin_dir else "PATH"
+        print(f"{c.title}: {version}   [{c.config_key} = {where}]")
+        width = max(len(e) for e in status.programs)
+        for program, path in status.programs.items():
+            print(f"  {program:<{width}}  {path or 'not found'}")
+        if status.missing:
+            print(f"  To run them: install {c.install}.")
+        print(f"  {c.licence}; cite {c.citation}; {c.url}")
     return 0
 
 
@@ -1700,6 +1736,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "config":
             return _cmd_config(args)
+        if args.command == "codes":
+            return _cmd_codes(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
         if args.command == "input":

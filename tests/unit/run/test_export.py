@@ -240,7 +240,9 @@ def test_workflow_deck_contents_and_round_trip(lib, tmp_path) -> None:
     script = (deck / "run.sh").read_text()
     assert subprocess.run(["bash", "-n", str(deck / "run.sh")], check=False).returncode == 0
     assert "copy_outdir scf bands ./out && run_step bands" in script
-    assert 'run_step dos "$DOS" dos.in dos.out 1' in script  # dos.x runs on the ranks too
+    # dos.x runs on the ranks too, with pools; success is JOB DONE and no CRASH (QE's rules)
+    assert """run_step dos "$DOS" dos.out 1 1 'JOB DONE' '' CRASH -in dos.in""" in script
+    assert 'for exe in "$PW" "$DOS"' in script  # each program is checked before any step runs
     assert "DOS=${DOS:-${BIN:+$BIN/}dos.x}" in script
     assert "NK=${NK:-2}" in script
     slurm = (deck / "job.slurm").read_text()
@@ -316,5 +318,14 @@ def test_workflow_run_sh_runs_steps_and_skips_after_failure(lib, tmp_path, fake_
     assert "step pdos: skipped" in failing.stderr
     assert "step bands: done" in failing.stdout  # another branch still runs
     assert "step density: done" in failing.stdout
+    missing = subprocess.run(
+        ["bash", str(again / "run.sh")],
+        env={**env, "PROJWFC": str(tmp_path / "nowhere" / "projwfc.x")},
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode == 1
+    assert "nowhere/projwfc.x not found" in missing.stderr
+    assert "step" not in missing.stdout  # checked before any step runs
     shutil.rmtree(deck)
     shutil.rmtree(again)

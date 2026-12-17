@@ -132,7 +132,7 @@ def test_unavailable_properties_say_why(dialog) -> None:
     dialog._select(dialog.spin, "collinear")
     dialog.refresh()
     assert check.isEnabled()
-    assert dialog._unavailable_labels["spin_density"].isHidden()
+    assert "spin-polarized" not in dialog._unavailable_labels["spin_density"].text()
     assert dialog.options().properties == ("spin_density",)
     assert tabs(dialog) == ["scf", "spin"]
     dialog._select(dialog.calc_type, "md")
@@ -207,9 +207,17 @@ def test_run_needs_every_program(qtbot, fake_qe, monkeypatch, tmp_path) -> None:
     qtbot.addWidget(d)
     d.refresh()
     assert d.run_button.isEnabled(), d.run_button.toolTip()
+    assert d._unavailable_labels["bands"].isHidden()  # pw.x is here
+    # projwfc.x is not: PDOS stays available for a deck (decision D8, as built) and says so
+    note = d._unavailable_labels["pdos"]
+    assert not note.isHidden()
+    assert note.text().startswith("Export only: projwfc.x not found in")
+    assert "Preferences → Codes" in note.text()
     tick(d, "pdos")
+    assert d.options().properties == ("pdos",)
     assert not d.run_button.isEnabled()
-    assert d.run_button.toolTip().startswith("projwfc.x was not found")
+    assert d.run_button.toolTip().startswith("projwfc.x not found")
+    assert d._export_blocker() is None
 
 
 def test_export_writes_the_workflow_deck(qtbot, dialog, tmp_path) -> None:

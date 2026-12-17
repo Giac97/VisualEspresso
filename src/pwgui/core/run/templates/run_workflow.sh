@@ -26,20 +26,32 @@ if [ "$$NP" -gt 1 ]; then
     case "$$MPIRUN" in */*) PATH="$$(dirname "$$MPIRUN"):$$PATH"; export PATH ;; esac
 fi
 
-# run_step NAME PROGRAM INPUT OUTPUT PARALLEL: run one step in steps/NAME
+# run_step NAME PROGRAM OUTPUT PARALLEL POOLS MARKER LOG FAILURE [ARGS...]: run one step in
+# steps/NAME. PARALLEL=1: on the MPI ranks; POOLS=1: with -nk. The step succeeded when the
+# program exited 0, wrote no FAILURE file (a glob; empty: none) and printed MARKER (empty: not
+# checked) into LOG (a glob; empty: OUTPUT).
 run_step() {
-    local name=$$1 exe=$$2 input=$$3 output=$$4 parallel=$$5 status=0
+    local name=$$1 exe=$$2 output=$$3 parallel=$$4 usepools=$$5 marker=$$6 log=$$7 failure=$$8
+    local status=0 p="" logfile
+    shift 8
     echo "step $$name: running $$(basename "$$exe")"
-    rm -f "steps/$$name/CRASH"
+    # shellcheck disable=SC2086
+    if [ -n "$$failure" ]; then (cd "steps/$$name" && rm -f -- $$failure); fi
+    if [ "$$usepools" = 1 ]; then p=$$pools; fi
     if [ "$$parallel" = 1 ] && [ "$$NP" -gt 1 ]; then
         # shellcheck disable=SC2086
-        (cd "steps/$$name" && "$$MPIRUN" "$$NPFLAG" "$$NP" "$$exe" $$pools -in "$$input" > "$$output") \
+        (cd "steps/$$name" && "$$MPIRUN" "$$NPFLAG" "$$NP" "$$exe" $$p "$$@" > "$$output") \
             || status=$$?
     else
-        (cd "steps/$$name" && "$$exe" -in "$$input" > "$$output") || status=$$?
+        (cd "steps/$$name" && "$$exe" "$$@" > "$$output") || status=$$?
     fi
-    if [ "$$status" -eq 0 ] && grep -q "JOB DONE" "steps/$$name/$$output" \
-        && [ ! -e "steps/$$name/CRASH" ]; then
+    logfile="steps/$$name/$$output"
+    # shellcheck disable=SC2012,SC2086
+    if [ -n "$$log" ]; then logfile=$$(ls -t "steps/$$name/"$$log 2> /dev/null | head -n 1); fi
+    # shellcheck disable=SC2086
+    if [ "$$status" -eq 0 ] \
+        && { [ -z "$$failure" ] || ! (cd "steps/$$name" && ls $$failure > /dev/null 2>&1); } \
+        && { [ -z "$$marker" ] || grep -qF "$$marker" "$$logfile" 2> /dev/null; }; then
         echo "step $$name: done"
         return 0
     fi

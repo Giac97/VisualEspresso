@@ -115,25 +115,40 @@ class RunResult:
 
 
 def build_command(
-    cfg: Config, exe: str = "pw.x", spec: RunSpec | None = None, input_name: str = INPUT_NAME
+    cfg: Config,
+    exe: str = "pw.x",
+    spec: RunSpec | None = None,
+    input_name: str = INPUT_NAME,
+    arguments: Sequence[str] = (),
 ) -> list[str]:
-    """``[mpirun, *args, -np N] <bin>/pw.x [-nk K] [extra] -in pw.in``. Serial without launcher
-    when ``nprocs == 1`` or no launcher is configured. Raises RunError if pw.x is not found."""
+    """``[mpirun, *args, -np N] <bin>/pw.x [-nk K] [extra] [arguments] -in pw.in``, as the
+    program's convention says (core.codes.registry): serial programs get no launcher, pools
+    only where they are taken, the input flag only where the input is a file. Serial without
+    launcher when ``nprocs == 1`` or no launcher is configured. Raises RunError if the program
+    is not found or has no convention."""
+    from pwgui.core.codes.detect import missing_message
+    from pwgui.core.codes.registry import CodeError, program
+
     spec = spec or RunSpec()
-    program = cfg.find_executable(exe)
-    if program is None:
-        where = f"in {cfg.qe_bin_dir}" if cfg.qe_bin_dir else "on PATH"
-        raise RunError(
-            f"{exe} not found {where}. Set the QE directory with 'pwgui config set qe.bin_dir DIR' "
-            "or in Preferences → Quantum ESPRESSO."
-        )
+    try:
+        rules = program(exe)
+    except CodeError as exc:
+        raise RunError(str(exc)) from None
+    path = cfg.find_executable(exe)
+    if path is None:
+        raise RunError(missing_message(cfg, exe))
+    nprocs = spec.nprocs if rules.mpi else 1
     command: list[str] = []
-    if spec.nprocs > 1 and cfg.mpirun:
-        command += [cfg.mpirun, *cfg.mpirun_args, "-np", str(spec.nprocs)]
-    command.append(str(program))
-    if spec.npool and spec.npool > 1 and spec.nprocs > 1 and cfg.mpirun:
+    if nprocs > 1 and cfg.mpirun:
+        command += [cfg.mpirun, *cfg.mpirun_args, "-np", str(nprocs)]
+    command.append(str(path))
+    if rules.pools and spec.npool and spec.npool > 1 and nprocs > 1 and cfg.mpirun:
         command += ["-nk", str(spec.npool)]
-    command += [*spec.extra_args, "-in", input_name]
+    if rules.code == "qe":  # extra arguments are QE command-line options (-ndiag, …)
+        command += spec.extra_args
+    command += arguments
+    if rules.input_flag is not None:
+        command += [rules.input_flag, input_name]
     return command
 
 

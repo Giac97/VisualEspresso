@@ -10,6 +10,10 @@ set -euo pipefail
 cd "$$(dirname "$$0")"
 
 PW=$${PW:-${pw}}
+if ! command -v "$$PW" > /dev/null 2>&1; then
+    echo "run.sh: pw.x not found ($$PW): set PW to its path, e.g. PW=/opt/qe/bin/pw.x" >&2
+    exit 1
+fi
 MPIRUN=$${MPIRUN:-${mpirun}}
 NP=$${NP:-${nprocs}}
 NK=$${NK:-${npool}}

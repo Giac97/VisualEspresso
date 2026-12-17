@@ -26,6 +26,7 @@ pwgui-gui                          # run the desktop app (or: python -m pwgui.gu
 pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
+pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -114,7 +115,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   replaces the 3D view with a placeholder (CI, remote sessions).
 - GUI-only state (layout, theme) uses QSettings in `gui/settings.py`. Everything shared with the CLI (QE
   executables, MPI launcher, pseudo dirs) is `pwgui.config.Config`. The GUI keeps the effective config in
-  `MainWindow.config`; Preferences edits `Config.load_file()`.
+  `MainWindow.config`; Preferences edits `Config.load_file()`. Its Codes page finds programs
+  with the settings as entered and reads versions only on "Check Versions" (in the background).
 - `MainWindow.project` is the open `Project` (or `None`: session mode). Project calls go through
   `_project_call()`, which reports errors in a dialog. They are small SQLite writes and run on the GUI thread.
   Jobs carry `project_calc=(root, id)`, and `_record_job` keeps the database in step with the job's status.
@@ -275,6 +277,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
 - The **MPI launcher must be configured explicitly** (`qe.mpirun`) and not taken from `PATH`. On the dev machine,
   `pw.x` is linked against the system OpenMPI (`/usr/lib64/openmpi`), while `PATH` has conda's `mpirun`.
+- **Codes** (`core/codes/registry.py`): every program a step runs has a `Program` convention
+  (MPI or serial, pools, input flag, success marker and its log, failure files); add one,
+  checked against a real install, before a step runs it. QE programs: `JOB DONE` on stdout and
+  no `CRASH`. Wannier90 logs to `<seedname>.wout` and, built without MPI, exits 0 on errors:
+  success is "All done" in that log. Other codes' directories are `codes.<name>.bin_dir`
+  (authoritative when set; else QE's directory, then PATH). A missing program never disables
+  a property: decks run elsewhere; Run says what to install.
 - **Put the launcher's directory first on `PATH`** when running it (`run_environment()`). Fedora's Open MPI 5
   (external PRRTE) runs the first `prterun` on `PATH`, so a GUI started without the MPI module fails with "unable
   to find an underlying prterun", and a shell with conda on `PATH` silently uses conda's `prterun`. Exported
@@ -318,7 +327,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
   `PWGUI_FAKE_PAUSE_AT` tune them, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
-  Fake `dos.x`, `projwfc.x` and `pp.x` serve workflows. `PWGUI_FAKE_FAIL`/`PWGUI_FAKE_HOLD` crash or
+  Fake `dos.x`, `projwfc.x`, `pp.x` and `hp.x` serve workflows; fake `wannier90.x`/`postw90.x`
+  (version, `<seed>.wout`, errors that exit 0), `bader` and `btp2` serve the code registry. `PWGUI_FAKE_FAIL`/`PWGUI_FAKE_HOLD` crash or
   hold one step, named by pw.x `calculation` or by program. `PWGUI_FAKE_STEPS=<dir>` replays a real
   workflow: each program prints `<dir>/<step>/<program>.out` and copies that step's files (the
   `post_run` fixtures' layout).

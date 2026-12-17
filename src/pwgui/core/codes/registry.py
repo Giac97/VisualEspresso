@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The codes PWGui runs (M5 WP6, decision D8): their programs, how each program runs, how to
+read a code's version, where to get it.
+
+PWGui finds codes, never installs them. A code's directory is a :class:`~pwgui.config.Config`
+key (:attr:`Code.config_key`): ``qe.bin_dir`` for Quantum ESPRESSO, ``codes.<name>.bin_dir``
+for the others (:mod:`pwgui.core.codes.detect` resolves them).
+
+A :class:`Program` says how a workflow step runs it: on the job's MPI ranks or serially,
+whether it takes k-point pools, how it gets its input, and how its success shows. QE programs
+print ``JOB DONE`` and leave a ``CRASH`` file on errors. Wannier90 writes its log to
+``<seedname>.wout`` and, built without MPI, exits with status 0 even on errors (Fortran
+``STOP`` in ``io_error``, Wannier90 3.1): only ``All done`` in its log means success.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from pwgui.errors import PwguiError
+
+
+class CodeError(PwguiError):
+    """An unknown code or program."""
+
+
+@dataclass(frozen=True)
+class Program:
+    """An executable and how a workflow step runs it."""
+
+    executable: str
+    code: str
+    mpi: bool = True  # runs on the job's MPI ranks (else serially)
+    pools: bool = False  # takes k-point pools (-nk)
+    input_flag: str | None = "-in"  # input given as ``<flag> <file>``; None: by its arguments
+    done_marker: str | None = "JOB DONE"  # printed on success; None: exit status 0 is enough
+    log: str | None = None  # file (glob) the marker is written to; None: the program's stdout
+    fail_files: tuple[str, ...] = ("CRASH",)  # files (globs) whose presence means failure
+
+
+@dataclass(frozen=True)
+class Code:
+    """A code: its programs, where to get it, how to cite it and how to read its version."""
+
+    name: str
+    title: str
+    executables: tuple[str, ...]  # the programs PWGui uses, the probed one first
+    url: str
+    licence: str
+    citation: str
+    install: str  # what to install, for messages naming a missing program
+    #: arguments that make the first executable print its version; None: QE's banner (the
+    #: program reads an empty input); () : not probed (the version is not known yet)
+    probe_args: tuple[str, ...] | None = None
+    version_pattern: str = ""  # regex whose group 1 is the version, in the probe's output
+
+    @property
+    def config_key(self) -> str:
+        return "qe.bin_dir" if self.name == "qe" else f"codes.{self.name}.bin_dir"
+
+    @property
+    def config_attr(self) -> str:
+        return "qe_bin_dir" if self.name == "qe" else f"{self.name}_bin_dir"
+
+
+CODES: Mapping[str, Code] = {
+    c.name: c
+    for c in (
+        Code(
+            "qe",
+            "Quantum ESPRESSO",
+            ("pw.x", "dos.x", "projwfc.x", "pp.x", "hp.x"),
+            "https://www.quantum-espresso.org",
+            "GPL-2.0-or-later",
+            "P. Giannozzi et al., J. Phys.: Condens. Matter 21, 395502 (2009); 29, 465901 (2017)",
+            "Quantum ESPRESSO 7.5 with its post-processing programs (PP) and HP, e.g. "
+            "'conda install -c conda-forge qe'",
+        ),
+        Code(
+            "wannier90",
+            "Wannier90",
+            ("wannier90.x", "postw90.x"),
+            "https://wannier.org",
+            "GPL-2.0-or-later",
+            "G. Pizzi et al., J. Phys.: Condens. Matter 32, 165902 (2020)",
+            "Wannier90 3.x (wannier90.x), e.g. 'conda install -c conda-forge wannier90'; "
+            "pw2wannier90.x comes with Quantum ESPRESSO",
+            probe_args=("-v",),
+            version_pattern=r"Wannier90:\s*(\S+)",
+        ),
+        Code(
+            "bader",
+            "Bader charge analysis",
+            ("bader",),
+            "https://henkelmanlab.org/code/bader",
+            "GPL",
+            "W. Tang, E. Sanville, G. Henkelman, J. Phys.: Condens. Matter 21, 084204 (2009)",
+            "the bader program of the Henkelman group (henkelmanlab.org/code/bader)",
+            probe_args=(),
+        ),
+        Code(
+            "boltztrap2",
+            "BoltzTraP2",
+            ("btp2",),
+            "https://gitlab.com/sousaw/BoltzTraP2",
+            "GPL-3.0-or-later",
+            "G. K. H. Madsen, J. Carrete, M. J. Verstraete, Comput. Phys. Commun. 231, 140 (2018)",
+            "BoltzTraP2 (the btp2 command), e.g. 'pip install BoltzTraP2'",
+            probe_args=(),
+        ),
+    )
+}
+
+#: how workflow steps run each program; programs of codes whose steps are not built yet are
+#: added with those steps, after checking their behaviour on a real install
+PROGRAMS: Mapping[str, Program] = {
+    p.executable: p
+    for p in (
+        Program("pw.x", "qe", pools=True),
+        # dos.x divides its tetrahedra over the ranks (identical output, pools too; QE 7.5)
+        Program("dos.x", "qe", pools=True),
+        Program("projwfc.x", "qe", pools=True),
+        Program("pp.x", "qe", pools=True),
+        Program("hp.x", "qe", pools=True),
+        Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
+        Program(
+            "wannier90.x",
+            "wannier90",
+            mpi=False,
+            input_flag=None,
+            done_marker="All done: wannier90 exiting",
+            log="*.wout",
+            fail_files=("*.werr",),
+        ),
+    )
+}
+
+
+def code(name: str) -> Code:
+    try:
+        return CODES[name]
+    except KeyError:
+        raise CodeError(f"Unknown code {name!r}; known: {', '.join(CODES)}.") from None
+
+
+def code_of(executable: str) -> Code:
+    """The code an executable belongs to (QE for unknown ``*.x`` programs)."""
+    for c in CODES.values():
+        if executable in c.executables:
+            return c
+    program = PROGRAMS.get(executable)
+    if program is not None:
+        return CODES[program.code]
+    if executable.endswith(".x"):
+        return CODES["qe"]
+    raise CodeError(f"{executable} belongs to no code PWGui knows.")
+
+
+def program(executable: str) -> Program:
+    """How a step runs ``executable``. Raises CodeError for programs without a convention."""
+    try:
+        return PROGRAMS[executable]
+    except KeyError:
+        raise CodeError(f"PWGui does not know how to run {executable}.") from None
+
+
+__all__ = ["CODES", "PROGRAMS", "Code", "CodeError", "Program", "code", "code_of", "program"]

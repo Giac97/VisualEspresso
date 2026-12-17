@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Preferences: appearance (GUI-only settings) and the shared :class:`~pwgui.config.Config`.
+"""Preferences: appearance (GUI-only settings) and the shared :class:`~pwgui.config.Config`:
+Quantum ESPRESSO, the other codes (core.codes; M5 WP6) and pseudopotentials.
 
 The dialog edits the *file* configuration (``Config.load_file``). Environment overrides
 (``PWGUI_QE_BIN_DIR``, ...) apply on top of it at load time and are shown as a note.
@@ -9,7 +10,9 @@ from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -17,17 +20,22 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from pwgui.config import ENV_BIN_DIR, ENV_MPIRUN, ENV_PSEUDO_DIRS, Config, qe_default_pseudo_dir
+from pwgui.core.codes.detect import CodeStatus, CodeVersion, codes_status, probe_version
+from pwgui.core.codes.registry import CODES
 from pwgui.core.qe.version import QEVersion, detect_qe_version
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode
@@ -67,7 +75,7 @@ class PreferencesDialog(QDialog):
         self.settings = settings
         self.config = config  # file-level configuration being edited
         self.setWindowTitle("Preferences")
-        self.resize(680, 460)
+        self.resize(720, 500)
         tabs = QTabWidget(self)
 
         # --- Appearance
@@ -150,6 +158,8 @@ class PreferencesDialog(QDialog):
             _muted(f"If the list is empty, QE's default is used: {qe_default_pseudo_dir()}")
         )
         tabs.addTab(pseudos, "Pseudopotentials")
+        # after the other pages: the codes are found with the settings they hold
+        tabs.insertTab(2, self._codes_page(config), "Codes")
 
         overridden = [v for v in (ENV_BIN_DIR, ENV_MPIRUN, ENV_PSEUDO_DIRS) if v in os.environ]
         box = QDialogButtonBox(
@@ -171,6 +181,150 @@ class PreferencesDialog(QDialog):
             layout.addWidget(_muted(f"Saved to {config.source}"))
         layout.addWidget(box)
 
+    # ------------------------------------------------------------------ codes
+    CODE_COLUMNS = ("Code", "Version", "Programs", "Licence")
+
+    def _codes_page(self, config: Config) -> QWidget:
+        """The codes PWGui runs: what is found with these settings, their versions (on Check),
+        and the directories of codes other than QE (whose directory is on its own page)."""
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.addWidget(
+            _muted(
+                "PWGui finds these codes and never installs them. A property whose program "
+                "is missing can still be exported as a deck to run elsewhere."
+            )
+        )
+        self.codes_table = QTableWidget(len(CODES), len(self.CODE_COLUMNS))
+        self.codes_table.setHorizontalHeaderLabels(list(self.CODE_COLUMNS))
+        self.codes_table.verticalHeader().setVisible(False)
+        self.codes_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.codes_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.codes_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.codes_table.horizontalHeader()
+        for col in range(len(self.CODE_COLUMNS) - 1):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(len(self.CODE_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
+        self.codes_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.codes_table.itemSelectionChanged.connect(self._show_code_details)
+        column.addWidget(self.codes_table)
+        self.code_details = _muted("")
+        self.code_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        column.addWidget(self.code_details)
+        form = QFormLayout()
+        self.code_dirs: dict[str, QLineEdit] = {}
+        for c in CODES.values():
+            if c.name == "qe":
+                continue
+            edit = QLineEdit(str(config.bin_dir(c.name) or ""))
+            edit.setPlaceholderText("Empty: Quantum ESPRESSO's directory, then PATH")
+            edit.setAccessibleName(f"{c.title} directory")
+            edit.editingFinished.connect(self.refresh_codes)
+            self.code_dirs[c.name] = edit
+            form.addRow(f"{c.title} directory", _path_row(edit, True, self))
+        column.addLayout(form)
+        row = QHBoxLayout()
+        self.codes_check = QPushButton("Check Versions")
+        self.codes_check.setToolTip("Run each code found with these settings to read its version")
+        self.codes_check.setAutoDefault(False)
+        self.codes_check.clicked.connect(self.check_codes)
+        row.addWidget(self.codes_check)
+        row.addStretch(1)
+        column.addLayout(row)
+        self.code_status: dict[str, CodeStatus] = {}
+        self.code_versions: dict[str, CodeVersion | None] = {}
+        self._codes_generation = 0
+        self.refresh_codes()
+        self.codes_table.selectRow(0)
+        return page
+
+    def _codes_config(self) -> Config | None:
+        try:
+            return self.edited_config().with_env()
+        except Exception as exc:
+            self.code_details.setText(f"Error: {exc}")
+            return None
+
+    def refresh_codes(self) -> None:
+        """Find every code's programs with the settings as entered (file checks only)."""
+        cfg = self._codes_config()
+        if cfg is None:
+            return
+        self._codes_generation += 1  # versions of other settings no longer apply
+        self.code_status = {s.code.name: s for s in codes_status(cfg)}
+        self.code_versions = {}
+        for row, status in enumerate(self.code_status.values()):
+            found = len(status.programs) - len(status.missing)
+            programs = f"{found} of {len(status.programs)} found"
+            if not status.found:
+                programs += f" (missing {', '.join(status.missing)})"
+            version = "Not found" if status.probe_executable is None else "Not checked"
+            cells = [status.code.title, version, programs, status.code.licence]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setToolTip(
+                    "\n".join(f"{e}: {p or 'not found'}" for e, p in status.programs.items())
+                )
+                self.codes_table.setItem(row, col, item)
+        self.codes_table.resizeRowsToContents()
+        rows = sum(self.codes_table.rowHeight(r) for r in range(self.codes_table.rowCount()))
+        self.codes_table.setFixedHeight(
+            rows + self.codes_table.horizontalHeader().height() + 2 * self.codes_table.frameWidth()
+        )
+        self._show_code_details()
+
+    def check_codes(self) -> None:
+        """Read the versions of the codes found, in the background."""
+        self.refresh_codes()
+        generation = self._codes_generation
+        found = {n: s.probe_executable for n, s in self.code_status.items() if s.probe_executable}
+        if not found:
+            return
+        self.codes_check.setEnabled(False)
+        for name in found:
+            self._set_version(name, "Checking…")
+
+        def probe() -> dict[str, CodeVersion | None]:
+            return {n: probe_version(n, exe) for n, exe in found.items() if exe is not None}
+
+        def done(result: object) -> None:
+            self.codes_check.setEnabled(True)
+            if generation != self._codes_generation or not isinstance(result, dict):
+                return
+            self.code_versions = result
+            for name, version in result.items():
+                if version is None:
+                    text = "Does not run"
+                elif version.version is not None and name != "qe":
+                    text = version.version
+                else:
+                    text = version.detail
+                self._set_version(name, text)
+
+        run_in_background(probe, done, owner=self)
+
+    def _set_version(self, name: str, text: str) -> None:
+        self.codes_table.setItem(list(CODES).index(name), 1, QTableWidgetItem(text))
+
+    def version_text(self, name: str) -> str:
+        item = self.codes_table.item(list(CODES).index(name), 1)
+        return item.text() if item is not None else ""
+
+    def _show_code_details(self) -> None:
+        rows = self.codes_table.selectionModel().selectedRows()
+        if not rows or not self.code_status:
+            return
+        status = list(self.code_status.values())[rows[0].row()]
+        c = status.code
+        lines = [f"{c.title}: {c.url}", f"Cite: {c.citation}"]
+        if status.missing:
+            lines.append(f"To install: {c.install}.")
+        where = status.bin_dir or (
+            "PATH" if c.name == "qe" else "Quantum ESPRESSO's directory or PATH"
+        )
+        lines.append(f"Searched in: {where} ({c.config_key})")
+        self.code_details.setText("\n".join(lines))
+
     # ------------------------------------------------------------------ helpers
     def _add_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Add pseudopotential directory")
@@ -189,6 +343,8 @@ class PreferencesDialog(QDialog):
         cfg = cfg.with_value("qe.mpirun_args", self.mpirun_args.text())
         cfg = cfg.with_value("qe.default_nprocs", str(self.nprocs.value()))
         cfg = cfg.with_value("run.max_parallel", str(self.max_parallel.value()))
+        for name, edit in getattr(self, "code_dirs", {}).items():
+            cfg = cfg.with_value(CODES[name].config_key, edit.text())
         dirs = [self.dirs.item(i).text() for i in range(self.dirs.count())]
         return cfg.with_value("pseudos.dirs", os.pathsep.join(dirs))
 

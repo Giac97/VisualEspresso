@@ -168,6 +168,37 @@ def test_preferences_save_config(qtbot, isolated_config) -> None:
     assert [str(p) for p in saved.pseudo_dirs] == ["/data/pseudos"]
 
 
+def test_preferences_codes_page(qtbot, isolated_config, fake_qe, monkeypatch, tmp_path) -> None:
+    from pwgui.config import Config
+    from pwgui.gui.dialogs.preferences import PreferencesDialog
+    from pwgui.gui.settings import GuiSettings
+
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("PWGUI_QE_BIN_DIR", raising=False)
+    dialog = PreferencesDialog(GuiSettings(), Config.load_file())
+    qtbot.addWidget(dialog)
+    assert dialog.version_text("qe") == "Not found"
+    assert "0 of 5 found" in dialog.codes_table.item(0, 2).text()
+    (fake_qe / "btp2").unlink()
+    dialog.bin_dir.setText(str(fake_qe))  # QE's directory also holds the fake Wannier90
+    dialog.refresh_codes()
+    assert dialog.code_status["qe"].found
+    assert dialog.code_status["wannier90"].found
+    assert dialog.version_text("wannier90") == "Not checked"
+    assert dialog.version_text("boltztrap2") == "Not found"
+    dialog.codes_table.selectRow(3)
+    assert "To install: BoltzTraP2" in dialog.code_details.text()
+    dialog.check_codes()
+    qtbot.waitUntil(lambda: dialog.codes_check.isEnabled(), timeout=10000)
+    assert dialog.version_text("wannier90") == "3.1.0"
+    # a directory of its own is authoritative
+    dialog.code_dirs["wannier90"].setText(str(tmp_path / "w90"))
+    dialog.refresh_codes()
+    assert dialog.code_status["wannier90"].missing == ("wannier90.x", "postw90.x")
+    dialog.accept()
+    assert Config.load_file().bin_dir("wannier90") == tmp_path / "w90"
+
+
 def test_invalid_config_falls_back_to_defaults(qtbot, isolated_config, monkeypatch) -> None:
     from PySide6.QtWidgets import QMessageBox
 

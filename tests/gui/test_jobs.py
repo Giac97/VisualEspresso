@@ -69,7 +69,8 @@ def test_run_button_disabled_without_pw_x(qtbot) -> None:
     qtbot.addWidget(d)
     d.refresh()
     assert not d.run_button.isEnabled()
-    assert "pw.x was not found" in d.run_button.toolTip()
+    assert "pw.x not found" in d.run_button.toolTip()
+    assert "Export a deck" in d.run_button.toolTip()
 
 
 def test_run_spec_pools(dialog) -> None:

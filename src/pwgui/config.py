@@ -13,6 +13,9 @@ environment variable points to another file. Example::
     [pseudos]
     dirs = ["~/espresso/pseudo"]            # empty: $ESPRESSO_PSEUDO or ~/espresso/pseudo
 
+    [codes.wannier90]
+    bin_dir = "/opt/wannier90"              # other codes (core.codes); empty: QE's, then PATH
+
 Environment variables override file values for one session (never written back):
 ``PWGUI_QE_BIN_DIR``, ``PWGUI_MPIRUN`` and ``PWGUI_PSEUDO_DIRS`` (``os.pathsep``-separated).
 
@@ -34,6 +37,7 @@ from typing import Any
 
 import platformdirs
 
+from pwgui.core.codes.registry import CODES, CodeError, code_of
 from pwgui.errors import ConfigError
 
 log = logging.getLogger(__name__)
@@ -197,6 +201,14 @@ KEYS: dict[str, _Key] = {
              "Extra OPTIMADE databases for structure search: base URLs (space-separated on the "
              "command line), searched besides the built-in ones.",
              _urls, lambda v: " ".join(v), lambda v, k: _urls(" ".join(_t_strs(v, k))), list),
+        *(
+            _Key(f"codes.{c.name}", "bin_dir", c.config_attr,
+                 f"Directory with {c.title} ({', '.join(c.executables)}). Empty: QE's "
+                 "directory, then PATH.",
+                 _opt_path, lambda v: str(v or ""), _t_opt_path, lambda v: str(v or ""))
+            for c in CODES.values()
+            if c.name != "qe"
+        ),
     )
 }  # fmt: skip
 
@@ -210,6 +222,10 @@ class Config:
     max_parallel: int = 1
     pseudo_dirs: tuple[Path, ...] = ()
     optimade_providers: tuple[str, ...] = ()
+    #: directories of the other codes (core.codes.registry; one field per code)
+    wannier90_bin_dir: Path | None = None
+    bader_bin_dir: Path | None = None
+    boltztrap2_bin_dir: Path | None = None
     #: File the configuration was read from (None for defaults). Not part of equality.
     source: Path | None = field(default=None, compare=False)
 
@@ -232,7 +248,7 @@ class Config:
         except OSError as exc:
             raise ConfigError(f"{path}: cannot read ({exc}).") from None
         values: dict[str, Any] = {}
-        for section, table in data.items():
+        for section, table in _sections(data):
             if not isinstance(table, dict):
                 log.warning("%s: ignoring unknown top-level key '%s'.", path, section)
                 continue
@@ -307,11 +323,30 @@ class Config:
             return self if self.pseudo_dirs else replace(self, pseudo_dirs=tuple(current))
         return replace(self, pseudo_dirs=(*current, directory))
 
+    def bin_dir(self, code: str) -> Path | None:
+        """The directory configured for a code (``qe`` or a name in core.codes.registry)."""
+        if code == "qe":
+            return self.qe_bin_dir
+        if code not in CODES:
+            raise ConfigError(f"Unknown code {code!r}; known: {', '.join(CODES)}.")
+        value: Path | None = getattr(self, CODES[code].config_attr)
+        return value
+
     def find_executable(self, name: str = "pw.x") -> Path | None:
-        """``bin_dir/name`` when ``bin_dir`` is set (authoritative, no PATH fallback), else PATH."""
-        if self.qe_bin_dir is not None:
-            candidate = self.qe_bin_dir / name
-            return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
+        """Where ``name`` is. A QE program: ``qe.bin_dir/name`` when it is set (authoritative,
+        no PATH fallback), else PATH. Another code's program: ``codes.<code>.bin_dir`` when it
+        is set (authoritative), else QE's directory, then PATH."""
+        try:
+            code = code_of(name).name
+        except CodeError:
+            code = "qe"
+        own = self.bin_dir(code)
+        if own is not None:
+            return _executable(own / name)
+        if code != "qe" and self.qe_bin_dir is not None:
+            found_in_qe = _executable(self.qe_bin_dir / name)
+            if found_in_qe is not None:
+                return found_in_qe
         found = shutil.which(name)
         return Path(found) if found else None
 
@@ -326,6 +361,21 @@ class Config:
                 "mpirun matching your QE build, or leave it empty to run serially."
             )
         return [resolved, *self.mpirun_args]
+
+
+def _executable(path: Path) -> Path | None:
+    return path if path.is_file() and os.access(path, os.X_OK) else None
+
+
+def _sections(data: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """Top-level tables, with ``[codes.<name>]`` tables as sections of their own."""
+    out: list[tuple[str, Any]] = []
+    for section, table in data.items():
+        if section == "codes" and isinstance(table, dict):
+            out += [(f"codes.{name}", sub) for name, sub in table.items()]
+        else:
+            out.append((section, table))
+    return out
 
 
 def _key(dotted: str) -> _Key:

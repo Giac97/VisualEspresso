@@ -19,13 +19,16 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.workflow.model import Step, Workflow
 from pwgui.errors import WorkflowError
+
+if TYPE_CHECKING:
+    from pwgui.config import Config
 
 #: pp.x steps: property → (step name, plot_num)
 PP_PROPERTIES: Mapping[Property, tuple[str, int]] = {
@@ -164,6 +167,33 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
             "No transition-metal, lanthanide or actinide kind to compute U for: list the "
             "manifold (e.g. O 2p) in the Hubbard (DFT+U) section of Hamiltonian."
         )
+    return out
+
+
+#: the programs each property's steps run (the planner's, checked by the tests)
+PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
+    "bands": ("pw.x",),
+    "dos": ("pw.x", "dos.x"),
+    "pdos": ("pw.x", "projwfc.x"),
+    "charge_density": ("pp.x",),
+    "spin_density": ("pp.x",),
+    "elf": ("pp.x",),
+    "work_function": ("pp.x",),
+    "hubbard_u": ("pw.x", "hp.x"),
+}
+
+
+def properties_missing_programs(cfg: Config) -> dict[Property, str]:
+    """Properties whose programs are not found with ``cfg``, each with what to install or
+    configure (decision D8). Cheap (file checks): no program runs."""
+    from pwgui.core.codes.detect import missing_programs
+
+    missing = missing_programs(cfg, {p for ps in PROPERTY_PROGRAMS.values() for p in ps})
+    out: dict[Property, str] = {}
+    for prop, programs in PROPERTY_PROGRAMS.items():
+        reasons = [missing[p] for p in programs if p in missing]
+        if reasons:
+            out[prop] = " ".join(reasons)
     return out
 
 

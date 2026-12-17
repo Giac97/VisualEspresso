@@ -341,3 +341,34 @@ def test_hubbard_u_needs_manifolds(lib) -> None:
     assert [(n, i.code) for n, i in workflow_issues(wf) if i.level == "error"] == [
         ("hp", "hp.no_hubbard")
     ]
+
+
+def test_property_programs_are_the_planned_ones(lib) -> None:
+    from pwgui.core.workflow.recipes import PROPERTIES, PROPERTY_PROGRAMS
+
+    hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
+    calc = calc_for(lib, spin="collinear", hubbard=hubbard)
+    assert set(PROPERTY_PROGRAMS) == set(PROPERTIES)
+    for prop in PROPERTIES:
+        workflow = plan_workflow(calc, [prop])
+        served = {
+            s.program for s in workflow.steps if prop in step_properties(s) or s.kind == "nscf"
+        }
+        assert served <= set(PROPERTY_PROGRAMS[prop]), prop
+        assert set(PROPERTY_PROGRAMS[prop]) <= {s.program for s in workflow.steps}, prop
+
+
+def test_properties_missing_programs(fake_qe, tmp_path) -> None:
+    from pwgui.config import Config
+    from pwgui.core.workflow.recipes import properties_missing_programs
+
+    assert properties_missing_programs(Config(qe_bin_dir=fake_qe)) == {}
+    partial = tmp_path / "bin"
+    partial.mkdir()
+    for program in ("pw.x", "dos.x"):
+        (partial / program).symlink_to(fake_qe / program)
+    missing = properties_missing_programs(Config(qe_bin_dir=partial))
+    assert set(missing) == {"pdos", "charge_density", "spin_density", "elf", "work_function",
+                            "hubbard_u"}  # fmt: skip
+    assert missing["hubbard_u"].startswith("hp.x not found in")
+    assert "Quantum ESPRESSO" in missing["hubbard_u"]

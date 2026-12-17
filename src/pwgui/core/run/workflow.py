@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pwgui.config import Config
+from pwgui.core.codes.registry import program as program_rules
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.run.jobfile import (
@@ -62,15 +63,13 @@ from pwgui.errors import PwguiError, RunError, ValidationError
 WORKFLOW_FILE = "workflow.json"
 STEPS_DIR = "steps"
 StepState = Literal["pending", "running", "done", "failed", "cancelled", "timeout", "skipped"]
-#: programs that run serially whatever the spec. None today: dos.x divides its tetrahedra
-#: over the ranks (identical output, checked with QE 7.5 on 1 and 2 ranks, with pools too)
-SERIAL_PROGRAMS: frozenset[str] = frozenset()
 #: files a copied outdir leaves out: wavefunctions and mixing history (decision D3)
 _NOT_COPIED = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*")
 
 
 def step_spec(step: Step, spec: RunSpec) -> RunSpec:
-    if step.program in SERIAL_PROGRAMS:
+    """The run settings of one step: serial programs (core.codes.registry) get one process."""
+    if not program_rules(step.program).mpi:
         return RunSpec(nprocs=1, omp_threads=spec.omp_threads)
     return spec
 
@@ -407,7 +406,7 @@ def supervise_workflow(
             state = "failed"
             entry["error"] = start_error
         else:
-            state = stopped or final_state(stepdir, returncode, step.output_name)
+            state = stopped or final_state(stepdir, returncode, step.output_name, step.program)
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped

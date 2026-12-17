@@ -907,3 +907,20 @@ def test_search_get_writes_and_stores(capsys, monkeypatch, tmp_path) -> None:
     code, _, err = run(capsys, "search", "--get", "mp-126", "-o", str(out_file))
     assert code == 2  # three default databases: which one?
     assert "--get needs one --provider" in err
+
+
+def test_codes(capsys, fake_qe, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    assert run(capsys, "config", "set", "codes.bader.bin_dir", str(tmp_path / "bader"))[0] == 0
+    code, out, _ = run(capsys, "codes")
+    assert code == 0
+    assert "Wannier90: 3.1.0   [codes.wannier90.bin_dir = QE's directory or PATH]" in out
+    assert f"  wannier90.x  {fake_qe / 'wannier90.x'}" in out  # found in QE's directory
+    assert f"Bader charge analysis: not found   [codes.bader.bin_dir = {tmp_path / 'bader'}]" in out
+    assert "To run them: install the bader program" in out
+    assert "cite G. Pizzi et al." in out
+    _, quick, _ = run(capsys, "codes", "--no-version")
+    assert "Wannier90: found" in quick
+    _, keys, _ = run(capsys, "config", "keys")
+    assert "codes.wannier90.bin_dir" in keys

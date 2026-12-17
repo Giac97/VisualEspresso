@@ -129,14 +129,25 @@ def tail_text(path: Path, size: int = 65536) -> str:
         return ""
 
 
-def final_state(workdir: Path, returncode: int | None, output: str = OUTPUT_NAME) -> JobState:
-    """``done`` when the program exited 0, printed JOB DONE (every QE program does) and wrote no
-    CRASH file; else ``failed``."""
+def final_state(
+    workdir: Path, returncode: int | None, output: str = OUTPUT_NAME, program: str = "pw.x"
+) -> JobState:
+    """``done`` when ``program`` exited 0, wrote none of its failure files and printed its
+    success marker (QE programs: ``JOB DONE`` on stdout, no ``CRASH``; core.codes.registry);
+    else ``failed``."""
+    from pwgui.core.codes.registry import program as convention
+
     workdir = Path(workdir)
-    done = "JOB DONE" in tail_text(workdir / output)
-    if returncode == 0 and done and not (workdir / "CRASH").exists():
+    rules = convention(program)
+    if returncode != 0 or any(any(workdir.glob(g)) for g in rules.fail_files):
+        return "failed"
+    if rules.done_marker is None:
         return "done"
-    return "failed"
+    if rules.log is None:
+        logs = [workdir / output]
+    else:
+        logs = sorted(workdir.glob(rules.log), key=lambda p: p.stat().st_mtime)[-1:]
+    return "done" if logs and rules.done_marker in tail_text(logs[0]) else "failed"
 
 
 def now() -> float:

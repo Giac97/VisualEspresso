@@ -16,5 +16,5 @@
 cd "$${SLURM_SUBMIT_DIR:-.}"
 # run.sh runs every step in order; the programs come from PATH, the ranks from srun.
 export OMP_NUM_THREADS=$${SLURM_CPUS_PER_TASK:-1}
-BIN= PW=pw.x DOS=dos.x PROJWFC=projwfc.x PP=pp.x \
+BIN= ${program_names} \
     MPIRUN=srun NPFLAG=-n NP=$${SLURM_NTASKS:-${nprocs}} NK=${npool} bash run.sh

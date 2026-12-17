@@ -580,7 +580,8 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - **Convergence thresholds per precision level;** fits in core with numpy.
     - **One-shot hp.x U** by default (self-consistent U optional; no V). As built
       (2026-12-16): U is a property of an SCF; self-consistent U is not built yet (M5.md WP5).
-    - **External codes are found, never installed.** Environ only if a release supports QE 7.5
+    - **External codes are found, never installed.** As built (2026-12-16): a missing
+      program leaves its property available for decks (export only), never disabled. Environ only if a release supports QE 7.5
       (else M6); critic2 left out, Bader covers charges.
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

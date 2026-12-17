@@ -22,7 +22,7 @@ Running
 -------
 run.sh runs the steps in order. A step whose parent failed is skipped; the other branches still
 run. bands and nscf steps start from a copy of their parent's outdir without the wavefunctions,
-so branches never overwrite each other. dos.x always runs on one process.
+so branches never overwrite each other.${serial_note}
 
 run.sh defaults to the settings of the exporting machine:
 ${program_lines}

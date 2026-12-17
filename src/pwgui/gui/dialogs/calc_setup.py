@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config
+from pwgui.core.codes.detect import missing_programs
 from pwgui.core.qe import dipole
 from pwgui.core.qe.families import (
     FAMILIES,
@@ -117,6 +118,7 @@ from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import (
     plan_from_options,
+    properties_missing_programs,
     step_properties,
     unavailable_properties,
 )
@@ -312,6 +314,9 @@ class CalculationSetupDialog(QDialog):
             library = PseudoLibrary(config.effective_pseudo_dirs(), cache=default_cache_path())
             library.refresh()
         self.library = library
+        #: properties whose programs are not installed here (found once: file checks); they
+        #: stay available for decks, and Run says what is missing
+        self._missing_programs = properties_missing_programs(config)
         self.current_issues: list[Issue] = []
         #: each step's input as last rendered (empty without properties)
         self.rendered: dict[str, RenderedStep] = {}
@@ -2028,8 +2033,12 @@ class CalculationSetupDialog(QDialog):
             reason = unavailable.get(prop)
             check.setEnabled(reason is None)
             note = self._unavailable_labels[prop]
-            note.setText(f"Not available: {reason}" if reason else "")
-            note.setVisible(reason is not None)
+            missing = self._missing_programs.get(prop)
+            if reason is not None:
+                note.setText(f"Not available: {reason}")
+            elif missing is not None:  # a deck can still run it elsewhere (decision D8)
+                note.setText(f"Export only: {missing}")
+            note.setVisible(reason is not None or missing is not None)
         self._on_properties_changed()
         self._show_path()
         self._show_q_mesh()
@@ -2120,12 +2129,9 @@ class CalculationSetupDialog(QDialog):
         if self.target.currentData() != "local":
             return "Run on is set to export only."
         programs = ["pw.x", *sorted({r.step.program for r in self.rendered.values()} - {"pw.x"})]
-        for program in programs:
-            if self.config.find_executable(program) is None:
-                return (
-                    f"{program} was not found: set the QE directory in Preferences → Quantum "
-                    "ESPRESSO."
-                )
+        missing = missing_programs(self.config, programs)
+        if missing:
+            return " ".join(missing.values()) + " Export a deck to run it elsewhere."
         if has_errors(self.current_issues):
             return "Fix the errors listed under Issues first."
         return None
