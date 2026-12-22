@@ -150,6 +150,11 @@ def fake_qe(tmp_path) -> Path:
     pw.x ``calculation`` (``nscf``) or a program (``dos.x``). pw.x ``bands``/``nscf`` runs fail
     without their parent's charge density.
 
+    Wannier90 (M5 WP7): fake ``pw2wannier90.x`` needs ``<seed>.nnkp`` and writes ``.mmn``,
+    ``.amn`` and ``.eig``; ``wannier90.x -pp`` writes ``.nnkp``; a run needs those three files.
+    Both replay ``PWGUI_FAKE_STEPS`` like the QE programs (wannier90.x prints
+    ``<step>/wannier90.out``).
+
     Other codes: ``wannier90.x``/``postw90.x`` print a version for ``-v`` and log ``All done``
     to ``<seed>.wout`` (``PWGUI_FAKE_FAIL`` names them: an error that still exits 0, as
     Wannier90 does); ``bader`` and ``btp2`` only exist.
@@ -216,7 +221,7 @@ echo "     JOB DONE."
     )
     _script(d / "prterun", "exit 0\n")
     hp_dat = DATA / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
-    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x"):
+    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x", "pw2wannier90.x"):
         _script(
             d / program,
             f"""prog={program}
@@ -225,8 +230,12 @@ input="$2"
 test -f "$input" || {{ echo "no input $input" >&2; exit 3; }}
 if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
+if [ "$prog" = pw2wannier90.x ]; then touch pwgui.mmn pwgui.amn pwgui.eig; fi
 {replay_steps(program.removesuffix(".x") + ".out")}
 echo "     Program $prog v.7.5 starts on"
+if [ "$prog" = pw2wannier90.x ]; then
+  test -f pwgui.nnkp || {{ echo "no pwgui.nnkp" >&2; exit 7; }}
+fi
 outdir=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$input")
 test -f "$outdir/pwgui.save/data-file-schema.xml" || {{ echo "no data in $outdir" >&2; exit 4; }}
 for f in $(sed -n "s/^ *\\(fildos\\|filband\\|fileout\\) *= *'\\(.*\\)'.*/\\2/p" "$input"); do
@@ -254,6 +263,22 @@ for seed in "$@"; do :; done
 test -f "$seed.win" || {{ echo " Exiting.......  no $seed.win"; exit 0; }}
 if [ "$PWGUI_FAKE_FAIL" = {program} ]; then
   printf ' Exiting.......\n fake error\n' > "$seed.wout"; exit 0
+fi
+if [ -n "$PWGUI_FAKE_STEPS" ]; then
+  src="$PWGUI_FAKE_STEPS/$(basename "$PWD")"
+  test -f "$src/wannier90.out" || {{ echo "no recorded step in $src" >&2; exit 6; }}
+  (cd "$src" && find . -type f ! -name '*.win' ! -name wannier90.out) | while IFS= read -r f; do
+    cp "$src/$f" "$f"
+  done
+  cat "$src/wannier90.out"; exit 0
+fi
+case " $* " in *" -pp "*)
+  echo " Exiting... $seed.nnkp written." > "$seed.wout"; echo fake > "$seed.nnkp"; exit 0 ;;
+esac
+if [ "{program}" = wannier90.x ]; then
+  for f in mmn amn eig; do
+    test -f "$seed.$f" || {{ echo " Exiting.......  no $seed.$f" > "$seed.wout"; exit 0; }}
+  done
 fi
 echo " {done}" > "$seed.wout"
 """,

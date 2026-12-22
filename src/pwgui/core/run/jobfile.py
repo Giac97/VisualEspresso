@@ -133,24 +133,30 @@ def tail_text(path: Path, size: int = 65536) -> str:
 
 
 def final_state(
-    workdir: Path, returncode: int | None, output: str = OUTPUT_NAME, program: str = "pw.x"
+    workdir: Path,
+    returncode: int | None,
+    output: str = OUTPUT_NAME,
+    program: str = "pw.x",
+    marker: str | None = None,
 ) -> JobState:
     """``done`` when ``program`` exited 0, wrote none of its failure files and printed its
-    success marker (QE programs: ``JOB DONE`` on stdout, no ``CRASH``; core.codes.registry);
-    else ``failed``."""
+    success marker (QE programs: ``JOB DONE`` on stdout, no ``CRASH``; core.codes.registry;
+    ``marker`` replaces the program's, for a mode of it such as ``wannier90.x -pp``); else
+    ``failed``."""
     from pwgui.core.codes.registry import program as convention
 
     workdir = Path(workdir)
     rules = convention(program)
     if returncode != 0 or any(any(workdir.glob(g)) for g in rules.fail_files):
         return "failed"
-    if rules.done_marker is None:
+    done_marker = marker or rules.done_marker
+    if done_marker is None:
         return "done"
     if rules.log is None:
         logs = [workdir / output]
     else:
         logs = sorted(workdir.glob(rules.log), key=lambda p: p.stat().st_mtime)[-1:]
-    return "done" if logs and rules.done_marker in tail_text(logs[0]) else "failed"
+    return "done" if logs and done_marker in tail_text(logs[0]) else "failed"
 
 
 def now() -> float:

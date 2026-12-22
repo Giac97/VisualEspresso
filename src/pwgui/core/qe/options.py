@@ -59,8 +59,17 @@ CellFreedom = Literal["all", "ibrav", "shape", "volume", "2Dxy"]
 DipoleMode = Literal["auto", "on", "off"]
 DIPOLE_MODES: tuple[str, ...] = ("auto", "on", "off")
 Property = Literal[
-    "bands", "dos", "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u"
+    "bands",
+    "dos",
+    "pdos",
+    "charge_density",
+    "spin_density",
+    "elf",
+    "work_function",
+    "hubbard_u",
+    "wannier",
 ]
+WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 #: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
 StudyKind = Literal["convergence", "eos", "elastic"]
@@ -170,6 +179,16 @@ class PostOptions:
     #: hp.x (Hubbard U): q-point spacing (Å⁻¹ with 2π) and its conv_thr_chi
     hp_q_spacing: float = hp.DEFAULT_Q_SPACING
     hp_conv_thr_chi: float = hp.DEFAULT_CONV_THR_CHI
+    #: Wannier90 (core.qe.wannier): "auto" is SCDM "isolated" for fixed occupations, else "erfc";
+    #: "projections" takes ``wannier_projections`` (Wannier90's projection lines) instead of SCDM
+    wannier_mode: WannierMode = "auto"
+    wannier_num_wann: int | None = None  # None: occupied bands (isolated) or the PP_CHI count
+    wannier_kspacing: float = 0.4  # Å⁻¹ incl. 2π: the full uniform mesh of the nscf run
+    wannier_mu_ev: float = 0.0  # erfc: scdm_mu above the Fermi energy (eV)
+    wannier_sigma_ev: float = 2.0  # erfc: scdm_sigma (eV)
+    wannier_projections: tuple[str, ...] = ()
+    #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
+    wannier_win: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -563,6 +582,26 @@ def build_nscf(scf: PwCalculation, post: PostOptions | None = None) -> PwCalcula
     return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
 
 
+def build_bands_at(scf: PwCalculation, kpoints: KList, nbnd: int) -> PwCalculation:
+    """A pw.x ``bands`` run at the explicit points ``kpoints`` (no path: eigenvalues only) with
+    ``nbnd`` bands, after ``scf``."""
+    params = _non_scf(scf, "bands", kpoints, PostOptions(nbnd=nbnd))
+    return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
+
+
+def build_wannier_nscf(scf: PwCalculation, kpoints: KList, nbnd: int, exact: bool) -> PwCalculation:
+    """The pw.x ``nscf`` run behind Wannier90: the explicit full uniform mesh ``kpoints``
+    without symmetry (pw2wannier90 needs every k-point of the mesh, in Wannier90's order) and
+    ``nbnd`` bands (``exact``: exactly that many, for isolated bands)."""
+    params = _non_scf(scf, "nscf", kpoints, PostOptions(nbnd=nbnd))
+    system = params["system"]
+    if exact:
+        system["nbnd"] = nbnd
+    system["nosym"] = True
+    system["noinv"] = True
+    return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
+
+
 def same_kpoints(a: KPoints, b: KPoints) -> bool:
     """Equal k-point specifications (KList compares by value here)."""
     if isinstance(a, KList) and isinstance(b, KList):
@@ -869,8 +908,10 @@ __all__ = [
     "StudyKind",
     "bands_with_empty",
     "build_bands",
+    "build_bands_at",
     "build_nscf",
     "build_pw",
+    "build_wannier_nscf",
     "cutoffs",
     "dipole_wanted",
     "irreducible_kpoints",

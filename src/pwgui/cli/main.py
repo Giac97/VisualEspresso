@@ -172,7 +172,33 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LIST",
         help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
         "bands, dos, pdos, density, spin, elf, workfunction, hubbard (U of the --hubbard "
-        "manifolds by linear response, hp.x)",
+        "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections)",
+    )
+    properties.add_argument(
+        "--wannier-mode",
+        choices=["auto", "isolated", "erfc", "projections"],
+        default="auto",
+        help="wannier: SCDM for isolated bands (insulators) or entangled bands, or explicit "
+        "--wannier-projections (auto: isolated with fixed occupations, else erfc)",
+    )
+    properties.add_argument(
+        "--wannier-num-wann",
+        type=int,
+        metavar="N",
+        help="wannier: number of Wannier functions (default: the occupied bands, or the "
+        "pseudopotentials' atomic wavefunctions for entangled bands)",
+    )
+    properties.add_argument(
+        "--wannier-kspacing",
+        type=float,
+        default=0.4,
+        metavar="D",
+        help="wannier: spacing of the full uniform k-mesh in 1/Å incl. 2π (0.4)",
+    )
+    properties.add_argument(
+        "--wannier-projections",
+        metavar="LIST",
+        help="wannier: projections in Wannier90 syntax, separated by ';' (Si:sp3; O:p)",
     )
     properties.add_argument(
         "--q-spacing",
@@ -1162,7 +1188,17 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         return plan_study(calc, _calc_options_for_study(args), name)
     from pwgui.core.qe.options import PostOptions
 
-    post = PostOptions(hp_q_spacing=args.q_spacing, hp_conv_thr_chi=args.conv_thr_chi)
+    projections = tuple(s.strip() for s in (args.wannier_projections or "").split(";") if s.strip())
+    post = PostOptions(
+        hp_q_spacing=args.q_spacing,
+        hp_conv_thr_chi=args.conv_thr_chi,
+        wannier_mode="projections"
+        if projections and args.wannier_mode == "auto"
+        else args.wannier_mode,
+        wannier_num_wann=args.wannier_num_wann,
+        wannier_kspacing=args.wannier_kspacing,
+        wannier_projections=projections,
+    )
     return plan_workflow(calc, parse_properties(args.properties), post, name=name)
 
 

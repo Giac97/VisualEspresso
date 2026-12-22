@@ -131,12 +131,25 @@ def export_workflow_deck(
     is refused (ExportError). Raises ValidationError when a step has error-level issues,
     unless ``force``."""
     from pwgui.core.run.workflow import STEPS_DIR
-    from pwgui.core.workflow.render import KPATH_FILE, render_all
+    from pwgui.core.workflow.render import KPATH_FILE, WANNIER_KINDS, render_all
+
+    # the comparison with the DFT bands runs at Wannier90's interpolation points, which exist
+    # only after it ran: PWGui adds that step when it runs the workflow, a deck leaves it out
+    workflow = dataclasses.replace(
+        workflow, steps=tuple(s for s in workflow.steps if not s.options.get("wannier_compare"))
+    )
 
     dest = Path(dest)
     spec = run_spec or RunSpec()
     cfg = config or Config()
-    if any(r.provisional for r in render_all(workflow).values()):
+    waiting = render_all(workflow)
+    if any(r.provisional and r.step.kind in WANNIER_KINDS for r in waiting.values()):
+        raise ExportError(
+            "The Wannier90 steps of this workflow need the Fermi energy of the SCF run (SCDM "
+            "'erfc' projections) or a relaxed structure, which a deck cannot know before it "
+            "runs. Use the 'isolated' or 'projections' mode, or run the workflow in PWGui."
+        )
+    if any(r.provisional for r in waiting.values()):
         raise ExportError(
             f"Workflow {workflow.name!r} starts with a relaxation: its later steps need the "
             "relaxed structure, which is only known after the run. Export after the "
@@ -268,7 +281,10 @@ def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
     blocks: list[str] = []
     for i, step in enumerate(workflow.steps):
         rules = program_rules(step.program)
-        arguments = [rules.input_flag, step.input_name] if rules.input_flag else []
+        arguments = [
+            *step.arguments,
+            *([rules.input_flag, step.input_name] if rules.input_flag else []),
+        ]
         fields = [
             "run_step",
             q(step.name),
@@ -276,7 +292,7 @@ def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
             q(step.output_name),
             "1" if rules.mpi else "0",
             "1" if rules.pools else "0",
-            q(rules.done_marker or ""),
+            q(step.done_marker or rules.done_marker or ""),
             q(rules.log or ""),
             q(" ".join(rules.fail_files)),
             *(q(a) for a in arguments),
@@ -286,6 +302,9 @@ def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
         if r.copy_from is not None and r.calculation is not None:
             outdir = str(r.calculation.get("control", "outdir", DEFAULT_OUTDIR))
             run = f"copy_outdir {q(r.copy_from)} {q(step.name)} {q(outdir)} && {run}"
+        for source, filename in r.copy_files:  # Wannier90 steps read their predecessors' files
+            src, dst = f"steps/{source}/{filename}", f"steps/{step.name}/{filename}"
+            run = f"cp {q(src)} {q(dst)} && {run}"
         what = f"# {step.name}: {step.program} ({step.kind})"
         if step.parent is None:
             blocks.append(f"{what}\nok{i}=0\nif {run}; then ok{i}=1; else failed=1; fi")

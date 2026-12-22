@@ -24,7 +24,9 @@ import numpy as np
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
 from pwgui.core.qe.hp import read_hubbard_parameters
 from pwgui.core.qe.kpath import KPath
+from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
+from pwgui.core.qe.wannier import WannierError, read_band_dat, read_wout
 from pwgui.core.structure.model import element_of_kind
 from pwgui.core.workflow.model import Step
 from pwgui.core.workflow.render import KPATH_FILE
@@ -138,6 +140,8 @@ def analyze_step(
         return _pp(stepdir, step, steps, entries)
     if step.kind == "hp":
         return _hp(stepdir)
+    if step.kind == "w90":
+        return _wannier(stepdir)
     return None
 
 
@@ -180,6 +184,36 @@ def _bands(stepdir: Path, entry: Mapping[str, Any] | None) -> dict[str, Any]:
             cbm_label=bands.label_at(edges.cbm_k) if edges.cbm_k is not None else None,
         )
     return summary
+
+
+def _wannier(stepdir: Path) -> dict[str, Any]:
+    result = read_wout(stepdir / f"{WANNIER_SEEDNAME}.wout")
+    arrays: dict[str, Any] = {
+        "centres": result.centres,
+        "spreads": result.spreads,
+        "iterations": result.iterations,
+        "omega_history": result.omega_history,
+        "gradient_history": result.gradient_history,
+        "omega": dict(result.omega),
+    }
+    try:
+        distance, energies, labels = read_band_dat(stepdir)
+        arrays.update(
+            band_distances=distance, band_energies_ev=energies, band_ticks=[list(t) for t in labels]
+        )
+    except WannierError:
+        pass  # no band path (bands_plot is off for a structure without one)
+    write_step_results(stepdir, "wannier", arrays)
+    return {
+        "kind": "wannier",
+        "n_wann": len(result.spreads),
+        "total_spread": result.total_spread,
+        "max_spread": float(np.max(result.spreads)),
+        "omega": dict(result.omega),
+        "iterations": int(result.iterations[-1]) if len(result.iterations) else 0,
+        "converged": result.converged,
+        "bands": "band_energies_ev" in arrays,
+    }
 
 
 def _one(stepdir: Path, pattern: str, what: str) -> Path:
@@ -374,6 +408,12 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "wannier":
+        spread = analysis.get("total_spread")
+        if spread is None:
+            return ""
+        done = "" if analysis.get("converged") else ", not converged"
+        return f"{analysis.get('n_wann')} Wannier functions, spread {spread:.2f} Å²{done}"
     if kind == "volume":
         quantity = str(analysis.get("quantity", "")).replace("_", " ")
         integral = analysis.get("integral")

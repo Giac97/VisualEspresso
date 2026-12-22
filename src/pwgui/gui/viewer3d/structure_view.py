@@ -36,6 +36,7 @@ ATOM_SCALE = 0.45  # fraction of the covalent radius drawn as a sphere
 BOND_TOLERANCE = 1.15  # bond if d < tol * (r_cov_i + r_cov_j)
 BOND_RADIUS = 0.09  # Å
 SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
+CENTRE_RADIUS = 0.18  # Å: Wannier centres are small spheres
 MEASURE_RADIUS = 1.4 * 0.09  # Å: measurement lines are tubes a little thicker than bonds
 VOLUME_ATOM_FACTOR = 0.5  # atoms shrink while isosurfaces are shown, so they don't hide them
 CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
@@ -129,9 +130,12 @@ class StructureView(QWidget):
         self.selection: list[int] = []
         #: (points (n, 3) Å, text): lines through the measured atoms' images, labelled
         self.measurement: tuple[np.ndarray, str] | None = None
+        #: (n, 3) Å: Wannier function centres drawn as small spheres (Wannier90 document)
+        self.centres: np.ndarray | None = None
         self._plotter: Any = None
         self._selection_actor: Any = None
         self._measure_actors: list[Any] = []
+        self._centre_actors: list[Any] = []
         self._press: QPoint | None = None
         #: keep the camera framed on resizes until the user rotates, pans or zooms (a view
         #: created before the layout settles would otherwise stay framed for a tiny widget)
@@ -265,6 +269,32 @@ class StructureView(QWidget):
         self._draw_measurement()
         self._plotter.render()
 
+    def set_centres(self, points: np.ndarray | None) -> None:
+        """Small spheres at ``points`` (Å, Cartesian); ``None`` removes them. The camera stays."""
+        self.centres = None if points is None else np.asarray(points, dtype=float)
+        if self._plotter is None:
+            self._update_placeholder()
+            return
+        self._draw_centres()
+        self._plotter.render()
+
+    def _draw_centres(self) -> None:
+        import pyvista as pv
+
+        p = self._plotter
+        for actor in self._centre_actors:
+            p.remove_actor(actor, render=False)
+        self._centre_actors = []
+        if self.centres is None or not len(self.centres):
+            return
+        sphere = pv.Sphere(radius=CENTRE_RADIUS, theta_resolution=20, phi_resolution=20)
+        glyphs = pv.PolyData(self.centres).glyph(geom=sphere, scale=False, orient=False)
+        self._centre_actors.append(
+            p.add_mesh(
+                glyphs, color=tokens().accent, smooth_shading=True, pickable=False, render=False
+            )
+        )
+
     def _draw_measurement(self) -> None:
         import pyvista as pv
 
@@ -362,9 +392,10 @@ class StructureView(QWidget):
         selected = f"\n{len(self.selection)} selected" if self.selection else ""
         surfaces = "".join(f"\nIsosurface {s.label}" for s in self.isosurfaces)
         measured = f"\n{self.measurement[1]}" if self.measurement is not None else ""
+        wannier = f"\n{len(self.centres)} Wannier centres" if self.centres is not None else ""
         self.placeholder.setText(
             f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}{surfaces}"
-            f"{measured}"
+            f"{measured}{wannier}"
             "\n\n3D view disabled (no OpenGL or PWGUI_NO_3D is set)."
         )
 
@@ -407,6 +438,8 @@ class StructureView(QWidget):
         self._draw_selection()
         self._measure_actors = []
         self._draw_measurement()
+        self._centre_actors = []
+        self._draw_centres()
         if reset_camera:
             self.reset_camera()
         else:

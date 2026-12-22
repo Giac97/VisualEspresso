@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Wannier document (M5 WP7): centres, spreads, convergence and the bands over the DFT
+bands, from a replayed real Si run."""
+
+import sys
+from pathlib import Path
+
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.run.local import RunSpec
+from pwgui.core.run.workflow import check_workflow, submit_workflow
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.core.workflow.wannier_data import load_wannier
+from pwgui.gui.documents.wannier import WannierDocument, deviation_text
+from pwgui.gui.main_window import MainWindow
+
+pytestmark = [
+    pytest.mark.gui,
+    pytest.mark.skipif(sys.platform == "win32", reason="the fake programs are POSIX scripts"),
+]
+DATA = Path(__file__).parents[1] / "data"
+
+
+@pytest.fixture
+def finished(fake_qe, post_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-wannier")))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = build_pw(
+        s, {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, CalcOptions(occupations="fixed")
+    )
+    wf = plan_workflow(calc, ["wannier"], PostOptions(wannier_kspacing=0.6))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    check_workflow(tmp_path / "wf")  # writes the analysis
+    return tmp_path / "wf"
+
+
+def test_document(qtbot, finished) -> None:
+    data = load_wannier(finished)
+    doc = WannierDocument(data, finished)
+    qtbot.addWidget(doc)
+    assert "4 Wannier functions" in doc.summary.text()
+    assert "total spread 6.440 Å²" in doc.summary.text()
+    assert doc.table.rowCount() == 4
+    assert doc.table.item(0, 4).text() == "1.6100"
+    xs, ys = doc.spread_plot.series()
+    assert len(xs) == 61
+    assert ys[0] > ys[-1]
+    curves = doc.band_plot.curves()
+    assert set(curves) == {"Wannier", "DFT"}
+    assert len(curves["Wannier"][0]) == 45
+    assert [t for _, t in doc.band_plot.x_ticks()][:3] == ["G", "X", "W"]
+    assert "largest deviation 337.0 meV" in doc.deviation.text()
+    assert "all bands" in deviation_text(data)
+    assert doc.view.centres is not None
+    assert len(doc.view.centres) == 4
+    doc.dispose()
+
+
+def test_main_window_opens_it(qtbot, finished) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_wannier(finished, "Si")
+    qtbot.waitUntil(lambda: bool(window.wannier_documents()), timeout=10000)
+    (doc,) = window.wannier_documents()
+    assert window.tab_title(doc) == "Wannier: Si"
+    window.close_tab(window.documents.indexOf(doc))
+    assert not window.wannier_documents()

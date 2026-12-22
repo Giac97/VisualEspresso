@@ -32,6 +32,7 @@ FILES = {
     "dos": "PP/Doc/INPUT_DOS.def",
     "projwfc": "PP/Doc/INPUT_PROJWFC.def",
     "hp": "HP/Doc/INPUT_HP.def",
+    "pw2wannier90": "PP/Doc/INPUT_pw2wannier90.def",
 }
 
 

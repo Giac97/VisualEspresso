@@ -13,6 +13,10 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 - ``hubbard_u``: SCF → ``hp.x``, U of the HUBBARD card's manifolds by linear response (M5
   WP5); without a card, of the d and f manifolds. The root then lists the Hubbard atoms
   first, seeds manifolds without a U and converges tightly (core.qe.hp.hp_root).
+- ``wannier``: SCF → ``wnscf`` (pw.x ``nscf`` on the full mesh, no symmetry) → ``w90pp``
+  (``wannier90.x -pp``) → ``pw2wan`` (``pw2wannier90.x``) → ``w90`` (``wannier90.x``): maximally
+  localized Wannier functions from SCDM projections and the interpolated bands (M5 WP7,
+  core.qe.wannier).
 """
 
 from __future__ import annotations
@@ -105,6 +109,24 @@ def plan_workflow(
                 if work_function_axis is not None:
                     options["axis"] = work_function_axis
             steps.append(Step(step_name, "pp", scf, options))
+    if "wannier" in wanted:
+        options = {"wannier": True, **_pick(post_options, "nbnd", "path_density", "path")}
+        options.update(
+            wannier_mode=post.wannier_mode,
+            wannier_kspacing=post.wannier_kspacing,
+            wannier_mu_ev=post.wannier_mu_ev,
+            wannier_sigma_ev=post.wannier_sigma_ev,
+            wannier_projections=list(post.wannier_projections),
+            wannier_win=dict(post.wannier_win),
+        )
+        if post.wannier_num_wann is not None:
+            options["wannier_num_wann"] = post.wannier_num_wann
+        steps.append(Step("wnscf", "nscf", scf, options))
+        steps.append(Step("w90pp", "w90pp", "wnscf", dict(options)))
+        steps.append(Step("pw2wan", "pw2wan", "w90pp", dict(options)))
+        steps.append(Step("w90", "w90", "pw2wan", dict(options)))
+        # DFT bands at the points Wannier90 interpolated at: the deviation is measured there
+        steps.append(Step("wbands", "bands", scf, {**options, "wannier_compare": True}))
     if "hubbard_u" in wanted:
         steps.append(
             Step(
@@ -130,9 +152,11 @@ def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "")
 def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind == "bands":
-        return ("bands",)
+        return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
     if step.kind == "nscf":
-        return ("dos", "pdos")
+        return ("wannier",) if step.options.get("wannier") else ("dos", "pdos")
+    if step.kind in ("w90pp", "pw2wan", "w90"):
+        return ("wannier",)
     if step.kind == "dos":
         return ("dos",)
     if step.kind == "projwfc":
@@ -155,6 +179,11 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         )
         return dict.fromkeys(PROPERTIES, reason)
     out: dict[Property, str] = {}
+    if int(calc.get("system", "nspin", 1) or 1) == 2 or calc.get("system", "noncolin", False):
+        out["wannier"] = (
+            "Wannier90 steps support spin-unpolarized calculations only: set Spin treatment "
+            "to none."
+        )
     noncollinear = calc.get("system", "noncolin", False) is True
     if int(calc.get("system", "nspin", 1) or 1) != 2:
         out["spin_density"] = (
@@ -180,6 +209,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "elf": ("pp.x",),
     "work_function": ("pp.x",),
     "hubbard_u": ("pw.x", "hp.x"),
+    "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
 }
 
 
@@ -207,6 +237,8 @@ ALIASES: Mapping[str, Property] = {
     "hubbard": "hubbard_u",
     "u": "hubbard_u",
     "hp": "hubbard_u",
+    "w90": "wannier",
+    "wannier90": "wannier",
 }
 
 

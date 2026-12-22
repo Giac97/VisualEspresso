@@ -12,7 +12,7 @@ results analysis.
   **M5** (convergence, EOS, elastic constants, hp.x U, code registry, then Wannier90, optics,
   Bader, BoltzTraP2, Environ; [`M5.md`](docs/implementation/M5.md)) is done up to WP6 and
   resumes after M4 with **WP6a** (ab initio atomistic thermodynamics: phase
-  diagrams of chosen structures, planned 2026-12-22), then WP7. Follow each plan's work-package order and its decisions; if the
+  diagrams of chosen structures, planned 2026-12-22), then WP7 (Wannier90: built). Follow each plan's work-package order and its decisions; if the
   implementation has to deviate, update the plan in the same change. M0–M3
   ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md)) are done,
   except the first CI run on GitHub.
@@ -32,6 +32,7 @@ pwgui run S W --properties bands,dos   # a workflow (also `export --properties`)
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
+pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -190,6 +191,26 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
   `plotter.screenshot()` for the VTK view. Keep throw-away screenshot scripts outside the repository.
+
+## Wannier90 (`core/qe/wannier.py`, M5 WP7)
+- Property `wannier` = SCF → `wnscf` (pw.x `nscf` on the explicit full mesh, `nosym`) → `w90pp`
+  (`wannier90.x -pp pwgui`) → `pw2wan` (`pw2wannier90.x`) → `w90` (`wannier90.x pwgui`). Seed name
+  `pwgui` (`post.WANNIER_SEEDNAME`). Wannier90 takes its seed name as an argument, not `-in`:
+  `Step.arguments`; `wannier90.x -pp` logs no "All done", so `Step.done_marker` is
+  `pwgui.nnkp written`. Steps copy their predecessors' files (`RenderedStep.copy_files`).
+- SCDM projections (no orbital choice): `isolated` (occupied bands, insulators) or `erfc`
+  (entangled; μ = E_F + offset, read by the supervisor after the SCF, so those steps are
+  `provisional` and a deck refuses them), or explicit `projections` (Expert). The number of
+  functions comes from `PP_CHI` (Σ(2l+1)), else it is a required setting.
+  Spin-polarized and noncollinear runs are refused (`wannier.spin`). Wannier90's k-list must be in
+  its own order (first index slowest), identical in the nscf input and the `.win`.
+- `wbands` (pw.x `bands`, `wannier_compare`) runs after `w90` at Wannier90's interpolation
+  points (`render_step(steps_dir=…)` reads `w90/<seed>_band.kpt`); it is skipped when `w90` is
+  not done and left out of decks. `load_wannier` computes the deviation inside the frozen window;
+  the document (`gui/documents/wannier.py`) shows centres (`StructureView.set_centres`), spreads
+  and bands. Dispose it (3D view).
+- Wannier90 built without MPI exits 0 on errors: success is the marker in `<seed>.wout`. The
+  results (`analysis` kind `wannier`, `results.json.gz`) are read from `.wout` and `_band.dat`.
 
 ## Phase diagrams (`core/thermo/`, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a

@@ -612,6 +612,16 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     variants); mixed methods are errors; the analysis is recomputed from the runs on load.
     Defaults E1–E5 in M5.md await the user's confirmation.
 
+36. **Wannier90 built with SCDM starting values (2026-12-22), M5 WP7.** Projections are SCDM so
+    that users choose no orbitals: `isolated` for insulators, `erfc` for entangled bands with
+    μ = E<sub>F</sub> + offset (0) and σ = 2 eV as starting values; the projectability fit of
+    Vitale et al. needs a projwfc.x run first and stays open. Each program runs in its own
+    step directory with predecessors' files copied in; the three Wannier90 steps wait for
+    the SCF's Fermi energy (a deck cannot know it, so erfc decks are refused). Spin-polarized
+    runs are refused until a per-spin-channel recipe exists. The Wannier document shows the
+    centres in 3D, the spread's convergence and the interpolated bands over DFT bands computed
+    at the same k-points (a `wbands` step), with the deviation in the frozen window.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

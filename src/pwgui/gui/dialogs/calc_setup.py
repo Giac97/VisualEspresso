@@ -158,7 +158,14 @@ PROPERTY_TEXT: dict[Property, str] = {
     "elf": "Electron localization function (cube file)",
     "work_function": "Work function of a slab (electrostatic potential, cube file)",
     "hubbard_u": "Hubbard U of the DFT+U manifolds by linear response (hp.x)",
+    "wannier": "Maximally localized Wannier functions and interpolated bands (Wannier90)",
 }
+WANNIER_MODES = [
+    ("auto", "Automatic: isolated bands of an insulator, else entangled"),
+    ("isolated", "SCDM, isolated valence bands (insulators)"),
+    ("erfc", "SCDM, entangled bands (erfc weight at the Fermi energy)"),
+    ("projections", "Explicit projections (Wannier90 syntax)"),
+]
 #: hp.x conv_thr_chi choices
 CHI_THRESHOLDS = [
     (1e-5, "1e-5 (hp.x default)"),
@@ -976,12 +983,49 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.hp_form = form
+        wannier = QGroupBox("Wannier functions")
+        column = QVBoxLayout(wannier)
+        self._property_check(column, "wannier")
+        form = QFormLayout()
+        self.w90_mode = _combo(WANNIER_MODES, self)
+        self._field(form, "Projections", self.w90_mode)
+        self.w90_num_wann = _ispin(0, 200, 0, self)
+        self.w90_num_wann.setSpecialValueText("Automatic")
+        self.w90_num_wann.setToolTip(
+            "Isolated: the occupied bands. Entangled: the atomic wavefunctions of the "
+            "pseudopotentials (PP_CHI), which most files list."
+        )
+        self._field(form, "Wannier functions", self.w90_num_wann)
+        self.w90_kspacing = _dspin(0.05, 5.0, defaults.wannier_kspacing, 0.05, 2, self)
+        self.w90_kspacing.setToolTip(
+            "Spacing of the full uniform k-mesh the overlaps are computed on (no symmetry: "
+            "the mesh is not reduced)."
+        )
+        self._field(form, "k-spacing (Å⁻¹)", self.w90_kspacing)
+        self.w90_mu = _dspin(-20.0, 20.0, defaults.wannier_mu_ev, 0.5, 2, self)
+        self._field(form, "erfc centre above E_F (eV)", self.w90_mu)
+        self.w90_sigma = _dspin(0.1, 20.0, defaults.wannier_sigma_ev, 0.5, 2, self)
+        self._field(form, "erfc width (eV)", self.w90_sigma)
+        self.w90_projections = QLineEdit(self)
+        self.w90_projections.setPlaceholderText("Si:sp3; O:p")
+        self._field(form, "Explicit projections", self.w90_projections)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "The calculation must be spin-unpolarized. PWGui runs an nscf calculation on "
+                "the full mesh, wannier90.x -pp, pw2wannier90.x and wannier90.x, with SCDM "
+                "projections (no orbitals to choose). The centre and width of the erfc weight "
+                "are starting values: check the spreads and the interpolated bands."
+            )
+        )
+        self.w90_form = form
         return self._page(
             bands,
             dos,
             densities,
             surface,
             hubbard,
+            wannier,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1449,6 +1493,7 @@ class CalculationSetupDialog(QDialog):
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
+            (self.w90_form, ("wannier",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1506,6 +1551,14 @@ class CalculationSetupDialog(QDialog):
             work_function_axis=int(axis) if axis else None,
             hp_q_spacing=self.hp_q_spacing.value(),
             hp_conv_thr_chi=float(self.hp_conv_thr_chi.currentData()),
+            wannier_mode=self.w90_mode.currentData(),
+            wannier_num_wann=self.w90_num_wann.value() or None,
+            wannier_kspacing=self.w90_kspacing.value(),
+            wannier_mu_ev=self.w90_mu.value(),
+            wannier_sigma_ev=self.w90_sigma.value(),
+            wannier_projections=tuple(
+                s.strip() for s in self.w90_projections.text().split(";") if s.strip()
+            ),
         )
 
     def workflow(self) -> Workflow | None:
@@ -1707,6 +1760,12 @@ class CalculationSetupDialog(QDialog):
         if self.hp_conv_thr_chi.findData(post.hp_conv_thr_chi) < 0:
             self.hp_conv_thr_chi.addItem(f"{post.hp_conv_thr_chi:g}", post.hp_conv_thr_chi)
         self._select(self.hp_conv_thr_chi, post.hp_conv_thr_chi)
+        self._select(self.w90_mode, post.wannier_mode)
+        self.w90_num_wann.setValue(post.wannier_num_wann or 0)
+        self.w90_kspacing.setValue(post.wannier_kspacing)
+        self.w90_mu.setValue(post.wannier_mu_ev)
+        self.w90_sigma.setValue(post.wannier_sigma_ev)
+        self.w90_projections.setText("; ".join(post.wannier_projections))
         for prop, check in self.property_checks.items():
             check.setChecked(prop in options.properties)
         self.overrides = {}

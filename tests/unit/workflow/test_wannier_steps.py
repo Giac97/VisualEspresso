@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Wannier90 property (M5 WP7): steps, inputs, runs with the fake programs, analysis and
+deck export."""
+
+import sys
+from pathlib import Path
+
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.run.export import ExportError, export_workflow_deck
+from pwgui.core.run.local import RunSpec
+from pwgui.core.run.workflow import check_workflow, submit_workflow
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.analysis import analysis_summary, load_step_results
+from pwgui.core.workflow.recipes import (
+    parse_properties,
+    plan_workflow,
+    properties_missing_programs,
+    step_properties,
+    unavailable_properties,
+)
+from pwgui.core.workflow.render import render_all, render_step
+
+DATA = Path(__file__).parents[2] / "data"
+PAW = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+
+
+@pytest.fixture(scope="module")
+def lib() -> PseudoLibrary:
+    library = PseudoLibrary([DATA / "pseudos"])
+    library.refresh()
+    return library
+
+
+def si_calc(lib, **options):
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    return build_pw(s, {"Si": lib.get(PAW)}, CalcOptions(**options))
+
+
+def insulator(lib, post: PostOptions | None = None):
+    calc = si_calc(lib, occupations="fixed")
+    return plan_workflow(calc, ["wannier"], post or PostOptions(wannier_kspacing=0.6))
+
+
+def test_the_recipe_is_five_steps_below_the_scf(lib) -> None:
+    wf = insulator(lib)
+    assert [(s.name, s.kind, s.parent) for s in wf.steps] == [
+        ("scf", "pw", None),
+        ("wnscf", "nscf", "scf"),
+        ("w90pp", "w90pp", "wnscf"),
+        ("pw2wan", "pw2wan", "w90pp"),
+        ("w90", "w90", "pw2wan"),
+        ("wbands", "bands", "scf"),  # DFT bands where Wannier90 interpolated, after it ran
+    ]
+    assert [s.program for s in wf.steps[1:]] == [
+        "pw.x",
+        "wannier90.x",
+        "pw2wannier90.x",
+        "wannier90.x",
+        "pw.x",
+    ]
+    assert wf.step("w90pp").arguments == ("-pp", "pwgui")
+    assert wf.step("w90").arguments == ("pwgui",)
+    assert wf.step("w90pp").done_marker == "pwgui.nnkp written"
+    assert wf.step("w90").done_marker is None
+    assert wf.step("pw2wan").input_name == "pw2wannier90.in"
+    assert wf.step("w90").input_name == "pwgui.win"
+    assert all(step_properties(s) == ("wannier",) for s in wf.steps[1:])
+    # DOS and Wannier90 do not share the nscf run: the mesh and symmetry differ
+    both = plan_workflow(si_calc(lib, occupations="fixed"), ["dos", "wannier"], PostOptions())
+    assert [s.name for s in both.steps if s.kind == "nscf"] == ["nscf", "wnscf"]
+    assert step_properties(both.step("nscf")) == ("dos", "pdos")
+    # the plan survives its JSON form
+    from pwgui.core.workflow.model import Workflow
+
+    again = Workflow.from_dict(wf.to_dict())
+    assert [s.to_dict() for s in again.steps] == [s.to_dict() for s in wf.steps]
+
+
+def test_property_names_and_availability(lib) -> None:
+    assert parse_properties("w90, bands") == ["wannier", "bands"]
+    assert "wannier" not in unavailable_properties(si_calc(lib))
+    assert "Spin treatment" in unavailable_properties(si_calc(lib, spin="collinear"))["wannier"]
+    missing = properties_missing_programs(Config(qe_bin_dir=Path("/nonexistent")))
+    assert "wannier" in missing
+
+
+def test_inputs(lib) -> None:
+    rendered = render_all(insulator(lib))
+    assert all(r.ok for r in rendered.values()), {n: r.issues for n, r in rendered.items()}
+    nscf = rendered["wnscf"].text
+    assert nscf is not None
+    assert "nosym = .true." in nscf
+    assert "calculation = 'nscf'" in nscf
+    assert rendered["wnscf"].copy_from == "scf"
+    win = rendered["w90pp"].text
+    assert win is not None
+    assert "num_wann = 4" in win
+    assert "mp_grid = 4 4 4" in win
+    assert rendered["w90"].text == win
+    assert rendered["w90pp"].copy_files == ()
+    pw2wan = rendered["pw2wan"].text
+    assert pw2wan is not None
+    assert "seedname = 'pwgui'" in pw2wan
+    assert "outdir = '../wnscf/out'" in pw2wan
+    assert "scdm_entanglement = 'isolated'" in pw2wan
+    assert rendered["pw2wan"].copy_files == (("w90pp", "pwgui.nnkp"),)
+    assert rendered["w90"].copy_files == (
+        ("pw2wan", "pwgui.mmn"),
+        ("pw2wan", "pwgui.amn"),
+        ("pw2wan", "pwgui.eig"),
+    )
+    # the comparison waits for Wannier90's interpolation points
+    assert [n for n, r in rendered.items() if r.provisional] == ["wbands"]
+
+
+def test_the_comparison_run_uses_wannier90s_points(lib, post_run) -> None:
+    from pwgui.core.qe.wannier import read_band_kpoints
+
+    steps = post_run("si-wannier")
+    points = read_band_kpoints(steps / "w90" / "pwgui_band.kpt")
+    rendered = render_step(insulator(lib), "wbands", steps_dir=steps)
+    assert not rendered.provisional
+    assert rendered.text is not None
+    assert "calculation = 'bands'" in rendered.text
+    lines = rendered.text.splitlines()
+    assert lines[lines.index("K_POINTS crystal") + 1].strip() == str(len(points))
+    assert rendered.copy_from == "scf"
+    assert "nbnd = 4" in rendered.text
+    assert "nosym" not in rendered.text  # not a Wannier mesh: the points are a path
+
+
+def test_erfc_waits_for_the_fermi_energy(lib) -> None:
+    wf = plan_workflow(
+        si_calc(lib, occupations="smearing"),
+        ["wannier"],
+        PostOptions(wannier_num_wann=8, wannier_kspacing=0.6),
+    )
+    rendered = render_all(wf)
+    assert [n for n, r in rendered.items() if r.provisional] == [
+        "w90pp",
+        "pw2wan",
+        "w90",
+        "wbands",
+    ]
+    known = render_step(wf, "pw2wan", fermi={"scf": 6.25})
+    assert not known.provisional
+    assert known.text is not None
+    assert "scdm_mu = 6.25" in known.text
+    assert "dis_froz_max = 6.25" in str(render_step(wf, "w90", fermi={"scf": 6.25}).text)
+
+
+def test_errors_stop_the_steps_and_name_the_cause(lib) -> None:
+    wf = plan_workflow(si_calc(lib, occupations="smearing"), ["wannier"], PostOptions())
+    rendered = render_all(wf)
+    assert rendered["wnscf"].text is None
+    assert {i.code for i in rendered["wnscf"].issues} == {"wannier.num_wann"}
+    assert rendered["w90pp"].text is None
+
+
+@posix
+def test_run_with_the_fake_programs(lib, fake_qe, tmp_path) -> None:
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(insulator(lib), tmp_path / "wf", cfg, RunSpec(nprocs=2))
+    assert job.wait(timeout_s=60) == "done"
+    assert set(job.step_states().values()) == {"done"}
+    steps = tmp_path / "wf" / "steps"
+    assert (steps / "w90pp" / "pwgui.nnkp").is_file()
+    assert (steps / "pw2wan" / "pwgui.nnkp").is_file()  # copied from w90pp
+    assert (steps / "w90" / "pwgui.mmn").is_file()  # copied from pw2wan
+    commands = {s: e["command"] for s, e in job.info()["steps"].items()}
+    assert commands["w90pp"][-2:] == ["-pp", "pwgui"]
+    assert commands["w90"][-1] == "pwgui"
+    assert "-in" not in commands["w90"]  # Wannier90 takes its seed name, not -in
+    assert commands["pw2wan"][-2:] == ["-in", "pw2wannier90.in"]
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    # the fake log has no Final State: the analysis says so instead of raising
+    assert "did not finish" in str(check.outcomes["w90"].analysis_error)
+
+
+@posix
+def test_a_failing_wannier90_run_skips_the_rest(lib, fake_qe, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "wannier90.x")
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(insulator(lib), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "failed"
+    assert job.step_states() == {
+        "scf": "done",
+        "wnscf": "done",
+        "w90pp": "failed",
+        "pw2wan": "skipped",
+        "w90": "skipped",
+        "wbands": "skipped",
+    }
+
+
+@posix
+def test_the_analysis_of_a_real_run(lib, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-wannier")))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(insulator(lib), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    outcome = check.outcomes["w90"]
+    assert outcome.analysis_error is None
+    summary = outcome.analysis
+    assert summary is not None
+    assert summary["kind"] == "wannier"
+    assert summary["n_wann"] == 4
+    assert summary["total_spread"] == pytest.approx(6.440011687, abs=1e-6)
+    assert summary["max_spread"] == pytest.approx(1.61, abs=1e-3)
+    assert summary["converged"]
+    assert summary["bands"]
+    assert analysis_summary(summary) == "4 Wannier functions, spread 6.44 Å²"
+    data = load_step_results(job.step_dir("w90"))
+    assert data["kind"] == "wannier"
+    assert len(data["centres"]) == 4
+    assert len(data["band_energies_ev"]) == 45
+    assert len(data["omega_history"]) == len(data["iterations"]) == 61
+    assert [t[0] for t in data["band_ticks"]][:3] == ["G", "X", "W"]
+
+    from pwgui.core.workflow.wannier_data import load_wannier
+
+    loaded = load_wannier(tmp_path / "wf")
+    assert loaded.error == ""
+    assert loaded.deviation_error == ""
+    assert loaded.summary["n_wann"] == 4
+    assert loaded.dft_energies_ev is not None
+    assert loaded.dft_energies_ev.shape == (45, 4)
+    assert loaded.deviation is not None
+    assert loaded.deviation.bands == 4
+    assert loaded.deviation.window_max_ev is None  # isolated bands: no frozen window
+    assert loaded.deviation.max_ev == pytest.approx(0.337027, abs=1e-5)  # a coarse 4×4×4 mesh
+
+
+def test_the_deck_runs_each_step_with_its_arguments(lib, tmp_path) -> None:
+    deck = export_workflow_deck(insulator(lib), tmp_path / "deck", config=Config())
+    script = (deck / "run.sh").read_text()
+    assert "run_step w90pp" in script
+    assert "-pp pwgui" in script
+    assert "'pwgui.nnkp written'" in script or "pwgui.nnkp\\ written" in script
+    assert "cp steps/w90pp/pwgui.nnkp steps/pw2wan/pwgui.nnkp" in script
+    assert "cp steps/pw2wan/pwgui.mmn steps/w90/pwgui.mmn" in script
+    assert (deck / "steps" / "w90" / "pwgui.win").is_file()
+    assert (deck / "steps" / "pw2wan" / "pw2wannier90.in").is_file()
+    assert (deck / "job.slurm").is_file()
+    assert not (deck / "steps" / "wbands").exists()  # only PWGui can add that comparison
+
+
+def test_a_deck_cannot_know_the_fermi_energy(lib, tmp_path) -> None:
+    wf = plan_workflow(
+        si_calc(lib, occupations="smearing"), ["wannier"], PostOptions(wannier_num_wann=8)
+    )
+    with pytest.raises(ExportError, match="Fermi energy"):
+        export_workflow_deck(wf, tmp_path / "deck", config=Config())
+
+
+def test_band_deviation_inside_the_frozen_window() -> None:
+    import numpy as np
+
+    from pwgui.core.workflow.wannier_data import band_deviation
+
+    dft = np.array([[0.0, 5.0, 9.0], [1.0, 6.0, 9.5]])
+    wannier = dft + np.array([[0.01, -0.02, 3.0], [0.0, 0.04, 3.0]])
+    inside = band_deviation(wannier, dft, froz_max_ev=7.0)
+    assert (inside.bands, inside.window_max_ev) == (2, 7.0)
+    assert inside.max_ev == pytest.approx(0.04)
+    assert inside.rms_ev == pytest.approx(np.sqrt((0.01**2 + 0.02**2 + 0.04**2) / 4))
+    assert band_deviation(wannier, dft, None).max_ev == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="k-points"):
+        band_deviation(wannier[:1], dft, None)
+    with pytest.raises(ValueError, match="window"):
+        band_deviation(wannier, dft, froz_max_ev=-5.0)

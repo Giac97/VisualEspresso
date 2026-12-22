@@ -309,3 +309,41 @@ def test_sections_scroll_instead_of_growing_the_dialog(dialog) -> None:
     assert dialog.minimumSizeHint().height() < 600
     dialog.show_properties(["bands"])  # a field still leads to its section
     assert dialog.nav.currentItem().text() == "Properties"
+
+
+def test_wannier_property(dialog) -> None:
+    check = dialog.property_checks["wannier"]
+    assert check.isEnabled()
+    assert not dialog.w90_mode.isEnabled()  # settings of an unticked property
+    dialog._select(dialog.occupations, "fixed")  # an insulator: isolated SCDM on 4 bands
+    tick(dialog, "wannier")
+    assert dialog.w90_mode.isEnabled()
+    assert tabs(dialog) == ["scf", "wnscf", "w90pp", "pw2wan", "w90", "wbands"]
+    assert "num_wann = 4" in dialog.rendered["w90pp"].text
+    assert "scdm_entanglement = 'isolated'" in dialog.rendered["pw2wan"].text
+    assert "nosym = .true." in dialog.rendered["wnscf"].text
+    dialog.w90_kspacing.setValue(0.8)
+    dialog.w90_projections.setText("Si:sp3; Si:s")
+    dialog._select(dialog.w90_mode, "projections")
+    dialog.w90_num_wann.setValue(4)
+    dialog.refresh()
+    post = dialog.options().post
+    assert (post.wannier_mode, post.wannier_kspacing, post.wannier_num_wann) == (
+        "projections",
+        0.8,
+        4,
+    )
+    assert post.wannier_projections == ("Si:sp3", "Si:s")
+    assert "begin projections\nSi:sp3\nSi:s\nend projections" in dialog.rendered["w90pp"].text
+    # set_options is the inverse
+    dialog.set_options(dataclasses.replace(dialog.options(), properties=("wannier",), post=post))
+    assert dialog.w90_projections.text() == "Si:sp3; Si:s"
+    assert dialog.w90_num_wann.value() == 4
+
+
+def test_wannier_needs_an_unpolarized_calculation(dialog) -> None:
+    dialog._select(dialog.spin, "collinear")
+    dialog.refresh()
+    check = dialog.property_checks["wannier"]
+    assert not check.isEnabled()
+    assert "Spin treatment" in dialog._unavailable_labels["wannier"].text()

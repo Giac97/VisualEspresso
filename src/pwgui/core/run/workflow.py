@@ -115,7 +115,9 @@ def submit_workflow(
         shutil.rmtree(workdir / STEPS_DIR)
     steps: dict[str, dict[str, Any]] = {}
     for step in workflow.steps:
-        command = build_command(cfg, step.program, step_spec(step, spec), step.input_name)
+        command = build_command(
+            cfg, step.program, step_spec(step, spec), step.input_name, step.arguments
+        )
         entry: dict[str, Any] = {
             "state": "pending",
             "kind": step.kind,
@@ -352,6 +354,7 @@ def supervise_workflow(
     """Run every step of the workflow in ``workdir`` (called by the supervisor process)."""
     from pwgui.core.qe.results import read_pw_xml
     from pwgui.core.run.supervisor import execute
+    from pwgui.core.workflow.analysis import read_fermi
     from pwgui.core.workflow.render import KPATH_FILE, render_step
 
     steps: dict[str, dict[str, Any]] = job["steps"]
@@ -366,6 +369,8 @@ def supervise_workflow(
         write_job(workdir, job)
         return 0
     structures: dict[str, Structure] = {}
+    fermi: dict[str, float] = {}  # SCF steps' Fermi energies (eV), for Wannier90 steps
+    wants_fermi = any(s.kind == "w90" for s in workflow.steps)
     stop: str | None = None  # cancelled / timeout: the rest is not run
     for step in workflow.steps:
         entry = steps[step.name]
@@ -379,13 +384,18 @@ def supervise_workflow(
             entry["state"] = "skipped"
             entry["error"] = f"Not run: step {step.parent!r} did not finish."
             continue
+        if step.options.get("wannier_compare") and steps.get("w90", {}).get("state") != "done":
+            # the DFT bands at Wannier90's interpolation points need its output
+            entry["state"] = "skipped"
+            entry["error"] = "Not run: step 'w90' did not finish."
+            continue
         stepdir = workdir / STEPS_DIR / step.name
         stepdir.mkdir(parents=True, exist_ok=True)
         job["current"] = step.name
         entry.update(state="running", started=now())
         write_job(workdir, job)
         try:
-            rendered = render_step(workflow, step.name, structures)
+            rendered = render_step(workflow, step.name, structures, fermi, workdir / STEPS_DIR)
             if not rendered.ok or rendered.text is None:
                 problems = [i.message for i in rendered.issues if i.level == "error"]
                 raise RunError("; ".join(problems) or "no input could be written")
@@ -393,6 +403,8 @@ def supervise_workflow(
                 # the step keeps its parent's outdir (relative to each step's directory)
                 outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
                 copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
+            for source, filename in rendered.copy_files:
+                shutil.copy2(workdir / STEPS_DIR / source / filename, stepdir / filename)
             (stepdir / step.input_name).write_text(rendered.text)
             if rendered.kpath is not None:
                 (stepdir / KPATH_FILE).write_text(json.dumps(rendered.kpath.to_dict()) + "\n")
@@ -412,6 +424,7 @@ def supervise_workflow(
                     step.program,
                     step_spec(step, spec_from_dict(job)),
                     step.input_name,
+                    step.arguments,
                 )
             except RunError as exc:
                 entry.update(state="failed", finished=now(), error=str(exc))
@@ -434,7 +447,9 @@ def supervise_workflow(
             state = "failed"
             entry["error"] = start_error
         else:
-            state = stopped or final_state(stepdir, returncode, step.output_name, step.program)
+            state = stopped or final_state(
+                stepdir, returncode, step.output_name, step.program, step.done_marker
+            )
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped
@@ -449,6 +464,15 @@ def supervise_workflow(
                 structures[step.name] = read_pw_xml(xml, pbc=calc.structure.pbc).structure
             except (OSError, PwguiError) as exc:
                 entry.update(state="failed", error=f"Cannot read the final structure: {exc}")
+        if state == "done" and wants_fermi and step.kind in ("pw", "scf"):
+            calc = rendered.calculation
+            try:
+                if calc is not None:
+                    level = read_fermi(xml_path_for(calc, stepdir))
+                    if level is not None:
+                        fermi[step.name] = level
+            except (OSError, PwguiError):
+                pass  # the Wannier90 steps then say the Fermi energy is missing
         write_job(workdir, job)
     states = {e["state"] for e in steps.values()}
     overall: JobState

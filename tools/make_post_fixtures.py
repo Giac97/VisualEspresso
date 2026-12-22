@@ -43,6 +43,7 @@ from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.export import export_workflow_deck
 from pwgui.core.run.local import RunSpec, run_environment
+from pwgui.core.run.workflow import submit_workflow
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import plan_workflow
@@ -59,9 +60,16 @@ KEEP = (
     "*.dos",
     "*.pdos_*",
     "*.cube",
+    # Wannier90 (si-wannier): the inputs, .nnkp and the log and bands of the last step
+    "*.win",
+    "*.nnkp",
+    "*.wout",
+    "*_band.dat",
+    "*_band.kpt",
+    "*_band.labelinfo.dat",
 )
 #: steps whose XML is kept
-KEEP_XML = ("scf", "bands")
+KEEP_XML = ("scf", "bands", "wbands")
 
 
 def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
@@ -149,22 +157,56 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Pt": lib.get(PT), "O": lib.get(OXYGEN)}, options)
         return plan_workflow(calc, ["work_function"], name="Pt(111)/O")
 
-    return {"si": si, "fe": fe, "si-slab": si_slab, "pt-o-slab": pt_o_slab}
+    def si_wannier() -> Workflow:
+        # the four bond-centred Wannier functions of Si's valence bands (SCDM, isolated); few
+        # iterations and a coarse mesh keep the files small (M5 WP7)
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(path_density=6.0, wannier_kspacing=0.6, wannier_win={"num_iter": 60})
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+            post=post,
+        )
+        calc = build_pw(s, {"Si": lib.get(SI)}, options)
+        return plan_workflow(calc, ["wannier"], post, name="Si")
+
+    return {
+        "si": si,
+        "fe": fe,
+        "si-slab": si_slab,
+        "pt-o-slab": pt_o_slab,
+        "si-wannier": si_wannier,
+    }
 
 
 def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]:
-    """Run the workflow's deck; return the kept files (relative path → bytes)."""
+    """Run the workflow's deck; return the kept files (relative path → bytes). A workflow with a
+    step that only PWGui can add (Wannier90's comparison with the DFT bands) runs under PWGui's
+    supervisor in a directory of the same layout instead."""
     with tempfile.TemporaryDirectory(prefix="pwgui-post-fixture-") as tmp:
-        deck = export_workflow_deck(workflow, Path(tmp) / "deck", run_spec=spec, config=cfg)
-        proc = subprocess.run(
-            ["bash", str(deck / "run.sh")],
-            env=run_environment(cfg, spec),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise SystemExit(f"{workflow.name}: run.sh failed:\n{proc.stdout}\n{proc.stderr}")
+        if any(s.options.get("wannier_compare") for s in workflow.steps):
+            deck = Path(tmp) / "deck"
+            (deck / "pseudo").mkdir(parents=True)
+            for info in workflow.root.pseudos.values():
+                shutil.copy2(info.path, deck / "pseudo" / info.filename)
+            root = dataclasses.replace(workflow.root, pseudo_dir=Path("..") / ".." / "pseudo")
+            job = submit_workflow(dataclasses.replace(workflow, root=root), deck, cfg, spec)
+            state = job.wait(timeout_s=1800)
+            if state != "done":
+                raise SystemExit(f"{workflow.name}: the workflow ended {state}")
+        else:
+            deck = export_workflow_deck(workflow, Path(tmp) / "deck", run_spec=spec, config=cfg)
+            proc = subprocess.run(
+                ["bash", str(deck / "run.sh")],
+                env=run_environment(cfg, spec),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise SystemExit(f"{workflow.name}: run.sh failed:\n{proc.stdout}\n{proc.stderr}")
         kept: dict[str, bytes] = {}
         for step in workflow.steps:
             stepdir = deck / "steps" / step.name

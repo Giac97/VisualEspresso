@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from pwgui.core.qe.options import STUDY_KINDS, StudyKind
+from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.pseudos import PseudoInfo
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.model import Structure
@@ -27,7 +28,9 @@ WORKFLOW_FORMAT = 2
 #: formats this version reads (1 is format 2 without variants and studies)
 READ_FORMATS = frozenset({1, 2})
 
-StepKind = Literal["pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp", "hp"]
+StepKind = Literal[
+    "pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp", "hp", "w90pp", "pw2wan", "w90"
+]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
 
@@ -42,6 +45,12 @@ PROGRAMS: Mapping[StepKind, str] = {
     "projwfc": "projwfc.x",
     "pp": "pp.x",
     "hp": "hp.x",  # Hubbard U by linear response; writes its own files into the parent's outdir
+    # Wannier90 (M5 WP7), below an ``nscf`` step on the full mesh: wannier90.x -pp, pw2wannier90.x
+    # (reads the nscf's outdir), wannier90.x. Each runs in its own directory and gets its
+    # predecessors' files copied in (core.workflow.render.RenderedStep.copy_files)
+    "w90pp": "wannier90.x",
+    "pw2wan": "pw2wannier90.x",
+    "w90": "wannier90.x",
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other
@@ -65,7 +74,23 @@ class Step:
 
     @property
     def input_name(self) -> str:
+        if self.kind in ("w90pp", "w90"):
+            return f"{WANNIER_SEEDNAME}.win"
         return f"{self.program.removesuffix('.x')}.in"
+
+    @property
+    def arguments(self) -> tuple[str, ...]:
+        """Command-line arguments after the program's own (Wannier90 takes the seed name)."""
+        if self.kind == "w90pp":
+            return ("-pp", WANNIER_SEEDNAME)
+        if self.kind == "w90":
+            return (WANNIER_SEEDNAME,)
+        return ()
+
+    @property
+    def done_marker(self) -> str | None:
+        """What the program prints on success where it is not the program's usual marker."""
+        return f"{WANNIER_SEEDNAME}.nnkp written" if self.kind == "w90pp" else None
 
     @property
     def output_name(self) -> str:

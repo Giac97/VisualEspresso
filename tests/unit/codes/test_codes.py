@@ -148,6 +148,8 @@ def test_success_follows_each_programs_convention(fake_qe, tmp_path) -> None:
         d = tmp_path / name
         d.mkdir()
         (d / "pwgui.win").write_text("num_wann = 4\n")
+        for ext in ("mmn", "amn", "eig"):
+            (d / f"pwgui.{ext}").write_text("")
         env = {**os.environ, "PWGUI_FAKE_FAIL": fail}
         with (d / "w.out").open("wb") as out:
             rc = subprocess.run(
@@ -158,6 +160,10 @@ def test_success_follows_each_programs_convention(fake_qe, tmp_path) -> None:
     assert run("ok", "pwgui") == "done"
     assert run("error", "pwgui", fail="wannier90.x") == "failed"  # exit 0, no "All done"
     assert run("no-input", "other") == "failed"
+    # `wannier90.x -pp` has its own marker: the .nnkp file is written
+    assert run("pp", "-pp", "pwgui") == "failed"  # no "All done" in its log
+    pp = tmp_path / "pp"
+    assert final_state(pp, 0, "w.out", "wannier90.x", "pwgui.nnkp written") == "done"
     werr = tmp_path / "werr"
     werr.mkdir()
     (werr / "pwgui.wout").write_text(" All done: wannier90 exiting\n")

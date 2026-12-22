@@ -34,8 +34,10 @@ if TYPE_CHECKING:
     from pwgui.core.qe.pw_input import PwCalculation
     from pwgui.core.structure.model import Structure
 
-PostProgram = Literal["bands", "dos", "projwfc", "pp", "hp"]
-POST_PROGRAMS: tuple[PostProgram, ...] = ("bands", "dos", "projwfc", "pp", "hp")
+PostProgram = Literal["bands", "dos", "projwfc", "pp", "hp", "pw2wannier90"]
+POST_PROGRAMS: tuple[PostProgram, ...] = ("bands", "dos", "projwfc", "pp", "hp", "pw2wannier90")
+#: the Wannier90 seed name of every workflow (``<seed>.win``, ``.nnkp``, ``.mmn``, ``.wout``, …)
+WANNIER_SEEDNAME = "pwgui"
 
 #: Variables the writer sets, per program (lower case): where the parent's data is, and the files
 #: the result parsers read. ``pp.x`` always writes a 3D Gaussian cube of one quantity.
@@ -44,6 +46,7 @@ MANAGED: Mapping[PostProgram, frozenset[str]] = {
     "dos": frozenset({"prefix", "outdir", "fildos"}),
     "projwfc": frozenset({"prefix", "outdir", "filpdos"}),
     "hp": frozenset({"prefix", "outdir"}),
+    "pw2wannier90": frozenset({"prefix", "outdir", "seedname", "write_mmn", "write_amn"}),
     "pp": frozenset(
         {
             "prefix",
@@ -88,6 +91,8 @@ def output_files(program: PostProgram, prefix: str, plot_num: int | None = None)
         return {"filpdos": prefix}
     if program == "hp":
         return {}  # <prefix>.Hubbard_parameters.dat, named by hp.x itself
+    if program == "pw2wannier90":
+        return {}  # <seedname>.mmn, .amn, .eig: named by the seed name
     tag = f"plot{plot_num}" if plot_num is not None else "plot"
     return {"filplot": f"{prefix}.{tag}", "fileout": f"{prefix}.{tag}.cube"}
 
@@ -157,6 +162,8 @@ class NamelistInput:
             }
         else:
             values[first].update(files)
+        if self.program == "pw2wannier90":
+            values[first].update(seedname=WANNIER_SEEDNAME, write_mmn=True, write_amn=True)
         return values
 
     # ------------------------------------------------------------------ validation / output

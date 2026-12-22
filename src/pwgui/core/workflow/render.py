@@ -13,12 +13,17 @@ import dataclasses
 import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import numpy as np
+from numpy.typing import NDArray
+
+from pwgui.core.qe import wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
-from pwgui.core.qe.post import NamelistInput, work_function_issues
+from pwgui.core.qe.post import WANNIER_SEEDNAME, NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
@@ -30,6 +35,8 @@ from pwgui.units import RY_EV
 #: the band path of a bands step (KPath.to_dict), next to its input: plots use its distances and
 #: labels instead of reading the points back from QE
 KPATH_FILE = "kpath.json"
+#: the steps that run Wannier90 or pw2wannier90.x
+WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -47,6 +54,8 @@ class RenderedStep:
     #: rendered before a relaxation's final structure exists: at run time the input is
     #: written again on that structure
     provisional: bool = False
+    #: (step, file name): files of earlier steps copied into this step's directory first
+    copy_files: tuple[tuple[str, str], ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -81,9 +90,17 @@ def _post(options: Mapping[str, Any]) -> PostOptions:
 
 
 class _Renderer:
-    def __init__(self, workflow: Workflow, structures: Mapping[str, Structure]) -> None:
+    def __init__(
+        self,
+        workflow: Workflow,
+        structures: Mapping[str, Structure],
+        fermi: Mapping[str, float] | None = None,
+        steps_dir: Path | None = None,
+    ) -> None:
+        self.steps_dir = steps_dir  # where finished steps' files are (None: planning)
         self.workflow = workflow
         self.structures = structures
+        self.fermi = fermi or {}
         self._calcs: dict[str, PwCalculation] = {}
         self._paths: dict[str, KPath] = {}
 
@@ -106,11 +123,18 @@ class _Renderer:
                 if moves_atoms(self.workflow, step.parent):
                     structure = self.structures.get(step.parent, structure)
                 calc = variant_calculation(parent, structure, step.options)
+            elif step.kind == "bands" and step.options.get("wannier_compare"):
+                calc = self._compare_calculation(step, parent)
             elif step.kind == "bands":
                 post = _post(step.options)
                 path = kpath(parent.structure, post.path_density, post.path)
                 self._paths[name] = path
                 calc = build_bands(parent, path.to_klist(), post)
+            elif step.kind == "nscf" and step.options.get("wannier"):
+                setup, _ = wannier.wannier_setup(parent, _post(step.options))
+                if setup is None:
+                    raise WorkflowError(f"Step {name!r}: Wannier90 cannot be set up.")
+                calc = wannier.nscf_for(parent, setup)
             elif step.kind == "nscf":
                 calc = build_nscf(parent, _post(step.options))
             else:
@@ -118,11 +142,36 @@ class _Renderer:
         self._calcs[name] = calc
         return calc
 
+    def _compare_points(self) -> NDArray[np.float64] | None:
+        """Wannier90's interpolation points, once its step has run."""
+        if self.steps_dir is None:
+            return None
+        try:
+            return wannier.read_band_kpoints(self.steps_dir / "w90" / wannier.BAND_KPOINTS)
+        except wannier.WannierError:
+            return None
+
+    def _compare_calculation(self, step: Step, parent: PwCalculation) -> PwCalculation:
+        setup, _ = wannier.wannier_setup(parent, _post(step.options))
+        if setup is None:
+            raise WorkflowError(f"Step {step.name!r}: Wannier90 cannot be set up.")
+        points = self._compare_points()
+        if points is None:  # before Wannier90 ran: a placeholder of the right kind
+            points = np.zeros((1, 3))
+        return wannier.compare_nscf(parent, setup, points)
+
     def render(self, name: str) -> RenderedStep:
         step = self.workflow.step(name)
-        rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
+        if step.kind in WANNIER_KINDS:
+            rendered = self._render_wannier(step)
+        else:
+            rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
         chain = [step, *self.workflow.ancestors(name)]
-        waiting = any(self._needs_final_structure(s) for s in chain)
+        waiting = any(self._needs_final_structure(s) for s in chain) or (
+            step.kind == "bands"
+            and bool(step.options.get("wannier_compare"))
+            and self._compare_points() is None
+        )
         return dataclasses.replace(rendered, provisional=waiting) if waiting else rendered
 
     def _needs_final_structure(self, step: Step) -> bool:
@@ -138,7 +187,16 @@ class _Renderer:
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []
-        if step.kind == "bands" and step.parent is not None:
+        if step.kind == "nscf" and step.options.get("wannier") and step.parent is not None:
+            _, found = wannier.wannier_setup(self.calculation(step.parent), _post(step.options))
+            issues += found
+            if has_errors(found):
+                return RenderedStep(step, None, tuple(issues), None)
+        if (
+            step.kind == "bands"
+            and step.parent is not None
+            and not step.options.get("wannier_compare")
+        ):
             issues += kpath_issues(self.calculation(step.parent).structure)
             if issues:
                 return RenderedStep(step, None, tuple(issues), None)
@@ -148,6 +206,9 @@ class _Renderer:
             issue = Issue("error", "kpath.invalid", str(exc), "path")
             return RenderedStep(step, None, (issue,), None)
         except WorkflowError as exc:
+            if step.kind == "bands" and step.options.get("wannier_compare"):
+                issue = Issue("error", "wannier.invalid", str(exc), "wannier")
+                return RenderedStep(step, None, (issue,), None)
             if step.kind != "variant":
                 raise
             issue = Issue("error", "variant.invalid", str(exc), "variant")
@@ -156,6 +217,62 @@ class _Renderer:
         copy_from = step.parent if step.kind in STARTS_FROM_PARENT else None
         text = calc.to_text(force=True)
         return RenderedStep(step, text, tuple(issues), copy_from, calc, self._paths.get(step.name))
+
+    def _wannier_nscf(self, step: Step) -> Step:
+        """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""
+        for ancestor in self.workflow.ancestors(step.name):
+            if ancestor.kind == "nscf" and ancestor.options.get("wannier"):
+                return ancestor
+        raise WorkflowError(f"Step {step.name!r} needs a Wannier90 nscf step above it.")
+
+    def _scf_fermi(self, step: Step) -> float | None:
+        for ancestor in self.workflow.ancestors(step.name):
+            if ancestor.kind in ("pw", "scf") and ancestor.name in self.fermi:
+                return self.fermi[ancestor.name]
+        return None
+
+    def _render_wannier(self, step: Step) -> RenderedStep:
+        """``wannier90.x -pp``/``wannier90.x`` (the ``.win`` file) or pw2wannier90.x."""
+        nscf_step = self._wannier_nscf(step)
+        assert nscf_step.parent is not None
+        post = _post(nscf_step.options)
+        scf = self.calculation(nscf_step.parent)
+        setup, issues = wannier.wannier_setup(scf, post)
+        if setup is None:
+            return RenderedStep(step, None, tuple(issues), None)
+        nscf = self.calculation(nscf_step.name)
+        fermi = self._scf_fermi(step)
+        waiting = setup.mode == "erfc" and fermi is None
+        if step.kind == "pw2wan":
+            where = posixpath.normpath(
+                posixpath.join(
+                    "..", nscf_step.name, str(nscf.get("control", "outdir", DEFAULT_OUTDIR))
+                )
+            )
+            inp = NamelistInput(
+                "pw2wannier90",
+                {"inputpp": wannier.pw2wannier_parameters(setup, fermi)},
+                parent=nscf,
+                qe_version=nscf.qe_version,
+                outdir_override=where,
+            )
+            issues += inp.validate()
+            text = inp.to_text(force=True)
+            copies: tuple[tuple[str, str], ...] = ((step.parent or "", f"{WANNIER_SEEDNAME}.nnkp"),)
+        else:
+            path = None
+            if not kpath_issues(nscf.structure):
+                path = kpath(nscf.structure, post.path_density, post.path)
+            text = wannier.win_text(setup, nscf, path, fermi)
+            copies = (
+                ()
+                if step.kind == "w90pp"
+                else tuple(
+                    (step.parent or "", f"{WANNIER_SEEDNAME}.{ext}")
+                    for ext in ("mmn", "amn", "eig")
+                )
+            )
+        return RenderedStep(step, text, tuple(issues), None, provisional=waiting, copy_files=copies)
 
     def _render_post(self, step: Step) -> RenderedStep:
         if step.parent is None:
@@ -201,10 +318,15 @@ class _Renderer:
 
 
 def render_step(
-    workflow: Workflow, name: str, structures: Mapping[str, Structure] | None = None
+    workflow: Workflow,
+    name: str,
+    structures: Mapping[str, Structure] | None = None,
+    fermi: Mapping[str, float] | None = None,
+    steps_dir: Path | None = None,
 ) -> RenderedStep:
-    """The input of step ``name``, given the final structures of finished steps (by name)."""
-    return _Renderer(workflow, structures or {}).render(name)
+    """The input of step ``name``, given the final structures of finished steps and the Fermi
+    energies (eV) of finished SCF steps (by name), and the directory of the steps' files."""
+    return _Renderer(workflow, structures or {}, fermi, steps_dir).render(name)
 
 
 def render_all(

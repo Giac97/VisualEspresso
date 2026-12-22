@@ -97,6 +97,7 @@ from pwgui.core.workflow.studies import (
     suggested_options,
 )
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
+from pwgui.core.workflow.wannier_data import WannierData, load_wannier
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.builders import (
@@ -126,6 +127,7 @@ from pwgui.gui.documents.study import (
     StudyDocument,
 )
 from pwgui.gui.documents.volume import VolumeDocument
+from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.jobs import Job, JobManager, workflow_view
 from pwgui.gui.settings import GuiSettings
@@ -459,6 +461,12 @@ class MainWindow(QMainWindow):
             self.show_hubbard,
             tip="U computed by hp.x in the workflow selected in the project tree or monitored",
         )
+        self.act_wannier_results = self._action(
+            "&Wannier Functions",
+            self.show_wannier,
+            tip="Wannier functions, spreads and interpolated bands of the workflow selected in "
+            "the project tree or monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -541,6 +549,7 @@ class MainWindow(QMainWindow):
             ("&Charge Density / ELF…", ("charge_density",)),
             ("&Work Function…", ("work_function",)),
             ("&Hubbard U (hp.x)…", ("hubbard_u",)),
+            ("&Wannier Functions…", ("wannier",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -581,6 +590,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
         analysis.addAction(self.act_hubbard_results)
+        analysis.addAction(self.act_wannier_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Phonons", "M6"),
@@ -852,6 +862,48 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_hubbard(workdir), shown, failed, self)
 
+    def wannier_documents(self) -> list[WannierDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), WannierDocument)
+        ]
+
+    def show_wannier(self) -> None:
+        """Analysis → Wannier Functions: of the workflow selected in the project tree (or a
+        step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a Wannier90 step in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_wannier(*target)
+
+    def open_wannier(self, workdir: Path, name: str) -> None:
+        """The Wannier functions of the workflow in ``workdir`` (read in the background; an
+        open one is read again)."""
+        for doc in self.wannier_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: WannierData) -> None:
+            if data.arrays is None:
+                self.statusBar().showMessage(
+                    f"{name}: no Wannier functions yet ({data.error})", 15000
+                )
+                return
+            doc = WannierDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Wannier: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_wannier(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1053,7 +1105,7 @@ class MainWindow(QMainWindow):
             return current.workdir, current.data.name
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
-        if isinstance(current, (*STUDY_DOCUMENTS, HubbardDocument)):
+        if isinstance(current, (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument)):
             return current.workdir, current.data.name
         if self.project is None:
             return None
@@ -1243,7 +1295,8 @@ class MainWindow(QMainWindow):
         if isinstance(widget, StructureDocument) and self.project is None:
             self.explorer.remove_structure(widget.doc_id)
         if isinstance(
-            widget, (StructureDocument, MonitorDocument, ResultsDocument, VolumeDocument)
+            widget,
+            (StructureDocument, MonitorDocument, ResultsDocument, VolumeDocument, WannierDocument),
         ):
             widget.dispose()
         if isinstance(widget, StructureDocument):
@@ -2225,6 +2278,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "hp" and info.state == "done":
             self.open_hubbard(job.workdir, job.name)
             return
+        if info is not None and info.kind == "w90" and info.state == "done":
+            self.open_wannier(job.workdir, job.name)
+            return
         project = self.project
         if (
             job.project_workflow is None
@@ -2389,6 +2445,8 @@ class MainWindow(QMainWindow):
             electronic.restyle()
         for volume in self.volume_documents():
             volume.restyle()
+        for wannier in self.wannier_documents():
+            wannier.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -2471,6 +2529,8 @@ class MainWindow(QMainWindow):
             results.dispose()
         for volume in self.volume_documents():
             volume.dispose()
+        for wannier in self.wannier_documents():
+            wannier.dispose()
         if self.search_dialog is not None:
             self.search_dialog.dispose()
         self.log_panel.uninstall()
