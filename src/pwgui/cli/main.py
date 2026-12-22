@@ -280,11 +280,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     jlist.add_argument("workdirs", nargs="*", type=Path, help="job directories to show")
     jlist.add_argument("--project", type=Path, help="the project's runs (finished ones recorded)")
-    jcancel = jsub.add_parser("cancel", help="stop a running job")
-    jcancel.add_argument(
-        "target", help="job directory, or with --project a calculation id (prefix)"
-    )
-    jcancel.add_argument("--project", type=Path, help="project of the calculation")
+    for action, text in (
+        ("cancel", "stop a running job"),
+        ("sync", "refresh a remote job's mirror (job.json and live step output)"),
+        ("fetch", "fetch a remote job's full results (wavefunctions stay on the cluster)"),
+    ):
+        jcmd = jsub.add_parser(action, help=text)
+        jcmd.add_argument(
+            "target", help="job directory, or with --project a calculation id (prefix)"
+        )
+        jcmd.add_argument("--project", type=Path, help="project of the calculation")
 
     wf = sub.add_parser("workflow", help="show or cancel a workflow (`run --properties`)")
     wsub = wf.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -467,6 +472,67 @@ def build_parser() -> argparse.ArgumentParser:
         "codes", help="list the codes PWGui runs: where their programs are and their versions"
     )
     codes.add_argument("--no-version", action="store_true", help="do not run them to read it")
+    cluster = sub.add_parser(
+        "cluster",
+        help="configure remote clusters (SSH + Slurm): add, list, show, remove, connect, "
+        "survey, install",
+    )
+    clsub = cluster.add_subparsers(dest="action", metavar="ACTION", required=True)
+    cladd = clsub.add_parser("add", help="add or replace a cluster profile")
+    cladd.add_argument("name", help="profile name (letters, digits, '.', '_' or '-')")
+    cladd.add_argument("--host", required=True, help="ssh alias from ~/.ssh/config or user@host")
+    cladd.add_argument("--port", type=int, help="ssh port (default: ssh's)")
+    cladd.add_argument(
+        "--workroot", help="remote work directory (default: ~/pwgui-runs; survey shows $SCRATCH)"
+    )
+    cladd.add_argument(
+        "--runtime-root",
+        help="where per-version PWGui runtimes live on the cluster "
+        "(default: ~/.local/share/pwgui-remote)",
+    )
+    cladd.add_argument(
+        "--setup",
+        action="append",
+        default=[],
+        metavar="LINE",
+        help="shell setup line run on compute nodes, e.g. 'module load qe' (repeatable)",
+    )
+    cladd.add_argument("--python", help="Python ≥ 3.11 command on the cluster (default python3)")
+    cladd.add_argument("--launcher", help="MPI launcher inside a Slurm allocation (default srun)")
+    cladd.add_argument("--launcher-flag", help="launcher process-count flag (default -n)")
+    cladd.add_argument("--partition", help="Slurm partition")
+    cladd.add_argument("--account", help="Slurm account")
+    cladd.add_argument("--qos", help="Slurm QOS")
+    cladd.add_argument("--time", dest="time_limit", help="default Slurm time limit (24:00:00)")
+    cladd.add_argument(
+        "--ranks-per-node", type=int, default=1, help="default MPI ranks per node (1)"
+    )
+    cladd.add_argument("--poll-interval", type=int, default=60, help="seconds between polls (60)")
+    cladd.add_argument("--control-persist", default="8h", help="how long ssh keeps the login (8h)")
+    cladd.add_argument("--force", action="store_true", help="replace an existing profile")
+    clsub.add_parser("list", help="list cluster profiles")
+    clshow = clsub.add_parser("show", help="show one cluster profile")
+    clshow.add_argument("name")
+    clremove = clsub.add_parser("remove", help="remove a cluster profile")
+    clremove.add_argument("name")
+    clconnect = clsub.add_parser(
+        "connect", help="log in and open the shared ssh connection (may ask for a password/OTP)"
+    )
+    clconnect.add_argument("name")
+    clsurvey = clsub.add_parser(
+        "survey",
+        help="log in and print facts about the cluster (Python, QE, scratch, Slurm, …)",
+    )
+    clsurvey.add_argument("name")
+    clinstall = clsub.add_parser(
+        "install", help="install PWGui's runtime on the cluster (venv, dependencies, package)"
+    )
+    clinstall.add_argument("name")
+    clinstall.add_argument(
+        "--offline",
+        action="store_true",
+        help="download wheels on this computer and upload them (no PyPI on the cluster)",
+    )
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -498,6 +564,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
         print(f"{name} = {value!r}{note}")
     dirs = ", ".join(str(d) for d in effective.effective_pseudo_dirs())
     print(f"# pseudopotential directories in use: {dirs}")
+    for name, profile in sorted(effective.clusters.items()):
+        print(f"# cluster {name}: {profile.host} ({profile.workroot})")
     return 0
 
 
@@ -1358,6 +1426,7 @@ def _record_workflow(project: Project, workflow_id: str) -> None:
 
 def _cmd_workflow(args: argparse.Namespace) -> int:
     from pwgui.core.project.store import Project
+    from pwgui.core.remote.jobs import RemoteJob
     from pwgui.core.run.workflow import attach_workflow
 
     project = Project.open(args.project) if args.project is not None else None
@@ -1372,12 +1441,20 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
         if job is None:
             print(f"error: no workflow in {workdir}.", file=sys.stderr)
             return 1
+        _connect_remote(job)
         if args.action == "cancel":
             if job.finished:
                 print(f"{workdir}: already {job.status()}")
             else:
                 job.cancel()
                 print(f"{workdir}: {job.wait(timeout_s=30)}")
+        elif isinstance(job, RemoteJob) and not job.submission.complete:
+            status = job.poll()
+            job.apply_poll(status)
+            if status.final:
+                job.fetch()
+            else:
+                job.sync()
         if project is not None and workflow_id is not None:
             _record_workflow(project, workflow_id)
         if args.action == "show":
@@ -1391,6 +1468,8 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
 def _job_line(job: LocalJob, name: str = "") -> str:
     import time
 
+    from pwgui.core.remote.jobs import RemoteJob
+
     info = job.info()
     state = job.status()
     start = info.get("started") or info.get("submitted")
@@ -1399,33 +1478,72 @@ def _job_line(job: LocalJob, name: str = "") -> str:
     name = name or info.get("name") or "-"
     if info.get("kind") == "workflow" and info.get("current"):
         name = f"{name} · {info['current']}"  # the step running now
-    return f"  {state:<11} {took}  {name:<24} {job.workdir}"
+    where = str(job.workdir)
+    if isinstance(job, RemoteJob):
+        job_id = job.submission.job_id
+        cluster = job.submission.cluster
+        where += f"  [{job.submission.profile}:{job_id}" + (f"@{cluster}]" if cluster else "]")
+    return f"  {state:<11} {took}  {name:<24} {where}"
+
+
+def _connect_remote(job: LocalJob) -> None:
+    """Open the shared connection for an explicit CLI action (the terminal may prompt)."""
+    from pwgui.core.remote.jobs import RemoteJob
+
+    if isinstance(job, RemoteJob):
+        job.connection.connect()
+
+
+def _job_workdir(project_path: Path | None, target: str) -> Path | None:
+    if project_path is None:
+        return Path(target)
+    from pwgui.core.project.store import Project
+
+    with Project.open(project_path) as p:
+        kind, ident = p.resolve(target)
+        if kind == "workflow":
+            return p.get_workflow(ident).workdir
+        if kind == "calculation":
+            c = p.get_calculation(ident)  # a step stops with its workflow
+            return c.workdir if c.workflow_id is None else p.workflow_dir(c.workflow_id)
+        print(f"error: {target} is a structure, not a run.", file=sys.stderr)
+        return None
 
 
 def _cmd_jobs(args: argparse.Namespace) -> int:
     from pwgui.core.project.store import Project
+    from pwgui.core.remote.jobs import RemoteJob, is_remote
     from pwgui.core.run.local import attach
 
     action = args.action or "list"
     project_path = getattr(args, "project", None)
-    if action == "cancel":
-        if project_path is not None:
-            with Project.open(project_path) as p:
-                kind, ident = p.resolve(args.target)
-                if kind == "workflow":
-                    workdir = p.get_workflow(ident).workdir
-                elif kind == "calculation":
-                    c = p.get_calculation(ident)  # a step stops with its workflow
-                    workdir = c.workdir if c.workflow_id is None else p.workflow_dir(c.workflow_id)
-                else:
-                    print(f"error: {args.target} is a structure, not a run.", file=sys.stderr)
-                    return 1
-        else:
-            workdir = Path(args.target)
+    if action in ("cancel", "sync", "fetch"):
+        workdir = _job_workdir(project_path, args.target)
+        if workdir is None:
+            return 1
         job = attach(workdir)
         if job is None:
             print(f"error: no job in {workdir}.", file=sys.stderr)
             return 1
+        if action in ("sync", "fetch") and not isinstance(job, RemoteJob):
+            print(f"error: {workdir} is a local job, not a remote mirror.", file=sys.stderr)
+            return 1
+        _connect_remote(job)
+        if action == "sync":
+            assert isinstance(job, RemoteJob)
+            job.sync()
+            status = job.poll()
+            job.apply_poll(status)
+            if status.disconnected:
+                print(f"{workdir}: {status.message}", file=sys.stderr)
+                return 1
+            print(_job_line(job))
+            return 0
+        if action == "fetch":
+            assert isinstance(job, RemoteJob)
+            job.fetch()
+            print(f"{workdir}: fetched from {job.profile.host} (wavefunctions stay on the cluster)")
+            return 0
         if job.finished:
             print(f"{workdir}: already {job.status()}")
             return 0
@@ -1434,6 +1552,11 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
         return 0
     if project_path is not None:
         with Project.open(project_path) as p:
+            # Explicit CLI action: log in for remote mirrors instead of showing them offline.
+            for record in p.active_calculations() + p.active_workflows():
+                job = attach(record.workdir) if is_remote(record.workdir) else None
+                if job is not None:
+                    _connect_remote(job)
             sync = p.sync_jobs()
             for calc_id in sync.recorded:
                 c = p.get_calculation(calc_id)
@@ -1460,6 +1583,8 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
     )
     found = [(d, attach(d)) for d in dirs]
     for d, job in found:
+        if job is not None and isinstance(job, RemoteJob):
+            _connect_remote(job)
         print(_job_line(job) if job is not None else f"  {'no job':<11} {'':10}  {'-':<24} {d}")
     if not found:
         print(f"no jobs in {default_runs_dir()}")
@@ -1525,6 +1650,98 @@ def _show_calculation(project: Project, calc_id: str) -> None:
     print("input:")
     for name, value in input_rows(project.calculation_input(calc_id)):
         print(f"  {name} = {value}")
+
+
+def _cmd_cluster(args: argparse.Namespace) -> int:
+    from pwgui.core.remote.profiles import (
+        DEFAULT_RUNTIME_ROOT,
+        DEFAULT_WORKROOT,
+        ClusterProfile,
+    )
+    from pwgui.core.remote.ssh import Connection
+    from pwgui.core.remote.survey import run_survey
+
+    action = args.action
+    if action == "add":
+        stored = Config.load_file()
+        if args.name in stored.clusters and not args.force:
+            raise PwguiError(
+                f"cluster {args.name!r} already exists; remove it first or add --force to "
+                "replace it."
+            )
+        profile = ClusterProfile(
+            name=args.name,
+            host=args.host,
+            port=args.port,
+            workroot=DEFAULT_WORKROOT if args.workroot is None else args.workroot,
+            runtime_root=(DEFAULT_RUNTIME_ROOT if args.runtime_root is None else args.runtime_root),
+            setup=tuple(args.setup),
+            python="python3" if args.python is None else args.python,
+            launcher="srun" if args.launcher is None else args.launcher,
+            launcher_flag="-n" if args.launcher_flag is None else args.launcher_flag,
+            partition=_opt_str(args.partition),
+            account=_opt_str(args.account),
+            qos=_opt_str(args.qos),
+            time_limit="24:00:00" if args.time_limit is None else args.time_limit,
+            ranks_per_node=args.ranks_per_node,
+            poll_interval_s=args.poll_interval,
+            control_persist=args.control_persist,
+        )
+        path = stored.with_cluster(profile).save()
+        print(f"cluster {profile.name}: {profile.host} (saved to {path})")
+        return 0
+    if action == "list":
+        clusters = Config.load().clusters
+        if not clusters:
+            print("no clusters configured. Add one with: pwgui cluster add NAME --host HOST")
+            return 0
+        for profile in sorted(clusters.values(), key=lambda p: p.name):
+            print(profile.describe())
+        return 0
+    if action == "show":
+        profile = Config.load().cluster(args.name)
+        print(f"cluster {profile.name}:")
+        for key, value in profile.to_table().items():
+            shown = " ; ".join(value) if key == "setup" else repr(value)
+            print(f"  {key:<18} {shown}")
+        return 0
+    if action == "remove":
+        stored = Config.load_file()
+        path = stored.without_cluster(args.name).save()
+        print(f"removed cluster {args.name} (saved to {path})")
+        return 0
+    profile = Config.load().cluster(args.name)
+    connection = Connection(profile)
+    connection.connect()
+    if action == "connect":
+        print(f"connected to {profile.name} ({profile.host})")
+        return 0
+    if action == "install":
+        from pwgui.core.remote.runtime import install_runtime
+
+        install_runtime(
+            profile,
+            connection,
+            offline=args.offline,
+            on_log=lambda line: print(line, flush=True),
+        )
+        return 0
+    if action == "survey":
+        result = run_survey(connection)
+        print(result.text, end="" if result.text.endswith("\n") else "\n")
+        if result.returncode != 0:
+            print(
+                f"warning: the survey command exited {result.returncode}; output may be "
+                "incomplete.",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    raise PwguiError(f"Unknown cluster action {action!r}.")
+
+
+def _opt_str(text: str | None) -> str | None:
+    return None if text is None else text.strip() or None
 
 
 def _cmd_project(args: argparse.Namespace) -> int:
@@ -1738,6 +1955,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_config(args)
         if args.command == "codes":
             return _cmd_codes(args)
+        if args.command == "cluster":
+            return _cmd_cluster(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
         if args.command == "input":

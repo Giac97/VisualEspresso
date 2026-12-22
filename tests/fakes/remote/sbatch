@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fake ``sbatch`` for M4 tests: log argv, print an env-supplied job ID and start the script.
+
+FAKE_REMOTE_SBATCH_OUT is the ``--parsable`` output (default ``1001``);
+FAKE_REMOTE_SBATCH_FAIL makes it fail with that message on stderr. The submitted script is
+started locally in the background with bash (as Slurm would on an allocation), its output
+going to ``slurm.out`` next to it. Set ``FAKE_REMOTE_SBATCH_NO_RUN=1`` to only record it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def log_call(args: list[str]) -> None:
+    path = os.environ.get("FAKE_REMOTE_LOG")
+    if not path:
+        return
+    entry = {"program": "sbatch", "argv": args, "cwd": os.getcwd()}
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    log_call(args)
+    failure = os.environ.get("FAKE_REMOTE_SBATCH_FAIL")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    scripts = [a for a in args if not a.startswith("-")]
+    script = Path(scripts[-1]) if scripts else None
+    if script is None or not script.is_file():
+        print(f"sbatch: error: Unable to open file {script or ''}", file=sys.stderr)
+        return 1
+    output = os.environ.get("FAKE_REMOTE_SBATCH_OUT", "1001")
+    sys.stdout.write(output if output.endswith("\n") else output + "\n")
+    sys.stdout.flush()
+    if os.environ.get("FAKE_REMOTE_SBATCH_NO_RUN") not in ("1", "true", "yes"):
+        script = script.resolve()
+        log = (script.parent / "slurm.out").open("ab")
+        try:
+            subprocess.Popen(
+                ["/bin/bash", str(script)],
+                cwd=script.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            log.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

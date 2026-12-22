@@ -34,6 +34,10 @@ class RunError(PwguiError):
     """A QE executable could not be started or failed."""
 
 
+class RemoteError(PwguiError):
+    """A remote host, connection or transfer failed."""
+
+
 class ValidationError(PwguiError):
     """An input has error-level validation issues; they are available in :attr:`issues`."""
 

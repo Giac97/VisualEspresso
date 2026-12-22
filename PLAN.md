@@ -271,7 +271,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M1 | **MVP: SCF/relax locally** *(GUI skeleton already built: main window, 3D viewer, setup dialog)* | Main window; 3D structure viewer (pyvistaqt); CIF/POSCAR import; calc panel (Calculation, Hamiltonian basics, Precision, Pseudos, Resources); local backend; live SCF plot; results summary | A user goes from CIF to relaxed structure and energy without touching a text file. See [`docs/implementation/M1.md`](docs/implementation/M1.md). | 5–7 |
 | M2 | **Electronic structure** | Workflow engine v1; bands (ASE `bandpath`), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance. See [`docs/implementation/M2.md`](docs/implementation/M2.md). | 4–6 |
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
-| M4 | **Remote execution** *(deferred; deck export covers remote runs until then)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI, error handlers and auto-restart | A bands workflow runs on a real cluster with the GUI closed midway | 4–6 |
+| M4 | **Remote execution** *(in progress from 2026-12-17, between M5 WP6 and WP7; WP1–WP4 done)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI; error handlers and auto-restart later | A bands workflow runs on a real cluster with the GUI closed midway. See [`docs/implementation/M4.md`](docs/implementation/M4.md). | 4–6 |
 | M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 8–12 |
 | M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets; comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
@@ -581,8 +581,21 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     - **One-shot hp.x U** by default (self-consistent U optional; no V). As built
       (2026-12-16): U is a property of an SCF; self-consistent U is not built yet (M5.md WP5).
     - **External codes are found, never installed.** As built (2026-12-16): a missing
-      program leaves its property available for decks (export only), never disabled. Environ only if a release supports QE 7.5
-      (else M6); critic2 left out, Bader covers charges.
+      program leaves its property available for decks (export only), never disabled.
+      Environ only if a release supports QE 7.5 (else M6); critic2 left out, Bader covers
+      charges.
+34. **M4 scheduled (2026-12-17),** detailed in [`docs/implementation/M4.md`](docs/implementation/M4.md):
+    remote runs on Slurm over the system OpenSSH (shared master connection, password/OTP through
+    askpass dialogs, background calls never prompt), PWGui's own supervisor inside the
+    allocation (core uploaded into a venv in the user's account), the local job directory as a
+    mirror of the remote one. M5 pauses after WP6 and resumes with WP7. Error handlers and
+    PBS come later.
+    - As built (2026-12-22): WP1–WP4 done (profiles/connection/askpass, cluster runtime,
+      Slurm submission, and the mirror/poll/reattach/fetch/cancel/CLI layer); WP5 GUI and WP6
+      cluster acceptance next. Slurm's terminal state decides when the mirrored `job.json` is
+      stale; final fetch leaves wavefunctions and mixing files (`*.wfc*`, `wfc*.dat`,
+      `*.mix*`, `mix_rho*`) on the cluster; background polling is always `BatchMode=yes`.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

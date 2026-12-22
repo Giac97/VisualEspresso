@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fake ``rsync`` for M4 tests: log argv, strip ``host:`` and copy locally.
+
+The options PWGui uses are understood: ``-e PROGRAM``, ``--include=PATTERN``,
+``--exclude=PATTERN`` (first match wins, ``*`` and basename matching like rsync),
+``--max-size=SIZE`` and ``--append-verify`` (logged, copied normally). Directories copy their
+contents into the destination directory (rsync's trailing-slash form); files copy to the
+destination or into it when the destination ends with ``/``.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+
+def log_call(args: list[str]) -> None:
+    path = os.environ.get("FAKE_REMOTE_LOG")
+    if not path:
+        return
+    entry = {"program": "rsync", "argv": args, "cwd": os.getcwd()}
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def local_path(value: str) -> str:
+    prefix, sep, rest = value.partition(":")
+    if sep and prefix and "/" not in prefix:
+        return rest
+    return value
+
+
+def parse_size(text: str) -> int:
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]?)B?\s*", text)
+    if not match:
+        return 0
+    number = float(match.group(1))
+    suffix = match.group(2).lower()
+    factor = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}[suffix]
+    return int(number * factor)
+
+
+def matches(pattern: str, rel: str, is_dir: bool) -> bool:
+    anchored = pattern.startswith("/")
+    if anchored:
+        pattern = pattern[1:]
+    dir_only = pattern.endswith("/")
+    if dir_only:
+        pattern = pattern[:-1]
+        if not is_dir:
+            return False
+    if not pattern:
+        return False
+    if "/" in pattern or anchored:
+        return fnmatch.fnmatchcase(rel, pattern)
+    return fnmatch.fnmatchcase(Path(rel).name, pattern)
+
+
+def allowed(rel: str, is_dir: bool, rules: list[tuple[bool, str]]) -> bool:
+    for include, pattern in rules:
+        if matches(pattern, rel, is_dir):
+            return include
+    return True
+
+
+def copy_tree(
+    src: Path,
+    dst: Path,
+    rules: list[tuple[bool, str]],
+    max_size: int | None,
+) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src)
+        kept_dirs: list[str] = []
+        for name in sorted(dirs):
+            rel = (rel_root / name).as_posix()
+            if allowed(rel, True, rules):
+                (dst / rel).mkdir(parents=True, exist_ok=True)
+                kept_dirs.append(name)
+        dirs[:] = kept_dirs
+        for name in sorted(files):
+            rel_path = rel_root / name
+            rel = rel_path.as_posix()
+            if not allowed(rel, False, rules):
+                continue
+            source = root_path / name
+            if max_size is not None and source.stat().st_size > max_size:
+                continue
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    log_call(args)
+    failure = os.environ.get("FAKE_REMOTE_RSYNC_FAIL")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 23
+    positional: list[str] = []
+    rules: list[tuple[bool, str]] = []
+    max_size: int | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            positional.extend(args[i + 1 :])
+            break
+        if arg == "-e":
+            i += 2
+            continue
+        if arg.startswith("--include="):
+            rules.append((True, arg.split("=", 1)[1]))
+            i += 1
+            continue
+        if arg.startswith("--exclude="):
+            rules.append((False, arg.split("=", 1)[1]))
+            i += 1
+            continue
+        if arg.startswith("--max-size="):
+            max_size = parse_size(arg.split("=", 1)[1])
+            i += 1
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        positional.append(arg)
+        i += 1
+    if len(positional) < 2:
+        print("fake rsync: expected source and destination", file=sys.stderr)
+        return 1
+    source, destination = positional[-2], positional[-1]
+    src = Path(local_path(source))
+    dst = Path(local_path(destination))
+    if not src.exists():
+        print(f"fake rsync: {src} does not exist", file=sys.stderr)
+        return 23
+    if src.is_dir():
+        copy_tree(src, dst, rules, max_size)
+    else:
+        if destination.endswith("/") or dst.is_dir():
+            dst = dst / src.name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

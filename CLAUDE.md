@@ -7,15 +7,18 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M5, Mechanical and thermodynamic properties; first codes on QE**
-  (scans as variant steps, convergence, EOS, elastic constants, hp.x U, code registry, Wannier90,
-  optics, Bader, BoltzTraP2, Environ). Its plan is [`docs/implementation/M5.md`](docs/implementation/M5.md).
-  Follow its work-package order and its decisions; if the implementation has to deviate, update
-  the plan in the same change. M0–M3 ([`M0.md`](docs/implementation/M0.md) …
-  [`M3.md`](docs/implementation/M3.md)) are done, except the first CI run on GitHub. M4 (remote
-  execution) is deferred.
-- Execution is **local only** for now. Remote runs go through **exported input decks** (`pwgui export`). Don't add
-  SSH or scheduler code until M4 is scheduled.
+- Current milestone: **M4, Remote execution** (Slurm over SSH, PWGui's supervisor on the
+  cluster, local mirror of each remote job). Its plan is [`docs/implementation/M4.md`](docs/implementation/M4.md).
+  **M5** (convergence, EOS, elastic constants, hp.x U, code registry, then Wannier90, optics,
+  Bader, BoltzTraP2, Environ; [`M5.md`](docs/implementation/M5.md)) is done up to WP6 and
+  resumes with WP7 after M4. Follow each plan's work-package order and its decisions; if the
+  implementation has to deviate, update the plan in the same change. M0–M3
+  ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md)) are done,
+  except the first CI run on GitHub.
+- Execution is local, plus **exported input decks** (`pwgui export`). **M4 (remote execution on Slurm
+  over SSH) is in progress** (WP1–WP4 done 2026-12-22); its plan is
+  [`docs/implementation/M4.md`](docs/implementation/M4.md). SSH and scheduler code lives in `core/remote/`
+  as that plan says; no PBS or other schedulers yet.
 
 ## Commands
 ```bash
@@ -23,7 +26,7 @@ conda env create -f environment.yml && conda activate pwgui   # dev env (conda-f
 pip install -e ".[dev,gui,builders]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
-pwgui jobs list [--project P]      # detached runs (`pwgui run --detach`, GUI runs); `jobs cancel`
+pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|cancel` a remote mirror
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
@@ -173,6 +176,46 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
   `plotter.screenshot()` for the VTK view. Keep throw-away screenshot scripts outside the repository.
+
+## Remote execution (`core/remote/`, M4)
+- **The local job directory is a mirror of the remote one.** `remote.json` (profile, host,
+  remote dir, Slurm job ID/cluster, complete flag) is written by the desktop and never synced.
+  `core.run.local.attach()` returns a `RemoteJob`/`RemoteWorkflowJob` when `remote.json` exists;
+  readers (monitor, `check_workflow`, `collect`, project) use the same files as local jobs.
+- **Background commands never prompt.** `Connection.run/get/put` and Slurm queries use
+  `BatchMode=yes` over the shared ControlMaster; only an explicit user action (`connect()`, CLI
+  actions, Run/Test in the GUI) may open the interactive login. A dead master shows the job as
+  disconnected until a poll succeeds; it never starts a login dialog. Disconnected
+  `RemoteJob.poll()` keeps the mirror's last active state and records `disconnected=True`.
+  `Connection` reads the process environment at call time when constructed without `env`.
+- **`RemoteJob.status()` uses the cached poll** (`apply_poll`) so the GUI thread never runs
+  ssh. `poll()` always queries Slurm; background jobs call it. `JobManager` groups active remote
+  jobs by `(profile, cluster)` and makes one `squeue`/`sacct` query per group per profile
+  `poll_interval_s`, then syncs running mirrors and fetches terminal ones once. Local and remote
+  background tasks have separate done callbacks; `stop()` cancels remote jobs in the background.
+- **Slurm's terminal state wins over a stale `job.json`.** `map_slurm_state`: PENDING/
+  CONFIGURING → submitted (`queued: <reason>`), RUNNING/COMPLETING → running, CANCELLED; TIMEOUT/
+  DEADLINE → timeout, other Slurm-terminal states without a final `job.json` → failed. A final
+  mirrored `job.json` always wins. When a fetch pulls a stale non-final `job.json`, keep the
+  Slurm terminal status instead of mapping an empty query (`wait()` and `ensure_remote_fetched`).
+- **`sync()`** checksums `job.json` and pulls small (`<= 10M`) `*.out`, `*.err`, `CRASH` from the
+  root and `steps/` with `--append-verify` (never wavefunctions); it marks the mirror incomplete
+  again if the still-active job had been complete. **`fetch()`** pulls everything except
+  wavefunctions/mixing (`EXCLUDE_PATTERNS`: `*.wfc*`, `wfc*.dat`, `wfc*.hdf5`, `*.mix*`,
+  `mix_rho*`) and marks the mirror complete (decision D8). `ensure_remote_fetched` fetches once
+  when the job is final; `check_job` tolerates a failed transfer and retries on the next poll.
+- **Cancel** uses `scancel` while pending; while running it writes the remote `cancel` file
+  (the supervisor stops the step group and records `cancelled`), waits
+  `CANCEL_SCANCEL_DELAY_S` (60 s) and only then `scancel`s if Slurm still runs it. Remote
+  directories are never removed automatically; `delete_remote` requires `confirmed=True`, refuses
+  non-absolute, unnormalized or shallow (< 2 levels) paths, and removes only a directory that
+  holds `job.json` or `job.sh`.
+- Remote tests use the offline fakes in `tests/fakes/remote/` through the shared
+  `fake_remote` fixture (`tests/conftest.py`); fake `sbatch` runs `job.sh` locally unless
+  `FAKE_REMOTE_SBATCH_NO_RUN=1`, fake `rsync` implements the include/exclude/max-size/
+  append-verify filters. For end-to-end tests install a runtime Python wrapper that execs
+  `sys.executable` instead of the real `install_runtime`. Tests never cancel remote mirrors in
+  the `isolated_config` teardown.
 
 ## Conventions
 - Python ≥ 3.11, `src/` layout, full type hints, frozen dataclasses for value objects.

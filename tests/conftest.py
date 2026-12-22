@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Shared fixtures. Tests never read or write the user's real PWGui configuration, cache or runs."""
 
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -60,6 +66,11 @@ def _stop_detached_jobs(roots: list[Path]) -> None:
 
     for root in roots:
         for job_file in root.rglob("job.json"):
+            # Remote mirrors are test fixtures here; cancelling one would call a cluster.
+            from pwgui.core.remote.jobs import is_remote
+
+            if is_remote(job_file.parent):
+                continue
             job = attach(job_file.parent)
             if job is not None and not job.finished:
                 job.cancel()
@@ -233,3 +244,39 @@ echo " {done}" > "$seed.wout"
     for program in ("bader", "btp2"):  # found by the code registry; runs come with their WPs
         _script(d / program, "exit 0\n")
     return d
+
+
+FAKE_REMOTE_BIN = Path(__file__).parent / "fakes" / "remote"
+
+
+@dataclass(frozen=True)
+class FakeRemote:
+    """The fake tools' directory and the call log they append to."""
+
+    bin_dir: Path
+    log: Path
+
+    def calls(self, program: str | None = None) -> list[dict[str, Any]]:
+        if not self.log.exists():
+            return []
+        entries = [
+            json.loads(line)
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        if program is not None:
+            return [entry for entry in entries if entry["program"] == program]
+        return entries
+
+
+@pytest.fixture
+def fake_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeRemote:
+    """Put fake ssh/rsync/sbatch/squeue/sacct/scancel/srun first on PATH."""
+    for path in FAKE_REMOTE_BIN.iterdir():
+        if path.is_file():
+            path.chmod(0o755)
+    log = tmp_path / "remote.log"
+    monkeypatch.setenv("FAKE_REMOTE_LOG", str(log))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "xdg-runtime"))
+    monkeypatch.setenv("PATH", f"{FAKE_REMOTE_BIN}{os.pathsep}{os.environ['PATH']}")
+    return FakeRemote(FAKE_REMOTE_BIN, log)

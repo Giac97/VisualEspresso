@@ -35,6 +35,8 @@ from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import Diagnosis, PwOutParser, PwProgress
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.qe.results import PwResults
+from pwgui.core.remote.jobs import RemoteJob, RemoteJobStatus
+from pwgui.core.remote.slurm import SlurmQuery, query_slurm
 from pwgui.core.run.jobfile import FINAL_STATES
 from pwgui.core.run.local import LocalJob, RunOutcome, RunResult, RunSpec, collect, submit
 from pwgui.core.run.workflow import (
@@ -48,7 +50,7 @@ from pwgui.core.run.workflow import (
 )
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.model import Workflow
-from pwgui.errors import RunError
+from pwgui.errors import RemoteError, RunError
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.jobs")
@@ -91,8 +93,10 @@ class Job:
     output: list[str] = field(default_factory=list)
     #: (project root, calculation id) when the job belongs to a project calculation
     project_calc: tuple[Path, str] | None = None
-    #: the detached run, once submitted
+    #: the detached run, once submitted (a RemoteJob for a cluster mirror)
     local: LocalJob | None = None
+    #: a remote mirror whose cluster could not be reached in the last poll
+    disconnected: bool = False
     pbc: tuple[bool, bool, bool] = (True, True, True)
     stop_requested: bool = False
     #: what the run is checked against (from the calculation, or from job.json when adopted)
@@ -156,6 +160,7 @@ class _Update:
     check: WorkflowCheck | None = None  # workflows: steps that finished since the last poll
     step_info: tuple[StepInfo, ...] = ()  # workflows
     progress_step: str | None = None  # workflows: the pw.x step ``progress`` belongs to
+    disconnected: bool = False  # a remote cluster could not be reached
 
 
 def _tail_steps(
@@ -194,10 +199,12 @@ def _tail_steps(
     return lines, parsed, targets
 
 
-def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
+def _poll_workflow(
+    job: Job, known: frozenset[str], remote_status: RemoteJobStatus | None = None
+) -> _Update:
     local = job.local
     assert isinstance(local, WorkflowJob)
-    state = local.status()
+    state = remote_status.state if remote_status is not None else local.status()
     info = local.info()
     step_info = tuple(local.steps())
     steps = {s.name: s.state for s in step_info}
@@ -207,10 +214,14 @@ def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
     finished = {n for n, s in steps.items() if s in _TAIL_DONE}
     check = None
     if final or finished - known:
-        _, check = check_workflow(job.workdir, job.pbc, known)
+        _, check = check_workflow(job.workdir, job.pbc, known, job=local)
     order = list(steps)
     if final:
         message = _workflow_outcome(state, steps, check)
+    elif remote_status is not None and remote_status.state == "submitted":
+        message = remote_status.message or "queued"
+    elif remote_status is not None and remote_status.disconnected:
+        message = remote_status.message or "disconnected"
     elif current in steps:
         program = next(s.program for s in step_info if s.name == current)
         message = f"step {order.index(current) + 1} of {len(order)}: {current} ({program})"
@@ -231,6 +242,7 @@ def _poll_workflow(job: Job, known: frozenset[str]) -> _Update:
         check=check,
         step_info=step_info,
         progress_step=parsed,
+        disconnected=bool(remote_status and remote_status.disconnected),
     )
 
 
@@ -288,17 +300,20 @@ def _workflow_outcome(state: str, steps: dict[str, str], check: WorkflowCheck | 
     return f"{state} after {done} of {len(steps)} steps"
 
 
-def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
+def _poll_jobs(
+    jobs: Sequence[Job], remote_states: Mapping[LocalJob, RemoteJobStatus] | None = None
+) -> list[_Update]:
     """Background task: new output, parsed progress, state and (when final) the outcome of each
-    job."""
+    job. ``remote_states`` are the cluster poll's answers (so no ssh call happens here)."""
     updates = []
     for job in jobs:
+        remote = remote_states.get(job.local) if remote_states and job.local else None
         if job.is_workflow:
-            updates.append(_poll_workflow(job, frozenset(job.known_steps)))
+            updates.append(_poll_workflow(job, frozenset(job.known_steps), remote))
             continue
         local = job.local
         assert local is not None
-        state = local.status()
+        state = remote.state if remote is not None else local.status()
         lines = local.read_output()
         outcome = None
         final = state in FINAL_STATES
@@ -312,8 +327,70 @@ def _poll_jobs(jobs: Sequence[Job]) -> list[_Update]:
         progress = job.parser.progress if lines or final else None
         started = local.info().get("started") if job.started is None else None
         targets = local.targets() if job.targets is None else None
-        updates.append(_Update(job, lines[-MAX_LINES:], state, started, outcome, progress, targets))
+        updates.append(
+            _Update(
+                job,
+                lines[-MAX_LINES:],
+                state,
+                started,
+                outcome,
+                progress,
+                targets,
+                message=remote.message if remote is not None else "",
+                disconnected=bool(remote and remote.disconnected),
+            )
+        )
     return updates
+
+
+def _poll_one_remote(job: Job, remote: RemoteJob, query: SlurmQuery) -> list[_Update]:
+    """Sync/fetch one mirror after the cluster's batch query, then read it like a local job."""
+    status = remote.status_from_query(query)
+    if status.disconnected:
+        remote.apply_poll(status)
+        return [
+            _Update(
+                job,
+                [],
+                job.status if job.status != "queued" else "running",
+                None,
+                None,
+                message=status.message,
+                disconnected=True,
+            )
+        ]
+    try:
+        if status.state == "running":
+            remote.sync()
+            status = remote.status_from_query(query)
+        if (status.final or status.slurm_terminal) and not remote.submission.complete:
+            remote.fetch()
+            status = remote.status_from_query(query)
+            if not status.final:
+                # Slurm ended before the supervisor wrote its last job.json: fetch again later.
+                remote.set_complete(False)
+    except RemoteError as exc:
+        remote.apply_poll(
+            RemoteJobStatus(
+                status.state,
+                f"disconnected: {exc}",
+                disconnected=True,
+                error=str(exc),
+            )
+        )
+        return [
+            _Update(
+                job,
+                [],
+                job.status if job.status != "queued" else "running",
+                None,
+                None,
+                message=f"disconnected: {exc}",
+                disconnected=True,
+            )
+        ]
+    remote.apply_poll(status)
+    return _poll_jobs([job], {remote: status})
 
 
 class JobManager(QObject):
@@ -328,6 +405,8 @@ class JobManager(QObject):
         self.jobs: list[Job] = []
         self._ids = itertools.count(1)
         self._polling = False
+        self._remote_polling = False
+        self._last_remote_poll: dict[tuple[str, str | None], float] = {}
         self._shut_down = False
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
@@ -365,6 +444,7 @@ class JobManager(QObject):
         """Follow a run started earlier (e.g. before the GUI was restarted)."""
         job = Job(next(self._ids), name, None, spec or RunSpec(), local.workdir)
         job.local, job.pbc, job.project_calc = local, pbc, project_calc
+        job.disconnected = False
         job.status = "running"
         self.jobs.append(job)
         log.info("Job %d (%s) attached in %s", job.id, name, job.workdir)
@@ -406,6 +486,7 @@ class JobManager(QObject):
         """Follow a workflow started earlier; ``known`` steps are recorded already."""
         job = Job(next(self._ids), name, None, spec or RunSpec(), local.workdir)
         job.local, job.pbc, job.is_workflow = local, pbc, True
+        job.disconnected = False
         job.project_workflow = project_workflow
         job.known_steps = set(known or ())
         job.status = "running"
@@ -429,12 +510,27 @@ class JobManager(QObject):
             self._start_next()
         elif job.status == "running":
             job.stop_requested = True
-            if job.local is not None:
-                job.local.cancel()  # the supervisor stops pw.x; polling reports "cancelled"
+            local = job.local
+            if local is not None:
+                if isinstance(local, RemoteJob):
+                    # scancel and the remote cancel file are network calls: never on the GUI thread
+                    run_in_background(
+                        local.cancel,
+                        lambda _result: None,
+                        lambda exc: self._cancel_failed(job, exc),
+                        self,
+                    )
+                else:
+                    local.cancel()  # the supervisor stops pw.x; polling reports "cancelled"
 
     def stop_all(self) -> None:
         for job in self.active():
             self.stop(job)
+
+    def _cancel_failed(self, job: Job, exc: BaseException) -> None:
+        job.message = str(exc)
+        log.error("Cannot cancel job %d (%s): %s", job.id, job.name, exc)
+        self.job_changed.emit(job)
 
     def set_config(self, config: Config) -> None:
         """New settings (e.g. a higher ``run.max_parallel``): start what may start now."""
@@ -486,25 +582,101 @@ class JobManager(QObject):
 
     # ------------------------------------------------------------------ polling
     def _poll(self) -> None:
-        if self._polling or self._shut_down:
+        if self._shut_down:
             return
-        jobs = [j for j in self.jobs if j.status == "running" and j.local is not None]
-        if not jobs:
-            if not self.running():
-                self._timer.stop()
-            return
-        self._polling = True
-        run_in_background(lambda: _poll_jobs(jobs), self._apply, self._poll_failed, self)
+        local_jobs = [
+            j
+            for j in self.jobs
+            if j.status == "running" and j.local is not None and not isinstance(j.local, RemoteJob)
+        ]
+        if local_jobs and not self._polling:
+            self._polling = True
+            run_in_background(
+                lambda: _poll_jobs(local_jobs), self._local_done, self._poll_failed, self
+            )
+        self._poll_remote()
+        if not self.active():
+            self._timer.stop()
 
     def _poll_failed(self, exc: BaseException) -> None:
         self._polling = False
         log.error("Cannot poll the running jobs: %s", exc)
 
-    def _apply(self, updates: list[_Update]) -> None:
+    def _remote_groups(self, now: float) -> dict[tuple[str, str | None], list[Job]]:
+        groups: dict[tuple[str, str | None], list[Job]] = {}
+        for job in self.jobs:
+            remote = job.local
+            if job.status != "running" or not isinstance(remote, RemoteJob):
+                continue
+            key = (remote.profile.name, remote.submission.cluster)
+            groups.setdefault(key, []).append(job)
+        due: dict[tuple[str, str | None], list[Job]] = {}
+        for key, jobs in groups.items():
+            profile = jobs[0].local.profile  # type: ignore[union-attr]
+            last = self._last_remote_poll.get(key)
+            if last is None or now - last >= profile.poll_interval_s:
+                self._last_remote_poll[key] = now
+                due[key] = jobs
+        return due
+
+    def _poll_remote(self) -> None:
+        """One Slurm query per due cluster (for all its jobs), then sync/fetch each mirror."""
+        if self._remote_polling or self._shut_down:
+            return
+        groups = self._remote_groups(time.monotonic())
+        if not groups:
+            return
+        self._remote_polling = True
+
+        def work() -> list[_Update]:
+            updates: list[_Update] = []
+            for jobs in groups.values():
+                first = jobs[0].local
+                assert isinstance(first, RemoteJob)
+                ids = [job.local.submission.job_id for job in jobs]  # type: ignore[union-attr]
+                try:
+                    query = query_slurm(
+                        first.connection,
+                        ids,
+                        first.submission.cluster,
+                    )
+                except RemoteError as exc:
+                    query = SlurmQuery(error=str(exc))
+                for job in jobs:
+                    remote = job.local
+                    assert isinstance(remote, RemoteJob)
+                    updates.extend(_poll_one_remote(job, remote, query))
+            return updates
+
+        run_in_background(work, self._remote_done, self._poll_remote_failed, self)
+
+    def _poll_remote_failed(self, exc: BaseException) -> None:
+        self._remote_polling = False
+        log.error("Cannot poll the remote jobs: %s", exc)
+
+    def _local_done(self, updates: list[_Update]) -> None:
         self._polling = False
+        self._apply(updates)
+
+    def _remote_done(self, updates: list[_Update]) -> None:
+        self._remote_polling = False
+        self._apply(updates)
+
+    def _apply(self, updates: list[_Update]) -> None:
         if self._shut_down:
             return
         for u in updates:
+            if u.disconnected:
+                changed = not u.job.disconnected or u.job.message != u.message
+                u.job.disconnected = True
+                if u.message:
+                    u.job.message = u.message
+                if changed:
+                    self.job_changed.emit(u.job)
+                continue
+            if u.job.disconnected:
+                u.job.disconnected = False
+                u.job.message = ""
             for line in u.lines:
                 self.job_output.emit(u.job, line)
             if u.progress_step is not None and u.progress_step != u.job.progress_step:
@@ -523,6 +695,9 @@ class JobManager(QObject):
                 self._finished(u.job, u.outcome)
             if u.steps is not None:
                 self._workflow_update(u)
+            elif u.message and not u.job.is_workflow and u.message != u.job.message:
+                u.job.message = u.message
+                self.job_changed.emit(u.job)
         self._start_next()
 
     def _workflow_update(self, u: _Update) -> None:

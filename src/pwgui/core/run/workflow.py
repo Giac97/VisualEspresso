@@ -280,7 +280,11 @@ class WorkflowCheck:
 
 
 def check_workflow(
-    workdir: Path, pbc: Sequence[bool] | None = None, known: Collection[str] = ()
+    workdir: Path,
+    pbc: Sequence[bool] | None = None,
+    known: Collection[str] = (),
+    *,
+    job: WorkflowJob | None = None,
 ) -> tuple[WorkflowJob | None, WorkflowCheck | None]:
     """The workflow in ``workdir`` and its state, with the outcome of every final step that ran
     and is not in ``known`` (steps already recorded). SCF and relaxation steps are read like a
@@ -291,9 +295,13 @@ def check_workflow(
     from pwgui.core.qe.pw_out import diagnose_run
     from pwgui.core.workflow.analysis import analyze_step
 
-    job = attach_workflow(workdir)
+    if job is None:
+        job = attach_workflow(workdir)
     if job is None:
         return None, None
+    from pwgui.core.remote.jobs import ensure_remote_fetched
+
+    ensure_remote_fetched(job)
     info = job.info()
     entries: dict[str, dict[str, Any]] = info.get("steps", {})
     states = job.step_states()
@@ -362,9 +370,10 @@ def supervise_workflow(
     for step in workflow.steps:
         entry = steps[step.name]
         if stop is None and (stopping or (workdir / CANCEL_FILE).exists()):
-            stop = "cancelled"
+            # SIGTERM writes a cancel file (or records "cancelled"); SIGUSR1 records "timeout".
+            stop = stopping[0] if stopping else "cancelled"
         if stop is not None:
-            entry["state"] = "cancelled"
+            entry["state"] = stop
             continue
         if step.parent is not None and steps[step.parent]["state"] != "done":
             entry["state"] = "skipped"
@@ -391,10 +400,29 @@ def supervise_workflow(
             entry.update(state="failed", finished=now(), error=f"Cannot prepare the step: {exc}")
             write_job(workdir, job)
             continue
+        command = entry.get("command")
+        if command is None:
+            # Remote step: build the command here, on the compute node (M4 WP3, decision D7).
+            try:
+                from pwgui.core.remote.launcher import resolve_command
+                from pwgui.core.run.local import spec_from_dict
+
+                resolved = resolve_command(
+                    job,
+                    step.program,
+                    step_spec(step, spec_from_dict(job)),
+                    step.input_name,
+                )
+            except RunError as exc:
+                entry.update(state="failed", finished=now(), error=str(exc))
+                write_job(workdir, job)
+                continue
+            command = [str(c) for c in resolved]
+            entry["command"] = command
         stopped, returncode, start_error = execute(
             workdir,
             job,
-            entry["command"],
+            [str(c) for c in command],
             stepdir,
             stepdir / step.output_name,
             stepdir / step.error_name,

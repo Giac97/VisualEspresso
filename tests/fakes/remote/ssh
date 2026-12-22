@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fake ``ssh`` for M4 tests: log argv and run the remote command locally.
+
+The final argument is the remote shell command, passed to ``/bin/sh -c``. Control-master
+maintenance calls (``-O check``/``-O exit``) succeed unless ``FAKE_REMOTE_SSH_DOWN`` is set.
+One JSON line per call is appended to ``FAKE_REMOTE_LOG`` when that variable is set.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+
+def log_call(args: list[str]) -> None:
+    path = os.environ.get("FAKE_REMOTE_LOG")
+    if not path:
+        return
+    entry = {"program": "ssh", "argv": args, "cwd": os.getcwd()}
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    log_call(args)
+    if "-O" in args:
+        if os.environ.get("FAKE_REMOTE_SSH_DOWN"):
+            print("Control socket connect: Connection refused", file=sys.stderr)
+            return 255
+        return 0
+    failure = os.environ.get("FAKE_REMOTE_SSH_FAIL")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 255
+    if not args:
+        return 2
+    return subprocess.call(["/bin/sh", "-c", args[-1]])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

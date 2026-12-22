@@ -23,6 +23,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 JOB_FILE = "job.json"
+#: written locally by the desktop for a remote run (never synced): profile, host, remote
+#: directory and Slurm job ID (M4 WP3; read by RemoteJob in WP4)
+REMOTE_FILE = "remote.json"
 CANCEL_FILE = "cancel"
 SUPERVISOR_LOG = "supervisor.log"
 INPUT_NAME = "pw.in"
@@ -167,6 +170,7 @@ __all__ = [
     "JOB_FILE",
     "KILL_GRACE_S",
     "OUTPUT_NAME",
+    "REMOTE_FILE",
     "SUPERVISOR_LOG",
     "JobState",
     "final_state",

@@ -34,6 +34,7 @@ from pwgui.core.run.jobfile import (
     JOB_FILE,
     KILL_GRACE_S,
     OUTPUT_NAME,
+    REMOTE_FILE,
     SUPERVISOR_LOG,
     JobState,
     host_name,
@@ -44,7 +45,7 @@ from pwgui.core.run.jobfile import (
     supervisor_command,
     write_job,
 )
-from pwgui.errors import PwguiError, RunError
+from pwgui.errors import PwguiError, RemoteError, RunError
 
 if TYPE_CHECKING:
     from pwgui.core.qe.pw_out import Diagnosis
@@ -140,7 +141,7 @@ def build_command(
     nprocs = spec.nprocs if rules.mpi else 1
     command: list[str] = []
     if nprocs > 1 and cfg.mpirun:
-        command += [cfg.mpirun, *cfg.mpirun_args, "-np", str(nprocs)]
+        command += [cfg.mpirun, *cfg.mpirun_args, cfg.mpirun_flag, str(nprocs)]
     command.append(str(path))
     if rules.pools and spec.npool and spec.npool > 1 and nprocs > 1 and cfg.mpirun:
         command += ["-nk", str(spec.npool)]
@@ -461,6 +462,12 @@ def check_job(
     job = attach(workdir)
     if job is None:
         return None, None
+    from pwgui.core.remote.jobs import ensure_remote_fetched
+
+    try:
+        ensure_remote_fetched(job)
+    except RemoteError:
+        return job, None
     if job.finished:
         return job, collect(job.result(), pbc)
     return job, None
@@ -470,6 +477,11 @@ def attach(workdir: Path) -> LocalJob | None:
     """The job in ``workdir``, if it has a job file (running or finished): a
     :class:`~pwgui.core.run.workflow.WorkflowJob` for a workflow."""
     workdir = Path(workdir)
+    if (workdir / REMOTE_FILE).exists():
+        # A remote mirror: RemoteJob/RemoteWorkflowJob poll its Slurm state (M4 WP4).
+        from pwgui.core.remote.jobs import attach_remote
+
+        return attach_remote(workdir)
     info = read_job(workdir)
     if info is None:
         return None

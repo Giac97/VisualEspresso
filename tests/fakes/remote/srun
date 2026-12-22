@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fake ``srun`` for M4 tests: log argv, drop resource options and exec the program."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    path = os.environ.get("FAKE_REMOTE_LOG")
+    if path:
+        entry = {"program": "srun", "argv": args, "cwd": os.getcwd()}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    failure = os.environ.get("FAKE_REMOTE_SRUN_FAIL")
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    takes_value = {
+        "-n",
+        "--ntasks",
+        "-c",
+        "--cpus-per-task",
+        "-N",
+        "--nodes",
+        "-p",
+        "--partition",
+        "-A",
+        "--account",
+        "--qos",
+        "-t",
+        "--time",
+        "--signal",
+        "--nodelist",
+        "-w",
+        "--exclude",
+        "-x",
+    }
+    while args and args[0].startswith("-"):
+        option = args.pop(0)
+        if option in takes_value and args:
+            args.pop(0)
+    if not args:
+        print("fake srun: no program", file=sys.stderr)
+        return 1
+    os.execvp(args[0], args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

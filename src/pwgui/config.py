@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import tomllib
@@ -38,6 +39,7 @@ from typing import Any
 import platformdirs
 
 from pwgui.core.codes.registry import CODES, CodeError, code_of
+from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.errors import ConfigError
 
 log = logging.getLogger(__name__)
@@ -218,6 +220,9 @@ class Config:
     qe_bin_dir: Path | None = None
     mpirun: str | None = None
     mpirun_args: tuple[str, ...] = ()
+    #: process-count flag of the MPI launcher (local Open MPI/mpirun: ``-np``; remote: the
+    #: cluster profile's flag, e.g. ``srun``'s ``-n``). Runtime-only: local config uses the default.
+    mpirun_flag: str = "-np"
     default_nprocs: int = 1
     max_parallel: int = 1
     pseudo_dirs: tuple[Path, ...] = ()
@@ -226,6 +231,8 @@ class Config:
     wannier90_bin_dir: Path | None = None
     bader_bin_dir: Path | None = None
     boltztrap2_bin_dir: Path | None = None
+    #: remote clusters, by name (M4); stored as ``[clusters.<name>]`` tables
+    clusters: Mapping[str, ClusterProfile] = field(default_factory=dict)
     #: File the configuration was read from (None for defaults). Not part of equality.
     source: Path | None = field(default=None, compare=False)
 
@@ -248,6 +255,20 @@ class Config:
         except OSError as exc:
             raise ConfigError(f"{path}: cannot read ({exc}).") from None
         values: dict[str, Any] = {}
+        raw_clusters = data.get("clusters")
+        if raw_clusters is not None:
+            if not isinstance(raw_clusters, dict):
+                raise ConfigError(f"{path}: 'clusters' must be a table of cluster profiles.")
+            clusters: dict[str, ClusterProfile] = {}
+            for name, table in raw_clusters.items():
+                if not isinstance(table, dict):
+                    raise ConfigError(
+                        f"{path}: clusters.{name} must be a table of profile settings."
+                    )
+                clusters[name] = ClusterProfile.from_table(
+                    name, table, where=f"{path}: clusters.{name}"
+                )
+            values["clusters"] = clusters
         for section, table in _sections(data):
             if not isinstance(table, dict):
                 log.warning("%s: ignoring unknown top-level key '%s'.", path, section)
@@ -292,6 +313,11 @@ class Config:
                 lines += ["", f"[{section}]"]
             value = key.to_toml(getattr(self, key.attr))
             lines.append(f"{key.name} = {_toml_value(value)}")
+        for name in sorted(self.clusters):
+            profile = self.clusters[name]
+            lines += ["", f"[clusters.{_toml_key(name)}]"]
+            for field_name, value in profile.to_table().items():
+                lines.append(f"{field_name} = {_toml_value(value)}")
         return "\n".join(lines) + "\n"
 
     # ------------------------------------------------------------------ key access (CLI)
@@ -305,6 +331,29 @@ class Config:
         except ConfigError as exc:
             raise ConfigError(f"'{dotted}': {exc}") from None
         return replace(self, **{key.attr: value})
+
+    # ------------------------------------------------------------------ clusters (M4)
+    def cluster(self, name: str) -> ClusterProfile:
+        try:
+            return self.clusters[name]
+        except KeyError:
+            known = ", ".join(sorted(self.clusters)) or "(none configured)"
+            raise ConfigError(f"Unknown cluster {name!r}. Clusters: {known}.") from None
+
+    def with_cluster(self, profile: ClusterProfile) -> Config:
+        """This configuration with ``profile`` added or replaced (same name)."""
+        clusters = dict(self.clusters)
+        clusters[profile.name] = profile
+        return replace(self, clusters=clusters)
+
+    def without_cluster(self, name: str) -> Config:
+        """This configuration without the cluster ``name``."""
+        if name not in self.clusters:
+            known = ", ".join(sorted(self.clusters)) or "(none configured)"
+            raise ConfigError(f"Unknown cluster {name!r}. Clusters: {known}.")
+        clusters = dict(self.clusters)
+        del clusters[name]
+        return replace(self, clusters=clusters)
 
     # ------------------------------------------------------------------ resolution
     def effective_pseudo_dirs(self, env: Mapping[str, str] | None = None) -> tuple[Path, ...]:
@@ -371,11 +420,18 @@ def _sections(data: Mapping[str, Any]) -> list[tuple[str, Any]]:
     """Top-level tables, with ``[codes.<name>]`` tables as sections of their own."""
     out: list[tuple[str, Any]] = []
     for section, table in data.items():
+        if section == "clusters":
+            continue  # parsed by Config.load_file, one profile per subtable
         if section == "codes" and isinstance(table, dict):
             out += [(f"codes.{name}", sub) for name, sub in table.items()]
         else:
             out.append((section, table))
     return out
+
+
+def _toml_key(name: str) -> str:
+    """A TOML table key: bare when simple, quoted otherwise (dots would nest tables)."""
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
 
 
 def _key(dotted: str) -> _Key:
