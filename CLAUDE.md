@@ -32,6 +32,7 @@ pwgui run S W --properties bands,dos   # a workflow (also `export --properties`)
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
+pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
@@ -212,7 +213,14 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Wannier90 built without MPI exits 0 on errors: success is the marker in `<seed>.wout`. The
   results (`analysis` kind `wannier`, `results.json.gz`) are read from `.wout` and `_band.dat`.
 
-## Phase diagrams (`core/thermo/`, M5 WP6a)
+## Optics (`core/qe/optics.py`, M5 WP8)
+- Property `optics` = SCF → `onscf` (nscf, automatic mesh, `nosym` + `noinv`: epsilon.x stops with
+  "non uniform kpt grid" if time reversal reduces the mesh) → `epsilon` (`epsilon.x -in`,
+  kind `eps`). Norm-conserving pseudopotentials only (PAW/US: "USPP are not implemented").
+  epsilon.x has no `.def`: `optics.epsilon_text` writes its two namelists; it reads the nscf's
+  outdir in place. Files: `epsr/epsi/eels/ieps_<prefix>.dat` (eV; columns x, y, z).
+
+## Phase diagrams (`core/thermo/, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a
   phase needs a reservoir (gas from NIST-JANAF Shomate fits in `data/gases.json`, solid = a
   finished element bulk run, free = Δμ axis). Vendor gas data with `tools/fetch_thermo.py`,

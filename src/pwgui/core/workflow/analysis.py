@@ -24,8 +24,10 @@ import numpy as np
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
 from pwgui.core.qe.hp import read_hubbard_parameters
 from pwgui.core.qe.kpath import KPath
+from pwgui.core.qe.optics import read_epsilon
 from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
+from pwgui.core.qe.pw_input import DEFAULT_PREFIX
 from pwgui.core.qe.wannier import WannierError, read_band_dat, read_wout
 from pwgui.core.structure.model import element_of_kind
 from pwgui.core.workflow.model import Step
@@ -142,6 +144,8 @@ def analyze_step(
         return _hp(stepdir)
     if step.kind == "w90":
         return _wannier(stepdir)
+    if step.kind == "eps":
+        return _optics(stepdir, step)
     return None
 
 
@@ -213,6 +217,35 @@ def _wannier(stepdir: Path) -> dict[str, Any]:
         "iterations": int(result.iterations[-1]) if len(result.iterations) else 0,
         "converged": result.converged,
         "bands": "band_energies_ev" in arrays,
+    }
+
+
+def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
+    prefix = DEFAULT_PREFIX
+    text = (stepdir / step.input_name).read_text() if (stepdir / step.input_name).is_file() else ""
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "prefix":
+            prefix = value.strip().strip("'")
+    result = read_epsilon(stepdir, prefix)
+    write_step_results(
+        stepdir,
+        "optics",
+        {
+            "energies_ev": result.energies_ev,
+            "eps1": result.eps1,
+            "eps2": result.eps2,
+            "loss": result.loss,
+            "ieps": result.ieps,
+        },
+    )
+    peaks = [result.peak(axis) for axis in range(3)]
+    return {
+        "kind": "optics",
+        "static": [float(x) for x in result.static],
+        "peak_ev": [p[0] for p in peaks],
+        "peak_eps2": [p[1] for p in peaks],
+        "wmax_ev": float(result.energies_ev[-1]),
     }
 
 
@@ -408,6 +441,12 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "optics":
+        static = analysis.get("static") or []
+        if not static:
+            return ""
+        mean = sum(static) / len(static)
+        return f"ε₁(0) = {mean:.2f}, ε₂ peak at {analysis['peak_ev'][0]:.2f} eV"
     if kind == "wannier":
         spread = analysis.get("total_spread")
         if spread is None:

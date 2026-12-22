@@ -52,6 +52,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #: pslibrary 1.0.0 PAW files (tools/fetch_test_pseudos.py)
 PT = "Pt.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
+#: norm-conserving ONCV (SG15-style, from the pseudo-dojo/ONCV set) for epsilon.x
+SI_NC = "Si_ONCV_PBE-1.2.upf"
 #: files kept from each step directory (glob patterns)
 KEEP = (
     "*.in",
@@ -66,6 +68,11 @@ KEEP = (
     "*.wout",
     "*_band.dat",
     "*_band.kpt",
+    # epsilon.x (si-optics)
+    "epsr_*.dat",
+    "epsi_*.dat",
+    "eels_*.dat",
+    "ieps_*.dat",
     "*_band.labelinfo.dat",
 )
 #: steps whose XML is kept
@@ -172,7 +179,23 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI)}, options)
         return plan_workflow(calc, ["wannier"], post, name="Si")
 
+    def si_optics() -> Workflow:
+        # independent-particle spectra of Si with norm-conserving ONCV (epsilon.x takes no
+        # PAW or US files); a coarse mesh and a short grid keep the files small (M5 WP8)
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(optics_kspacing=0.45, optics_wmax_ev=15.0, optics_nw=151)
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 25.0, "ecutrho": 100.0}},
+            post=post,
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_workflow(calc, ["optics"], post, name="Si")
+
     return {
+        "si-optics": si_optics,
         "si": si,
         "fe": fe,
         "si-slab": si_slab,

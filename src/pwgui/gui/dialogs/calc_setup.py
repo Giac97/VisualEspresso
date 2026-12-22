@@ -159,6 +159,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "work_function": "Work function of a slab (electrostatic potential, cube file)",
     "hubbard_u": "Hubbard U of the DFT+U manifolds by linear response (hp.x)",
     "wannier": "Maximally localized Wannier functions and interpolated bands (Wannier90)",
+    "optics": "Optical spectra ε(ω), independent particles (epsilon.x, norm-conserving only)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -983,6 +984,33 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.hp_form = form
+        optics = QGroupBox("Optical spectra")
+        column = QVBoxLayout(optics)
+        self._property_check(column, "optics")
+        form = QFormLayout()
+        self.optics_kspacing = _dspin(0.05, 5.0, defaults.optics_kspacing, 0.05, 2, self)
+        self.optics_kspacing.setToolTip(
+            "Spacing of the full uniform k-mesh (no symmetry): spectra need dense meshes."
+        )
+        self._field(form, "k-spacing (Å⁻¹)", self.optics_kspacing)
+        self.optics_wmax = _dspin(1.0, 200.0, defaults.optics_wmax_ev, 1.0, 1, self)
+        self._field(form, "Highest energy (eV)", self.optics_wmax)
+        self.optics_nw = _ispin(10, 20000, defaults.optics_nw, self)
+        self._field(form, "Energy points", self.optics_nw)
+        self.optics_smear = _dspin(0.001, 5.0, defaults.optics_smear_ev, 0.05, 3, self)
+        self._field(form, "Broadening (eV)", self.optics_smear)
+        self.optics_nbnd = _ispin(0, 2000, 0, self)
+        self.optics_nbnd.setSpecialValueText("Automatic")
+        self._field(form, "Bands", self.optics_nbnd)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "epsilon.x needs norm-conserving pseudopotentials, empty bands and every k-point "
+                "of the mesh, so PWGui runs an nscf calculation without symmetry first. Metals "
+                "get the intraband (Drude) term."
+            )
+        )
+        self.optics_form = form
         wannier = QGroupBox("Wannier functions")
         column = QVBoxLayout(wannier)
         self._property_check(column, "wannier")
@@ -1026,6 +1054,7 @@ class CalculationSetupDialog(QDialog):
             surface,
             hubbard,
             wannier,
+            optics,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1494,6 +1523,7 @@ class CalculationSetupDialog(QDialog):
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
             (self.w90_form, ("wannier",)),
+            (self.optics_form, ("optics",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1551,6 +1581,11 @@ class CalculationSetupDialog(QDialog):
             work_function_axis=int(axis) if axis else None,
             hp_q_spacing=self.hp_q_spacing.value(),
             hp_conv_thr_chi=float(self.hp_conv_thr_chi.currentData()),
+            optics_kspacing=self.optics_kspacing.value(),
+            optics_wmax_ev=self.optics_wmax.value(),
+            optics_nw=self.optics_nw.value(),
+            optics_smear_ev=self.optics_smear.value(),
+            optics_nbnd=self.optics_nbnd.value() or None,
             wannier_mode=self.w90_mode.currentData(),
             wannier_num_wann=self.w90_num_wann.value() or None,
             wannier_kspacing=self.w90_kspacing.value(),
@@ -1760,6 +1795,11 @@ class CalculationSetupDialog(QDialog):
         if self.hp_conv_thr_chi.findData(post.hp_conv_thr_chi) < 0:
             self.hp_conv_thr_chi.addItem(f"{post.hp_conv_thr_chi:g}", post.hp_conv_thr_chi)
         self._select(self.hp_conv_thr_chi, post.hp_conv_thr_chi)
+        self.optics_kspacing.setValue(post.optics_kspacing)
+        self.optics_wmax.setValue(post.optics_wmax_ev)
+        self.optics_nw.setValue(post.optics_nw)
+        self.optics_smear.setValue(post.optics_smear_ev)
+        self.optics_nbnd.setValue(post.optics_nbnd or 0)
         self._select(self.w90_mode, post.wannier_mode)
         self.w90_num_wann.setValue(post.wannier_num_wann or 0)
         self.w90_kspacing.setValue(post.wannier_kspacing)

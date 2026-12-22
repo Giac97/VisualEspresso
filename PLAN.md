@@ -622,6 +622,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     centres in 3D, the spread's convergence and the interpolated bands over DFT bands computed
     at the same k-points (a `wbands` step), with the deviation in the frozen window.
 
+37. **Optics starts with epsilon.x (2026-12-22), M5 WP8.** Independent-particle ε(ω) for
+    norm-conserving files, from an nscf run on the full mesh without symmetry or time reversal.
+    The `turbo_*` programs (molecules, TDDFT) follow as the rest of WP8.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

@@ -68,6 +68,7 @@ Property = Literal[
     "work_function",
     "hubbard_u",
     "wannier",
+    "optics",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -187,6 +188,16 @@ class PostOptions:
     wannier_mu_ev: float = 0.0  # erfc: scdm_mu above the Fermi energy (eV)
     wannier_sigma_ev: float = 2.0  # erfc: scdm_sigma (eV)
     wannier_projections: tuple[str, ...] = ()
+    #: optical spectra (core.qe.optics, epsilon.x); energies in eV
+    optics_kspacing: float = 0.25  # Å⁻¹ incl. 2π: the full uniform mesh of the nscf run
+    optics_nbnd: int | None = None  # None: twice the occupied bands (at least 8 empty)
+    optics_wmin_ev: float = 0.0
+    optics_wmax_ev: float = 20.0
+    optics_nw: int = 400
+    optics_smeartype: Literal["gauss", "lorentz"] = "gauss"
+    optics_smear_ev: float = 0.1  # interband broadening
+    optics_intrasmear_ev: float = 0.1  # intraband (Drude) broadening, metals only
+    optics_shift_ev: float = 0.0  # scissor shift of the empty bands
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 
@@ -589,6 +600,17 @@ def build_bands_at(scf: PwCalculation, kpoints: KList, nbnd: int) -> PwCalculati
     return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
 
 
+def build_optics_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalculation:
+    """The pw.x ``nscf`` run behind epsilon.x: the automatic mesh with every point (``nosym``,
+    ``noinv``) and ``nbnd`` bands."""
+    params = _non_scf(scf, "nscf", kpoints, PostOptions(nbnd=nbnd))
+    system = params["system"]
+    system["nbnd"] = max(nbnd, int(system.get("nbnd", 0)))
+    system["nosym"] = True
+    system["noinv"] = True
+    return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
+
+
 def build_wannier_nscf(scf: PwCalculation, kpoints: KList, nbnd: int, exact: bool) -> PwCalculation:
     """The pw.x ``nscf`` run behind Wannier90: the explicit full uniform mesh ``kpoints``
     without symmetry (pw2wannier90 needs every k-point of the mesh, in Wannier90's order) and
@@ -910,6 +932,7 @@ __all__ = [
     "build_bands",
     "build_bands_at",
     "build_nscf",
+    "build_optics_nscf",
     "build_pw",
     "build_wannier_nscf",
     "cutoffs",

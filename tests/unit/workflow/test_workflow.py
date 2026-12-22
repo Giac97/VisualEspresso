@@ -75,8 +75,8 @@ def test_root_alone_and_refused_roots(lib) -> None:
     assert shape(plan_workflow(calc_for(lib, calculation="md"), [])) == [("md", "pw", None)]
     with pytest.raises(WorkflowError, match="Start from an SCF"):
         plan_workflow(calc_for(lib, calculation="md"), ["dos"])
-    with pytest.raises(WorkflowError, match="optics"):
-        plan_workflow(calc_for(lib), ["optics"])  # type: ignore[list-item]
+    with pytest.raises(WorkflowError, match="phonons"):
+        plan_workflow(calc_for(lib), ["phonons"])  # type: ignore[list-item]
 
 
 @pytest.mark.parametrize(
@@ -283,14 +283,29 @@ def test_step_properties(lib) -> None:
 def test_unavailable_properties(lib) -> None:
     from pwgui.core.workflow.recipes import PROPERTIES, unavailable_properties
 
-    assert set(unavailable_properties(calc_for(lib))) == {"spin_density", "hubbard_u"}
-    assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {"hubbard_u", "wannier"}
+    assert set(unavailable_properties(calc_for(lib))) == {
+        "spin_density",
+        "hubbard_u",
+        "optics",  # the PAW file
+    }
+    assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {
+        "hubbard_u",
+        "wannier",
+        "optics",
+    }
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
-    assert set(noncollinear) == {"spin_density", "elf", "hubbard_u", "wannier"}
+    assert set(noncollinear) == {
+        "spin_density",
+        "elf",
+        "hubbard_u",
+        "wannier",
+        "optics",
+    }
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
     assert set(unavailable_properties(calc_for(lib, spin="collinear", hubbard=hubbard))) == {
-        "wannier"
+        "wannier",
+        "optics",
     }
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
@@ -371,6 +386,6 @@ def test_properties_missing_programs(fake_qe, tmp_path) -> None:
         (partial / program).symlink_to(fake_qe / program)
     missing = properties_missing_programs(Config(qe_bin_dir=partial))
     assert set(missing) == {"pdos", "charge_density", "spin_density", "elf", "work_function",
-                            "hubbard_u", "wannier"}  # fmt: skip
+                            "hubbard_u", "wannier", "optics"}  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

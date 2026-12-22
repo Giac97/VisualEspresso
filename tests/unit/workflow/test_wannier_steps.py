@@ -278,3 +278,72 @@ def test_band_deviation_inside_the_frozen_window() -> None:
         band_deviation(wannier[:1], dft, None)
     with pytest.raises(ValueError, match="window"):
         band_deviation(wannier, dft, froz_max_ev=-5.0)
+
+
+# ---------------------------------------------------------------- optics (M5 WP8)
+def nc_calc(lib, **options):
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    return build_pw(
+        s, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")}, CalcOptions(occupations="fixed", **options)
+    )
+
+
+def test_optics_recipe_and_inputs(lib) -> None:
+    wf = plan_workflow(nc_calc(lib), ["optics"], PostOptions(optics_kspacing=0.6))
+    assert [(s.name, s.kind, s.parent) for s in wf.steps] == [
+        ("scf", "pw", None),
+        ("onscf", "nscf", "scf"),
+        ("epsilon", "eps", "onscf"),
+    ]
+    assert wf.step("epsilon").program == "epsilon.x"
+    assert wf.step("epsilon").input_name == "epsilon.in"
+    assert all(step_properties(s) == ("optics",) for s in wf.steps[1:])
+    rendered = render_all(wf)
+    assert all(r.ok for r in rendered.values()), {n: r.issues for n, r in rendered.items()}
+    assert "noinv = .true." in str(rendered["onscf"].text)
+    assert "outdir = '../onscf/out'" in str(rendered["epsilon"].text)
+    assert parse_properties("eps, dielectric") == ["optics"]
+
+
+def test_optics_refuses_paw_files(lib) -> None:
+    wf = plan_workflow(si_calc(lib, occupations="fixed"), ["optics"], PostOptions())
+    rendered = render_all(wf)
+    assert rendered["onscf"].text is None
+    assert {i.code for i in rendered["onscf"].issues} == {"optics.uspp"}
+    assert "optics.uspp" in {i.code for i in rendered["epsilon"].issues}
+    assert "norm-conserving" in unavailable_properties(si_calc(lib))["optics"]
+    assert "optics" not in unavailable_properties(nc_calc(lib))
+
+
+@posix
+def test_optics_run_and_analysis(lib, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-optics")))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    wf = plan_workflow(nc_calc(lib), ["optics"], PostOptions())
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=2))
+    assert job.wait(timeout_s=60) == "done"
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    outcome = check.outcomes["epsilon"]
+    assert outcome.analysis_error is None
+    summary = outcome.analysis
+    assert summary is not None
+    assert summary["kind"] == "optics"
+    assert len(summary["static"]) == 3
+    assert 3.0 < summary["peak_ev"][0] < 5.0
+    assert analysis_summary(summary).startswith("ε₁(0) = ")
+    data = load_step_results(job.step_dir("epsilon"))
+    assert len(data["energies_ev"]) == 151
+    assert len(data["eps2"][0]) == 3
+
+
+@posix
+def test_optics_without_replay_uses_the_fake_files(lib, fake_qe, tmp_path) -> None:
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(
+        plan_workflow(nc_calc(lib), ["optics"], PostOptions()), tmp_path / "wf", cfg, RunSpec()
+    )
+    assert job.wait(timeout_s=60) == "done"
+    assert (job.step_dir("epsilon") / "epsr_pwgui.dat").is_file()
+    commands = job.info()["steps"]["epsilon"]["command"]
+    assert commands[-2:] == ["-in", "epsilon.in"]

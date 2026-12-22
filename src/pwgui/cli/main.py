@@ -172,7 +172,21 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LIST",
         help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
         "bands, dos, pdos, density, spin, elf, workfunction, hubbard (U of the --hubbard "
-        "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections)",
+        "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections), "
+        "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only)",
+    )
+    properties.add_argument(
+        "--optics-kspacing",
+        type=float,
+        default=0.25,
+        metavar="D",
+        help="optics: spacing of the full uniform k-mesh in 1/Å incl. 2π (0.25)",
+    )
+    properties.add_argument(
+        "--optics-wmax", type=float, default=20.0, metavar="EV", help="optics: highest energy (20)"
+    )
+    properties.add_argument(
+        "--optics-smear", type=float, default=0.1, metavar="EV", help="optics: broadening (0.1)"
     )
     properties.add_argument(
         "--wannier-mode",
@@ -1192,6 +1206,9 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
     post = PostOptions(
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
+        optics_kspacing=args.optics_kspacing,
+        optics_wmax_ev=args.optics_wmax,
+        optics_smear_ev=args.optics_smear,
         wannier_mode="projections"
         if projections and args.wannier_mode == "auto"
         else args.wannier_mode,

@@ -74,3 +74,33 @@ def test_main_window_opens_it(qtbot, finished) -> None:
     assert window.tab_title(doc) == "Wannier: Si"
     window.close_tab(window.documents.indexOf(doc))
     assert not window.wannier_documents()
+
+
+def test_optics_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from pwgui.core.workflow.optics_data import load_optics
+    from pwgui.gui.documents.optics import OpticsDocument
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-optics")))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = build_pw(s, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")}, CalcOptions(occupations="fixed"))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(plan_workflow(calc, ["optics"]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    check_workflow(tmp_path / "wf")
+    data = load_optics(tmp_path / "wf")
+    assert data.energies_ev is not None
+    assert not data.metal
+    doc = OpticsDocument(data, tmp_path / "wf")
+    qtbot.addWidget(doc)
+    assert "insulator" in doc.summary.text()
+    assert set(doc.plot.curves()) == {"x", "y", "z"}
+    assert len(doc.plot.curves()["x"][0]) == 151
+    doc.quantity.setCurrentIndex(doc.quantity.findData("loss"))
+    assert doc.current_key() == "loss"
+    assert doc.table.item(0, 0).text() == "ε₁(0)"
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_optics(tmp_path / "wf", "Si")
+    qtbot.waitUntil(lambda: bool(window.optics_documents()), timeout=10000)

@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import wannier
+from pwgui.core.qe import optics, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -130,6 +130,8 @@ class _Renderer:
                 path = kpath(parent.structure, post.path_density, post.path)
                 self._paths[name] = path
                 calc = build_bands(parent, path.to_klist(), post)
+            elif step.kind == "nscf" and step.options.get("optics"):
+                calc = optics.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("wannier"):
                 setup, _ = wannier.wannier_setup(parent, _post(step.options))
                 if setup is None:
@@ -164,6 +166,8 @@ class _Renderer:
         step = self.workflow.step(name)
         if step.kind in WANNIER_KINDS:
             rendered = self._render_wannier(step)
+        elif step.kind == "eps":
+            rendered = self._render_epsilon(step)
         else:
             rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
         chain = [step, *self.workflow.ancestors(name)]
@@ -187,6 +191,11 @@ class _Renderer:
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []
+        if step.kind == "nscf" and step.options.get("optics") and step.parent is not None:
+            found = optics.optics_issues(self.calculation(step.parent), _post(step.options))
+            issues += found
+            if has_errors(found):
+                return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "nscf" and step.options.get("wannier") and step.parent is not None:
             _, found = wannier.wannier_setup(self.calculation(step.parent), _post(step.options))
             issues += found
@@ -217,6 +226,23 @@ class _Renderer:
         copy_from = step.parent if step.kind in STARTS_FROM_PARENT else None
         text = calc.to_text(force=True)
         return RenderedStep(step, text, tuple(issues), copy_from, calc, self._paths.get(step.name))
+
+    def _render_epsilon(self, step: Step) -> RenderedStep:
+        if step.parent is None:
+            raise WorkflowError(f"Step {step.name!r} has no parent to read from.")
+        nscf = self.calculation(step.parent)
+        scf = self.calculation(self.workflow.step(step.parent).parent or step.parent)
+        post = _post(step.options)
+        issues = optics.optics_issues(scf, post)
+        where = posixpath.normpath(
+            posixpath.join("..", step.parent, str(nscf.get("control", "outdir", DEFAULT_OUTDIR)))
+        )
+        try:
+            text = optics.epsilon_text(nscf, post, where, step.options.get("parameters"))
+        except optics.OpticsError as exc:
+            issues.append(Issue("error", "optics.managed", str(exc), "optics"))
+            return RenderedStep(step, None, tuple(issues), None)
+        return RenderedStep(step, text, tuple(issues), None)
 
     def _wannier_nscf(self, step: Step) -> Step:
         """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""

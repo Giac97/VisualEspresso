@@ -29,7 +29,19 @@ WORKFLOW_FORMAT = 2
 READ_FORMATS = frozenset({1, 2})
 
 StepKind = Literal[
-    "pw", "scf", "variant", "bands", "nscf", "dos", "projwfc", "pp", "hp", "w90pp", "pw2wan", "w90"
+    "pw",
+    "scf",
+    "variant",
+    "bands",
+    "nscf",
+    "dos",
+    "projwfc",
+    "pp",
+    "hp",
+    "w90pp",
+    "pw2wan",
+    "w90",
+    "eps",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -51,6 +63,7 @@ PROGRAMS: Mapping[StepKind, str] = {
     "w90pp": "wannier90.x",
     "pw2wan": "pw2wannier90.x",
     "w90": "wannier90.x",
+    "eps": "epsilon.x",  # optical spectra (M5 WP8), reads the nscf step's outdir
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other

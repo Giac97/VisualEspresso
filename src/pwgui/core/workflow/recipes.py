@@ -127,6 +127,21 @@ def plan_workflow(
         steps.append(Step("w90", "w90", "pw2wan", dict(options)))
         # DFT bands at the points Wannier90 interpolated at: the deviation is measured there
         steps.append(Step("wbands", "bands", scf, {**options, "wannier_compare": True}))
+    if "optics" in wanted:
+        options = _pick(
+            post_options,
+            "optics_kspacing",
+            "optics_nbnd",
+            "optics_wmin_ev",
+            "optics_wmax_ev",
+            "optics_nw",
+            "optics_smeartype",
+            "optics_smear_ev",
+            "optics_intrasmear_ev",
+            "optics_shift_ev",
+        )
+        steps.append(Step("onscf", "nscf", scf, {"optics": True, **options}))
+        steps.append(Step("epsilon", "eps", "onscf", dict(options)))
     if "hubbard_u" in wanted:
         steps.append(
             Step(
@@ -153,7 +168,11 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind == "bands":
         return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
+    if step.kind == "eps":
+        return ("optics",)
     if step.kind == "nscf":
+        if step.options.get("optics"):
+            return ("optics",)
         return ("wannier",) if step.options.get("wannier") else ("dos", "pdos")
     if step.kind in ("w90pp", "pw2wan", "w90"):
         return ("wannier",)
@@ -184,6 +203,15 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
             "Wannier90 steps support spin-unpolarized calculations only: set Spin treatment "
             "to none."
         )
+    ultrasoft = {
+        kind: info.pseudo_type for kind, info in calc.pseudos.items() if info.is_ultrasoft_or_paw
+    }
+    if ultrasoft:
+        out["optics"] = (
+            "epsilon.x supports norm-conserving pseudopotentials only: "
+            + ", ".join(f"{k} is {t}" for k, t in sorted(ultrasoft.items()))
+            + ". Choose ONCV or PseudoDojo files."
+        )
     noncollinear = calc.get("system", "noncolin", False) is True
     if int(calc.get("system", "nspin", 1) or 1) != 2:
         out["spin_density"] = (
@@ -210,6 +238,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "work_function": ("pp.x",),
     "hubbard_u": ("pw.x", "hp.x"),
     "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
+    "optics": ("pw.x", "epsilon.x"),
 }
 
 
@@ -239,6 +268,9 @@ ALIASES: Mapping[str, Property] = {
     "hp": "hubbard_u",
     "w90": "wannier",
     "wannier90": "wannier",
+    "eps": "optics",
+    "epsilon": "optics",
+    "dielectric": "optics",
 }
 
 

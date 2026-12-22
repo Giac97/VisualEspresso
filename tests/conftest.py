@@ -150,6 +150,8 @@ def fake_qe(tmp_path) -> Path:
     pw.x ``calculation`` (``nscf``) or a program (``dos.x``). pw.x ``bands``/``nscf`` runs fail
     without their parent's charge density.
 
+    epsilon.x (M5 WP8) writes ``epsr/epsi/eels/ieps_<prefix>.dat`` with two rows.
+
     Wannier90 (M5 WP7): fake ``pw2wannier90.x`` needs ``<seed>.nnkp`` and writes ``.mmn``,
     ``.amn`` and ``.eig``; ``wannier90.x -pp`` writes ``.nnkp``; a run needs those three files.
     Both replay ``PWGUI_FAKE_STEPS`` like the QE programs (wannier90.x prints
@@ -221,7 +223,7 @@ echo "     JOB DONE."
     )
     _script(d / "prterun", "exit 0\n")
     hp_dat = DATA / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
-    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x", "pw2wannier90.x"):
+    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x", "pw2wannier90.x", "epsilon.x"):
         _script(
             d / program,
             f"""prog={program}
@@ -243,6 +245,12 @@ for f in $(sed -n "s/^ *\\(fildos\\|filband\\|fileout\\) *= *'\\(.*\\)'.*/\\2/p"
 done
 pdos=$(sed -n "s/^ *filpdos *= *'\\(.*\\)'.*/\\1/p" "$input")
 if [ -n "$pdos" ]; then echo fake > "$pdos.pdos_tot"; fi
+if [ "$prog" = epsilon.x ]; then
+  prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
+  for f in epsr epsi eels ieps; do
+    printf '# grid\n#\n 0.0 1.0 1.0 1.0\n 1.0 2.0 2.0 2.0\n' > "${{f}}_$prefix.dat"
+  done
+fi
 if [ "$prog" = hp.x ]; then
   prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
   cp "${{PWGUI_FAKE_HP_DAT:-{hp_dat}}}" "$prefix.Hubbard_parameters.dat"

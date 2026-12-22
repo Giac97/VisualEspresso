@@ -89,6 +89,7 @@ from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.optics_data import OpticsData, load_optics
 from pwgui.core.workflow.studies import (
     ConvergenceData,
     ElasticData,
@@ -117,6 +118,7 @@ from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
+from pwgui.gui.documents.optics import OpticsDocument
 from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
@@ -467,6 +469,12 @@ class MainWindow(QMainWindow):
             tip="Wannier functions, spreads and interpolated bands of the workflow selected in "
             "the project tree or monitored",
         )
+        self.act_optics_results = self._action(
+            "&Optical Spectra",
+            self.show_optics,
+            tip="ε(ω) and the loss function of the workflow selected in the project tree or "
+            "monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -550,6 +558,7 @@ class MainWindow(QMainWindow):
             ("&Work Function…", ("work_function",)),
             ("&Hubbard U (hp.x)…", ("hubbard_u",)),
             ("&Wannier Functions…", ("wannier",)),
+            ("&Optical Spectra (epsilon.x)…", ("optics",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -591,6 +600,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_elastic_results)
         analysis.addAction(self.act_hubbard_results)
         analysis.addAction(self.act_wannier_results)
+        analysis.addAction(self.act_optics_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Phonons", "M6"),
@@ -904,6 +914,46 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_wannier(workdir), shown, failed, self)
 
+    def optics_documents(self) -> list[OpticsDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), OpticsDocument)
+        ]
+
+    def show_optics(self) -> None:
+        """Analysis → Optical Spectra: of the workflow selected in the project tree (or a step
+        of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with an epsilon.x step in the project tree, or show its "
+                "monitor.",
+                10000,
+            )
+            return
+        self.open_optics(*target)
+
+    def open_optics(self, workdir: Path, name: str) -> None:
+        """The spectra of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.optics_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: OpticsData) -> None:
+            if data.energies_ev is None:
+                self.statusBar().showMessage(f"{name}: no spectra yet ({data.error})", 15000)
+                return
+            doc = OpticsDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Optics: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_optics(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1105,7 +1155,9 @@ class MainWindow(QMainWindow):
             return current.workdir, current.data.name
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
-        if isinstance(current, (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument)):
+        if isinstance(
+            current, (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument, OpticsDocument)
+        ):
             return current.workdir, current.data.name
         if self.project is None:
             return None
@@ -2278,6 +2330,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "hp" and info.state == "done":
             self.open_hubbard(job.workdir, job.name)
             return
+        if info is not None and info.kind == "eps" and info.state == "done":
+            self.open_optics(job.workdir, job.name)
+            return
         if info is not None and info.kind == "w90" and info.state == "done":
             self.open_wannier(job.workdir, job.name)
             return
@@ -2447,6 +2502,8 @@ class MainWindow(QMainWindow):
             volume.restyle()
         for wannier in self.wannier_documents():
             wannier.restyle()
+        for optics in self.optics_documents():
+            optics.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 

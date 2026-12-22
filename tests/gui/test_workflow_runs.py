@@ -143,6 +143,7 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
         "Work Function",
         "Hubbard U (hp.x)",
         "Wannier Functions",
+        "Optical Spectra (epsilon.x)",
     }
     window.workflow_actions["DOS / PDOS"].trigger()
     window.workflow_actions["Band Structure"].trigger()
