@@ -35,6 +35,7 @@ pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
+pwgui cluster connect NAME; PWGUI_TEST_CLUSTER=NAME PWGUI_TEST_PSEUDO_DIR=DIR pytest -m cluster   # M4 acceptance on a real Slurm cluster (interactive login, minutes to hours)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format
 mypy                               # strict on pwgui.core
