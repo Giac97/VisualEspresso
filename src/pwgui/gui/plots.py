@@ -21,7 +21,7 @@ os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
 import numpy as np
 import pyqtgraph as pg
 from numpy.typing import NDArray
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPen, QTransform
 from PySide6.QtWidgets import QWidget
 
@@ -591,4 +591,116 @@ class SlicePlot(pg.PlotWidget):  # type: ignore[misc]
         self.getPlotItem().setTitle(title, color=QColor(text_color()).name(), size="10pt")
 
 
-__all__ = ["Curve", "CurvesPlot", "SeriesPlot", "SlicePlot"]
+class RegionMapPlot(pg.PlotWidget):  # type: ignore[misc]
+    """A phase map: one colour per phase over a rectangular grid, cells outside the stability
+    window greyed, boundary points on top. Names are listed by the document beside the plot
+    (``regions()`` counts the cells of each), so meaning never depends on color alone."""
+
+    def __init__(
+        self, title: str, x_label: str, y_label: str, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self.title = title
+        self._labels: list[str] = []
+        self._stable: NDArray[np.int64] | None = None
+        self._outside: NDArray[np.bool_] | None = None
+        self._boundaries: list[tuple[float, float]] = []
+        self._extent = (0.0, 1.0, 0.0, 1.0)
+        item = self.getPlotItem()
+        item.setLabel("bottom", x_label)
+        item.setLabel("left", y_label)
+        item.setMenuEnabled(False)
+        item.hideButtons()
+        for name in ("left", "bottom"):
+            item.getAxis(name).enableAutoSIPrefix(False)
+        self.setMouseEnabled(x=False, y=False)
+        self.image = pg.ImageItem(axisOrder="col-major")
+        item.addItem(self.image)
+        self.scatter = pg.ScatterPlotItem(size=4)
+        item.addItem(self.scatter)
+        self.setAccessibleName(title)
+        self.setMinimumSize(240, 240)
+        self.restyle()
+
+    def set_map(
+        self,
+        xs: Sequence[float],
+        ys: Sequence[float],
+        stable: NDArray[np.int64],
+        labels: Sequence[str],
+        outside: NDArray[np.bool_] | None = None,
+    ) -> None:
+        """``stable[i, j]`` is the phase at (xs[i], ys[j])."""
+        self._labels = list(labels)
+        self._stable = np.asarray(stable)
+        self._outside = None if outside is None else np.asarray(outside, bool)
+        dx = (xs[-1] - xs[0]) / max(len(xs) - 1, 1)
+        dy = (ys[-1] - ys[0]) / max(len(ys) - 1, 1)
+        self._extent = (xs[0] - dx / 2, xs[-1] + dx / 2, ys[0] - dy / 2, ys[-1] + dy / 2)
+        self.image.setRect(QRectF(self._extent[0], self._extent[2], len(xs) * dx, len(ys) * dy))
+        self.getPlotItem().setRange(xRange=self._extent[:2], yRange=self._extent[2:], padding=0.0)
+        self._paint()
+
+    def _paint(self) -> None:
+        if self._stable is None:
+            return
+
+        def channels(color: QColor) -> list[float]:
+            return [float(color.red()), float(color.green()), float(color.blue())]
+
+        palette = np.array([channels(QColor(series_color(k))) for k in range(len(self._labels))])
+        rgb: NDArray[np.float64] = palette[self._stable]
+        if self._outside is not None:
+            grey = np.array(channels(QColor(tokens().border)))
+            rgb = np.where(self._outside[..., None], rgb * 0.35 + grey * 0.65, rgb)
+        alpha = np.full((*self._stable.shape, 1), 255.0)
+        self.image.setImage(
+            np.concatenate([rgb, alpha], axis=-1).astype(np.uint8), autoLevels=False
+        )
+
+    def set_boundaries(self, points: Sequence[tuple[float, float]]) -> None:
+        self._boundaries = [(float(x), float(y)) for x, y in points]
+        self.scatter.setData(
+            [p[0] for p in self._boundaries],
+            [p[1] for p in self._boundaries],
+            brush=pg.mkBrush(QColor(text_color())),
+            pen=None,
+        )
+
+    def regions(self) -> dict[str, int]:
+        """Cells inside the window per phase (a phase that is nowhere stable has 0)."""
+        if self._stable is None:
+            return {}
+        inside = np.ones(self._stable.shape, bool) if self._outside is None else ~self._outside
+        return {
+            label: int(np.count_nonzero((self._stable == k) & inside))
+            for k, label in enumerate(self._labels)
+        }
+
+    def outside_cells(self) -> int:
+        return 0 if self._outside is None else int(np.count_nonzero(self._outside))
+
+    def boundaries(self) -> list[tuple[float, float]]:
+        return list(self._boundaries)
+
+    def restyle(self) -> None:
+        t = tokens()
+        text = QColor(text_color())
+        self.setBackground(QColor(t.base))
+        item = self.getPlotItem()
+        item.setTitle(self.title, color=text.name(), size="10pt")
+        for name in ("left", "bottom"):
+            axis = item.getAxis(name)
+            axis.setPen(QPen(QColor(t.border)))
+            axis.setTextPen(QPen(QColor(t.text_muted)))
+            axis.label.setDefaultTextColor(text)
+        self._paint()
+        self.set_boundaries(self._boundaries)
+
+    def set_title(self, title: str) -> None:
+        self.title = title
+        self.setAccessibleName(title)
+        self.getPlotItem().setTitle(title, color=QColor(text_color()).name(), size="10pt")
+
+
+__all__ = ["Curve", "CurvesPlot", "RegionMapPlot", "SeriesPlot", "SlicePlot"]

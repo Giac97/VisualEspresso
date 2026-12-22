@@ -122,6 +122,19 @@ fi"""
 
 
 @pytest.fixture
+def eam_qe(tmp_path) -> Path:
+    """A bin directory whose ``pw.x`` computes energies with a synthetic Fe-O EAM potential
+    (``tests/fakes/eam``): real, deterministic numbers for SCF runs of Fe and O cells."""
+    import sys
+
+    d = tmp_path / "eam-bin"
+    d.mkdir()
+    script = Path(__file__).parent / "fakes" / "eam" / "pw_eam.py"
+    _script(d / "pw.x", f'exec "{sys.executable}" "{script}" "$@"\n')
+    return d
+
+
+@pytest.fixture
 def fake_qe(tmp_path) -> Path:
     """A bin directory with fake ``pw.x`` and ``mpirun`` scripts (POSIX). ``PWGUI_FAKE`` selects
     the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep`` (``PWGUI_FAKE_SLEEP``

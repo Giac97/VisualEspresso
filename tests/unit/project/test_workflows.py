@@ -280,7 +280,7 @@ def test_migration_2_to_3_keeps_data(tmp_path) -> None:
     conn.commit()
     conn.close()
     conn = connect(db)
-    assert schema_version(conn) == SCHEMA_VERSION == 3
+    assert schema_version(conn) == SCHEMA_VERSION == 4
     row = conn.execute("SELECT * FROM calculations").fetchone()
     assert (row["id"], row["status"], row["submitted_at"]) == ("c", "queued", "2026-01-02")
     assert json.loads(row["job_json"]) == {"spec": {"nprocs": 2}}

@@ -1,0 +1,9 @@
+Ideal-gas Shomate coefficients (A-H) for the gases in gases.json.
+Source: NIST Chemistry WebBook, SRD 69 (https://webbook.nist.gov/chemistry/), from
+        M. W. Chase Jr., NIST-JANAF Thermochemical Tables, 4th ed., J. Phys. Chem. Ref.
+        Data, Monograph 9 (1998). Parsed from the 'Gas Phase Heat Capacity (Shomate
+        Equation)' tables by tools/fetch_thermo.py.
+Terms: NIST data are freely available for use with attribution (see the WebBook's
+       copyright notice); coefficients are facts, copied unmodified.
+Retrieved: 2026-12-22
+sha256(gases.json): f2eb82a3878e1b71534d1b1cb5cece7679c2b3640f379a6bb6ca5611bbb4dba7

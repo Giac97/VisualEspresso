@@ -118,6 +118,15 @@ MIGRATIONS: list[str] = [
     CREATE INDEX calculations_structure ON calculations(structure_id);
     CREATE INDEX calculations_workflow ON calculations(workflow_id);
     """,
+    # 3 → 4: phase diagrams (M5 WP6a): the spec only; results are recomputed from the runs.
+    """
+    CREATE TABLE diagrams (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        spec_json TEXT,
+        created_at TEXT
+    )
+    """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

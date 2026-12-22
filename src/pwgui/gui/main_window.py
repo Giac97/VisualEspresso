@@ -83,6 +83,8 @@ from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.surface import builders_available
+from pwgui.core.thermo.phases import PhaseDiagramSpec, ThermoError, build_system, candidates
+from pwgui.core.thermo.references import missing_references, reference_calculation
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
@@ -102,6 +104,7 @@ from pwgui.gui.dialogs.builders import (
     BuilderDialog,
     CrystalDialog,
     DefectDialog,
+    MoleculeDialog,
     SlabDialog,
     SupercellDialog,
 )
@@ -113,6 +116,7 @@ from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
+from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
 from pwgui.gui.documents.study import (
@@ -157,6 +161,8 @@ def tab_label(text: str) -> str:
 
 
 VOLUME_KINDS = frozenset({"pp"})
+#: Build menu entries that make a structure from nothing
+NO_PARENT_BUILDERS = frozenset({"crystal", "molecule"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
 PROJECT_FILTER = "PWGui projects (*.pwgui)"
@@ -340,6 +346,11 @@ class MainWindow(QMainWindow):
             for kind, text, tip in [
                 ("crystal", "Crystal from &Space Group…", "A crystal from its asymmetric unit"),
                 (
+                    "molecule",
+                    "&Molecule in a Box…",
+                    "A gas molecule in a cubic box (references of phase diagrams)",
+                ),
+                (
                     "supercell",
                     "&Supercell / Transform…",
                     "Supercells, primitive and conventional cells",
@@ -447,6 +458,12 @@ class MainWindow(QMainWindow):
             "&Hubbard U",
             self.show_hubbard,
             tip="U computed by hp.x in the workflow selected in the project tree or monitored",
+        )
+        self.act_phase_diagram = self._action(
+            "Phase &Diagram…",
+            self.open_phase_diagram,
+            tip="Which phase of several finished runs is stable at given T, p or Δμ "
+            "(ab initio atomistic thermodynamics)",
         )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
@@ -564,6 +581,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
         analysis.addAction(self.act_hubbard_results)
+        analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
@@ -833,6 +851,107 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_hubbard(workdir), shown, failed, self)
+
+    def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), PhaseDiagramDocument)
+        ]
+
+    def open_phase_diagram(
+        self, spec: PhaseDiagramSpec | None = None, diagram_id: str | None = None
+    ) -> PhaseDiagramDocument | None:
+        """Analysis → Phase Diagram…: a new setup over the project's finished runs, or a saved
+        diagram (``spec``, ``diagram_id``)."""
+        project = self.project
+        if project is None:
+            self.statusBar().showMessage(
+                "A phase diagram compares finished runs: open a project first.", 10000
+            )
+            return None
+        found = self._project_call(candidates)
+        saved = self._project_call(lambda p: p.list_diagrams()) or []
+        if not found:
+            self.statusBar().showMessage(
+                "No finished calculation with an energy in this project yet.", 10000
+            )
+            return None
+        doc = PhaseDiagramDocument(
+            found,
+            partial(build_system, project),
+            spec,
+            self,
+            saved=saved,
+            diagram_id=diagram_id,
+            refresh=lambda: self._project_call(candidates) or [],
+        )
+        doc.save_requested.connect(partial(self.save_phase_diagram, doc))
+        doc.references_requested.connect(partial(self.run_missing_references, doc))
+        index = self.documents.addTab(doc, tab_label(f"Phase diagram: {doc.name.text()}"))
+        self.documents.setCurrentIndex(index)
+        return doc
+
+    def ask_run_references(self, labels: list[str]) -> bool:
+        """Confirm queueing the reference runs (tests patch this)."""
+        answer = QMessageBox.question(
+            self,
+            "Run Missing References",
+            "Queue these runs with the settings of the first ticked phase?\n\n"
+            + "\n".join(f"• {x}" for x in labels),
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def run_missing_references(self, doc: PhaseDiagramDocument, spec: PhaseDiagramSpec) -> None:
+        """Queue the molecule and bulk runs the reservoirs of ``spec`` lack, with the first
+        phase's method. Each becomes a project calculation; the document picks it up when it
+        has finished (Compute)."""
+        project = self.project
+        if project is None or not spec.phases:
+            self.statusBar().showMessage("Tick at least one phase first.", 8000)
+            return
+        try:
+            plans = missing_references(build_system(project, spec))
+        except ThermoError as exc:
+            self.statusBar().showMessage(str(exc), 15000)
+            return
+        if not plans:
+            self.statusBar().showMessage("Every reservoir has a reference run.", 8000)
+            return
+        library = self.pseudo_library()
+        templates = self._project_call(
+            lambda p: [p.load_calculation(ph.id, library) for ph in spec.phases]
+        )
+        if templates is None:
+            return
+        try:
+            calcs = [(plan, reference_calculation(templates, plan)) for plan in plans]
+        except (PwguiError, KeyError) as exc:
+            self.statusBar().showMessage(f"Cannot set up the reference runs: {exc}", 15000)
+            return
+        if not self.ask_run_references([plan.label for plan, _ in calcs]):
+            return
+        for plan, calc in calcs:
+            job = self.submit_job(calc, RunSpec(), plan.label)
+            if job.project_calc is not None:
+                doc.pending_references[plan.species] = job.project_calc[1]
+        self.statusBar().showMessage(
+            f"Queued {len(calcs)} reference run(s); press Compute when they have finished.", 10000
+        )
+
+    def save_phase_diagram(self, doc: PhaseDiagramDocument, spec: PhaseDiagramSpec) -> None:
+        """Keep a diagram's setup in the project (the results are recomputed from the runs)."""
+
+        def save(p: Project) -> str:
+            if doc.diagram_id is None:
+                return p.add_diagram(spec.to_dict())
+            p.update_diagram(doc.diagram_id, spec.to_dict())
+            return doc.diagram_id
+
+        diagram_id = self._project_call(save)
+        if diagram_id is not None:
+            doc.diagram_id = diagram_id
+            self.statusBar().showMessage(f"Saved phase diagram {spec.name!r}", 8000)
 
     def use_computed_u(self, data: HubbardData) -> None:
         """A new calculation like the one hp.x read, with the computed U."""
@@ -1776,7 +1895,7 @@ class MainWindow(QMainWindow):
     def _update_build_actions(self, has_structure: bool) -> None:
         available = builders_available()
         for kind, action in self.build_actions.items():
-            if kind == "crystal":
+            if kind in NO_PARENT_BUILDERS:
                 continue
             needs = kind in ("slab", "adsorbate")
             action.setEnabled(has_structure and (available or not needs))
@@ -1810,6 +1929,8 @@ class MainWindow(QMainWindow):
         doc = self.current_structure()
         if kind == "crystal":
             dialog: BuilderDialog = CrystalDialog(self)
+        elif kind == "molecule":
+            dialog = MoleculeDialog(self)
         elif doc is None:
             return None
         else:
@@ -1822,10 +1943,17 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted or dialog.built is None:
             return None
         built = dialog.built
-        if doc is not None and kind != "crystal" and self.project is not None and doc.modified:
+        if (
+            doc is not None
+            and kind not in NO_PARENT_BUILDERS
+            and self.project is not None
+            and doc.modified
+        ):
             self.save_structure(doc)
         parent = (
-            "" if doc is None or kind == "crystal" else doc.structure.label or doc.structure.formula
+            ""
+            if doc is None or kind in NO_PARENT_BUILDERS
+            else doc.structure.label or doc.structure.formula
         )
         self.open_structure(
             built,

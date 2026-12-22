@@ -71,6 +71,7 @@ pwgui = [
     "core/qe/schema/data/**/*.json",
     "core/qe/schema/defs/**/*",
     "core/qe/family_data/**/*",
+    "core/thermo/data/*",
     "core/run/templates/*",
     "gui/resources/**/*",
 ]

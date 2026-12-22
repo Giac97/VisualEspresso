@@ -142,6 +142,16 @@ class WorkflowRecord:
         return [str(s["name"]) for s in self.recipe.get("steps", [])]
 
 
+@dataclass(frozen=True)
+class DiagramRecord:
+    """A stored phase diagram: its spec (:class:`~pwgui.core.thermo.phases.PhaseDiagramSpec`)."""
+
+    id: str
+    name: str
+    spec: dict[str, Any]
+    created_at: str
+
+
 def results_to_dict(
     run: RunResult, results: PwResults | None, diagnoses: Sequence[Diagnosis] = ()
 ) -> dict[str, Any]:
@@ -1033,6 +1043,45 @@ class Project:
                 "AND results_json IS NULL",
                 (json.dumps(data), workflow_id),
             )
+
+    # ------------------------------------------------------------------ phase diagrams (M5 WP6a)
+    def add_diagram(self, spec: Mapping[str, Any]) -> str:
+        """Store a diagram's spec (``PhaseDiagramSpec.to_dict()``); returns its id."""
+        diagram_id = _uuid.uuid4().hex
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO diagrams (id, name, spec_json, created_at) VALUES (?, ?, ?, ?)",
+                (diagram_id, str(spec.get("name", "")), json.dumps(dict(spec)), _now()),
+            )
+        return diagram_id
+
+    def update_diagram(self, diagram_id: str, spec: Mapping[str, Any]) -> None:
+        self.get_diagram(diagram_id)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE diagrams SET name = ?, spec_json = ? WHERE id = ?",
+                (str(spec.get("name", "")), json.dumps(dict(spec)), diagram_id),
+            )
+
+    def get_diagram(self, diagram_id: str) -> DiagramRecord:
+        row = self._conn.execute("SELECT * FROM diagrams WHERE id = ?", (diagram_id,)).fetchone()
+        if row is None:
+            raise ProjectError(f"No phase diagram {diagram_id} in project {self.name}.")
+        return DiagramRecord(
+            row["id"], row["name"] or "", json.loads(row["spec_json"]), row["created_at"]
+        )
+
+    def list_diagrams(self) -> list[DiagramRecord]:
+        rows = self._conn.execute("SELECT * FROM diagrams ORDER BY created_at, rowid").fetchall()
+        return [
+            DiagramRecord(r["id"], r["name"] or "", json.loads(r["spec_json"]), r["created_at"])
+            for r in rows
+        ]
+
+    def delete_diagram(self, diagram_id: str) -> None:
+        self.get_diagram(diagram_id)
+        with self._conn:
+            self._conn.execute("DELETE FROM diagrams WHERE id = ?", (diagram_id,))
 
 
 def _step_label(workflow: str, step: str) -> str:

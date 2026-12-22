@@ -533,6 +533,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="download wheels on this computer and upload them (no PyPI on the cluster)",
     )
+    from pwgui.cli import thermo as thermo_cli
+
+    thermo_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -1964,6 +1967,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_codes(args)
         if args.command == "cluster":
             return _cmd_cluster(args)
+        if args.command == "thermo":
+            from pwgui.cli import thermo as thermo_cli
+
+            return thermo_cli.run(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
         if args.command == "input":

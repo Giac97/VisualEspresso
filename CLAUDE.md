@@ -31,6 +31,7 @@ pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|canc
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
+pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -189,6 +190,21 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   owner=widget)`.
 - Screenshots for visual checks: on GNOME/Wayland, `QScreen.grabWindow` returns black. Use `widget.grab()`, and
   `plotter.screenshot()` for the VTK view. Keep throw-away screenshot scripts outside the repository.
+
+## Phase diagrams (`core/thermo/`, M5 WP6a)
+- Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a
+  phase needs a reservoir (gas from NIST-JANAF Shomate fits in `data/gases.json`, solid = a
+  finished element bulk run, free = Δμ axis). Vendor gas data with `tools/fetch_thermo.py`,
+  never by hand; gases are never extrapolated beyond their tabulated range.
+- Specs (`PhaseDiagramSpec`, versioned JSON, `diagrams` table) name runs by id; energies are
+  read from the runs on load (`build_system`), never stored. `compat.check` errors (different
+  functional, cutoffs, pseudopotential md5s, lateral cell, unconverged, asymmetric slab) block
+  the diagram (decision E4). Variables: `T`, `p.<species>` (log10 bar), `dmu.<species>` (eV).
+- `references.py` builds the molecule/bulk runs a reservoir lacks with the phases' method (GUI
+  "Run Missing References…"). Tests can use the EAM `pw.x` surrogate (`eam_qe` fixture,
+  `tests/fakes/eam`): deterministic Fe/O SCF energies.
+- GUI document `gui/documents/phase_diagram.py` is a view of this; tests read `plot.curves()`,
+  `map.regions()` and `crossings()`.
 
 ## Remote execution (`core/remote/`, M4)
 - **The local job directory is a mirror of the remote one.** `remote.json` (profile, host,

@@ -253,6 +253,44 @@ def _fraction(text: str) -> float:
     return float(Fraction(text.strip()))
 
 
+# =========================================================================== molecule
+class MoleculeDialog(BuilderDialog):
+    """A gas molecule in a cubic box: the reference runs of phase diagrams (Γ point)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Molecule in a Box", parent)
+        from ase.collections import g2
+
+        self.name = QComboBox()
+        self.name.setEditable(True)
+        common = ["O2", "H2", "N2", "CO", "CO2", "H2O", "NH3", "CH4", "F2", "Cl2"]
+        self.name.addItems(common + [n for n in sorted(g2.names) if n not in common])
+        self.field(
+            "Molecule",
+            self.name,
+            "name",
+            "A molecule of ASE's g2 set. O2 starts as a triplet.",
+        )
+        self.vacuum = _dspin(1.0, 50.0, build.MIN_BOX_VACUUM, 1, " Å")
+        self.field("Vacuum", self.vacuum, "vacuum", "Space between the molecule and the box walls.")
+        self.watch(self.name, self.vacuum)
+        self.name.editTextChanged.connect(self.changed)
+        self.refresh()
+
+    def set_molecule(self, name: str, vacuum: float | None = None) -> None:
+        self.name.setCurrentText(name)
+        if vacuum is not None:
+            self.vacuum.setValue(vacuum)
+        self.refresh()
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        name, vacuum = self.name.currentText().strip(), self.vacuum.value()
+        issues = build.molecule_issues(name, vacuum)
+        if any(i.level == "error" for i in issues):
+            return issues, None
+        return issues, build.molecule_in_box(name, vacuum)
+
+
 # =========================================================================== crystal
 class CrystalDialog(BuilderDialog):
     """A crystal from its space group, free lattice parameters and asymmetric unit."""
@@ -821,6 +859,7 @@ __all__ = [
     "BuilderDialog",
     "CrystalDialog",
     "DefectDialog",
+    "MoleculeDialog",
     "SlabDialog",
     "SupercellDialog",
 ]

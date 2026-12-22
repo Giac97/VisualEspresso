@@ -446,6 +446,63 @@ def conventional_cell(structure: Structure, symprec: float = DEFAULT_SYMPREC) ->
     return standardize(structure, to_primitive=False, symprec=symprec).with_params(symprec=symprec)
 
 
+#: a gas molecule's box has at least this much vacuum on every side (Å)
+MIN_BOX_VACUUM = 12.0
+
+
+def molecule_issues(name: str, vacuum: float = MIN_BOX_VACUUM) -> list[Issue]:
+    """What stops or questions building a molecule in a box (``name``: an ASE g2 molecule)."""
+    from ase.collections import g2
+
+    issues: list[Issue] = []
+    if name not in g2.names:
+        issues.append(
+            Issue(
+                "error",
+                "build.molecule",
+                f"No molecule {name!r} in the g2 set (e.g. O2, H2, N2, CO, CO2, H2O, NH3, CH4).",
+                "name",
+            )
+        )
+    if vacuum < MIN_BOX_VACUUM:
+        issues.append(
+            Issue(
+                "warning",
+                "build.vacuum",
+                f"{vacuum:g} Å of vacuum is less than {MIN_BOX_VACUUM:g} Å: the molecule's "
+                "images may interact.",
+                "vacuum",
+            )
+        )
+    return issues
+
+
+def molecule_in_box(name: str, vacuum: float = MIN_BOX_VACUUM) -> Structure:
+    """A gas-phase molecule in a cubic box with ``vacuum`` Å on every side (for gas references of
+    the phase diagrams: run it at the Γ point). Open shells carry their initial moments
+    (O₂ is a triplet)."""
+    errors = [i for i in molecule_issues(name, vacuum) if i.level == "error"]
+    if errors:
+        raise StructureError(errors[0].message)
+    from ase.build import molecule
+
+    atoms = molecule(name)
+    extent = float(np.ptp(atoms.positions, axis=0).max())
+    side = extent + 2.0 * vacuum
+    atoms.set_cell([side, side, side])
+    atoms.center()
+    atoms.pbc = True
+    moments = atoms.get_initial_magnetic_moments()
+    return Structure(
+        cell=atoms.cell[:],
+        positions=atoms.positions,
+        numbers=atoms.numbers,
+        magmoms=np.asarray(moments, float) if np.any(moments) else None,
+        label=f"{name} in a box",
+        provenance={"op": "molecule", "params": {"name": name, "vacuum": float(vacuum)}},
+    )
+
+
 def provenance_params(structure: Structure) -> dict[str, Any]:
     """The parameters of the builder that made ``structure`` (empty for other operations)."""
     params = structure.provenance.get("params")
@@ -462,6 +519,7 @@ def site_list(values: Sequence[Sequence[Any]]) -> tuple[CrystalSite, ...]:
 __all__ = [
     "FREE_PARAMETERS",
     "LARGE_SUPERCELL",
+    "MIN_BOX_VACUUM",
     "MIN_DISTANCE",
     "CrystalSite",
     "CrystalSpec",
@@ -470,6 +528,8 @@ __all__ = [
     "conventional_cell",
     "crystal_issues",
     "free_parameters",
+    "molecule_in_box",
+    "molecule_issues",
     "primitive_cell",
     "provenance_params",
     "site_list",
