@@ -11,7 +11,8 @@ results analysis.
   cluster, local mirror of each remote job). Its plan is [`docs/implementation/M4.md`](docs/implementation/M4.md).
   **M5** (convergence, EOS, elastic constants, hp.x U, code registry, then Wannier90, optics,
   Bader, BoltzTraP2, Environ; [`M5.md`](docs/implementation/M5.md)) is done up to WP6 and
-  resumes with WP7 after M4. Follow each plan's work-package order and its decisions; if the
+  resumes after M4 with **WP6a** (ab initio atomistic thermodynamics: phase
+  diagrams of chosen structures, planned 2026-12-22), then WP7. Follow each plan's work-package order and its decisions; if the
   implementation has to deviate, update the plan in the same change. M0–M3
   ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md)) are done,
   except the first CI run on GitHub.

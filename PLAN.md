@@ -41,6 +41,7 @@ locally or on a cluster → analyze the results**, with every step recorded and 
 | Equation of state | Volume series → `ev.x` / own fit | Birch–Murnaghan fit, V₀, B₀, B′ |
 | Transition states | `neb.x` (CI-NEB) | Endpoint mapping, interpolation (IDPP), energy profile |
 | Quasi-harmonic thermodynamics | Phonons at several volumes | QHA recipe (later) |
+| Surface and bulk phase diagrams (ab initio atomistic thermodynamics) | Energies of finished `pw.x` runs; molecule references in a box | Choose phases, reservoirs (gas T, p / bulk / free μ) and ranges; Ω lines, crossings and region maps (M5 WP6a; vibrational terms M6; batch M7) |
 | Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool or critic2 | Bader/critic2 in M5 (§10); Fermi surface later |
 | Wannier functions | `wannier90.x` + `pw2wannier90.x` | Recipe with SCDM projections; interpolated bands (M5, §10) |
 | GW, BSE (beyond DFT) | Yambo (`p2y`, `yambo`) | Recipes for QP gaps, corrected bands and optical spectra (M6, §10) |
@@ -256,6 +257,7 @@ Validation runs on every change and shows inline warnings, with blocking errors 
 - **EOS and elastic:** fit plots, a C<sub>ij</sub> matrix table with stability check, Voigt/Reuss/Hill moduli.
 - **NEB:** energy profile and image animation.
 - **MD:** energy and temperature traces, trajectory player, RDF and MSD.
+- **Phase diagrams:** Ω(Δμ) lines with exact crossings and T, p region maps of the chosen phases, with the stability window shaded and the comparability checks listed.
 - **Comparison table:** any parsed quantity across many calculations, for convergence studies and screening.
 - **Export:** PNG/SVG/PDF figures, CSV data, structures, and full input decks for publication SI.
 
@@ -272,9 +274,9 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M2 | **Electronic structure** | Workflow engine v1; bands (ASE `bandpath`), DOS/PDOS, density/ELF via `pp.x`, work function; isosurface viewer; band and DOS plots | Si bands/DOS and Fe spin-polarized PDOS match reference within tolerance. See [`docs/implementation/M2.md`](docs/implementation/M2.md). | 4–6 |
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(in progress from 2026-12-17, between M5 WP6 and WP7; WP1–WP5 done)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI; error handlers and auto-restart later | A bands workflow runs on a real cluster with the GUI closed midway. See [`docs/implementation/M4.md`](docs/implementation/M4.md). | 4–6 |
-| M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 8–12 |
-| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics; NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
-| M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets; comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
+| M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **ab initio atomistic thermodynamics (phase diagrams)**, **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands; an O/Pt(111) phase diagram from finished runs reproduces the hand-computed crossings. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 10–15 |
+| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
+| M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets (also "run all phases with identical settings" for phase diagrams); comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
 
 **MVP (M0–M2):** about 3–4 months part-time, or 11–16 weeks full-time.
@@ -595,6 +597,20 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
       cluster acceptance next. Slurm's terminal state decides when the mirrored `job.json` is
       stale; final fetch leaves wavefunctions and mixing files (`*.wfc*`, `wfc*.dat`,
       `*.mix*`, `mix_rho*`) on the cluster; background polling is always `BatchMode=yes`.
+
+35. **Phase diagrams scheduled (2026-12-22),** detailed in [`docs/implementation/M5.md`](docs/implementation/M5.md)
+    WP6a: ab initio atomistic thermodynamics (Reuter and Scheffler). Placement: M5, because it
+    needs only energies of finished runs and none of the external codes (M3's builders and
+    M1's runs are enough), runs right after M4 and before WP7, and stays numbered 6a so the
+    references to WP7–WP12 hold. M5's effort rises from 8–12 to 10–15 weeks (decision 32).
+    Staging: v1 (M5) is E<sub>DFT</sub> plus ideal-gas μ(T, p) from tabulated thermochemistry
+    and optional constant corrections; vibrational free energies of solids, slabs and
+    adsorbates, ideal-gas data from computed vibrations and configurational entropy arrive in
+    M6 through the same `free_energy(T)` hook; one-click batch runs over the phases are M7's
+    "batch over structure sets". Later: defect formation energies against the Fermi level and
+    electrochemical (pH, potential) axes. Phases are independent project calculations (not
+    variants); mixed methods are errors; the analysis is recomputed from the runs on load.
+    Defaults E1–E5 in M5.md await the user's confirmation.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
