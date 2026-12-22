@@ -37,6 +37,7 @@ from pwgui.config import ENV_BIN_DIR, ENV_MPIRUN, ENV_PSEUDO_DIRS, Config, qe_de
 from pwgui.core.codes.detect import CodeStatus, CodeVersion, codes_status, probe_version
 from pwgui.core.codes.registry import CODES
 from pwgui.core.qe.version import QEVersion, detect_qe_version
+from pwgui.gui.dialogs.clusters import ClustersPage
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode
 from pwgui.gui.workers import run_in_background
@@ -159,7 +160,10 @@ class PreferencesDialog(QDialog):
         )
         tabs.addTab(pseudos, "Pseudopotentials")
         # after the other pages: the codes are found with the settings they hold
+        # (edited_config reads the clusters page, so it exists first)
+        self.clusters_page = ClustersPage(config.clusters)
         tabs.insertTab(2, self._codes_page(config), "Codes")
+        tabs.insertTab(3, self.clusters_page, "Clusters")
 
         overridden = [v for v in (ENV_BIN_DIR, ENV_MPIRUN, ENV_PSEUDO_DIRS) if v in os.environ]
         box = QDialogButtonBox(
@@ -345,6 +349,12 @@ class PreferencesDialog(QDialog):
         cfg = cfg.with_value("run.max_parallel", str(self.max_parallel.value()))
         for name, edit in getattr(self, "code_dirs", {}).items():
             cfg = cfg.with_value(CODES[name].config_key, edit.text())
+        edited = self.clusters_page.profiles()
+        for name in set(cfg.clusters) - set(edited):
+            cfg = cfg.without_cluster(name)
+        for profile in edited.values():
+            if cfg.clusters.get(profile.name) != profile:
+                cfg = cfg.with_cluster(profile)
         dirs = [self.dirs.item(i).text() for i in range(self.dirs.count())]
         return cfg.with_value("pseudos.dirs", os.pathsep.join(dirs))
 
