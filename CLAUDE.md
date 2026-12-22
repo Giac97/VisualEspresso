@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M4, Remote execution** (Slurm over SSH, PWGui's supervisor on the
+- Current milestone: **M4, Remote execution** (WP1–WP5 done; WP6 acceptance left) (Slurm over SSH, PWGui's supervisor on the
   cluster, local mirror of each remote job). Its plan is [`docs/implementation/M4.md`](docs/implementation/M4.md).
   **M5** (convergence, EOS, elastic constants, hp.x U, code registry, then Wannier90, optics,
   Bader, BoltzTraP2, Environ; [`M5.md`](docs/implementation/M5.md)) is done up to WP6 and
@@ -132,6 +132,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   becomes `RunSpec.timeout_s` (core `parse_slurm_time`). `run_cluster`/`run_nodes` go to
   `MainWindow.submit_job/submit_workflow` and `Job.cluster`; cluster jobs skip the
   `run.max_parallel` limit, and Run connects first (`Connection.connect()`, askpass) off the GUI thread.
+- Cluster jobs in the GUI: `Job.remote`/`cluster_text` (`lab · Slurm 5150`), the panel's Cluster
+  column and `status_text` ("Queued on cluster", "Running (disconnected)"). The monitor banner and
+  both Connect/Fetch/Delete Remote Files buttons call `JobManager.connect_cluster`,
+  `fetch_remote`, `delete_remote_files` (background; only Connect may open a login). Delete asks
+  through `jobs_panel.ask_delete_remote` (tests patch it) and needs a finished job.
 - Project tree (`widgets/project_explorer.py`): context-menu actions are signals that `MainWindow`
   carries out through core (`rename_*`, `plan_deletion`/`delete`). Deletion always goes through a
   `DeletionPlan` shown in `ask_delete`, and it never removes anything but `calcs/<uuid>` and

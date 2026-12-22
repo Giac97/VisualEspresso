@@ -425,3 +425,97 @@ def test_remote_workflow_finished_while_closed_is_recorded_on_project_open(
     assert steps["scf"].energy_ev == pytest.approx(-93.45129406 * RY_EV, rel=1e-6)
     window.close_project()
     window.job_manager.shutdown()
+
+
+# ---------------------------------------------------------------------- WP5: panel and monitor
+def _adopt(qtbot, tmp_path, profile, job_id, *, state="running", local_state=None):
+    from pwgui.gui.widgets.jobs_panel import JobsPanel
+
+    Path(os.environ["PWGUI_CONFIG"]).write_text(Config(clusters={"lab": profile}).to_toml())
+    local = make_fake_mirror(tmp_path, profile, job_id, state=state, local_state=local_state)
+    manager = JobManager(Config.load())
+    panel = JobsPanel(None, manager)
+    qtbot.addWidget(panel)
+    job = manager.adopt(attach(local), f"job {job_id}")
+    return manager, panel, job, local
+
+
+def test_panel_shows_cluster_slurm_id_and_queue_state(
+    qtbot, remote, tmp_path, fake_remote, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_REMOTE_SQUEUE_OUT", "8101|PENDING|Priority")
+    manager, panel, _job, _local = _adopt(
+        qtbot, tmp_path, remote.profile, "8101", state="submitted"
+    )
+    assert panel.model.item(0, 2).text() == "lab · Slurm 8101"
+    qtbot.waitUntil(lambda: panel.model.item(0, 1).text() == "Queued on cluster", timeout=10000)
+    assert "queued" in panel.model.item(0, 3).text()
+    assert panel.fetch_button.isVisibleTo(panel)
+    assert not panel.connect_button.isEnabled()
+    manager.shutdown()
+
+
+def test_local_job_hides_cluster_actions(qtbot, remote, tmp_path) -> None:
+    from pwgui.gui.widgets.jobs_panel import JobsPanel
+
+    manager = JobManager(Config.load())
+    panel = JobsPanel(None, manager)
+    qtbot.addWidget(panel)
+    job = manager.submit(remote.calc, RunSpec(), "local", tmp_path / "local-run")
+    manager.stop(job)
+    assert job.cluster_text == ""
+    assert not panel.fetch_button.isVisibleTo(panel)
+    assert not panel.delete_remote_button.isVisibleTo(panel)
+    manager.shutdown()
+
+
+def test_disconnected_banner_and_connect(qtbot, remote, tmp_path, fake_remote, monkeypatch) -> None:
+    from pwgui.gui.documents.monitor import MonitorDocument
+
+    monkeypatch.setenv("FAKE_REMOTE_SQUEUE_OUT", "8102|RUNNING|None")
+    monkeypatch.setenv("FAKE_REMOTE_SSH_FAIL", "ssh: connect to host cluster.example: refused")
+    manager, panel, job, _local = _adopt(qtbot, tmp_path, remote.profile, "8102")
+    monitor = MonitorDocument(job, manager)
+    qtbot.addWidget(monitor)
+    qtbot.waitUntil(lambda: job.disconnected, timeout=8000)
+    assert panel.model.item(0, 1).text() == "Running (disconnected)"
+    assert panel.connect_button.isEnabled()
+    assert monitor.banner.isVisibleTo(monitor)
+    assert "cannot reach" in monitor.banner.text()
+    assert monitor.connect_button.isVisibleTo(monitor)
+
+    monkeypatch.delenv("FAKE_REMOTE_SSH_FAIL")
+    before = len(fake_remote.calls("ssh"))
+    panel.connect_button.click()  # the explicit login: ssh without BatchMode
+    qtbot.waitUntil(
+        lambda: any("BatchMode=yes" not in c["argv"] for c in fake_remote.calls("ssh")[before:]),
+        timeout=8000,
+    )
+    qtbot.waitUntil(lambda: not job.disconnected, timeout=10000)
+    assert not monitor.banner.text().startswith("Warning")
+    manager.shutdown()
+
+
+def test_fetch_and_delete_remote_files(qtbot, remote, tmp_path, fake_remote, monkeypatch) -> None:
+    from pwgui.gui.widgets import jobs_panel
+
+    manager, panel, job, local = _adopt(
+        qtbot, tmp_path, remote.profile, "8103", state="done", local_state="done"
+    )
+    remote_dir = Path(read_remote(local).remote_dir)
+    (remote_dir / "extra.dat").write_text("x")
+    qtbot.waitUntil(lambda: job.finished, timeout=15000)
+    panel.table.selectRow(0)
+    panel.fetch_button.click()
+    qtbot.waitUntil(lambda: job.message == "fetched from the cluster", timeout=10000)
+    assert (local / "extra.dat").exists()
+
+    monkeypatch.setattr(jobs_panel, "ask_delete_remote", lambda _parent, _job: False)
+    assert panel.delete_remote_button.isEnabled()
+    panel.delete_remote_button.click()
+    assert remote_dir.is_dir()  # declined: nothing happens
+    monkeypatch.setattr(jobs_panel, "ask_delete_remote", lambda _parent, _job: True)
+    panel.delete_remote_button.click()
+    qtbot.waitUntil(lambda: not remote_dir.exists(), timeout=10000)
+    assert local.is_dir()  # the local mirror stays
+    manager.shutdown()

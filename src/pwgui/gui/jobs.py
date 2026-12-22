@@ -167,6 +167,19 @@ class Job:
     def finished(self) -> bool:
         return self.status in FINAL
 
+    @property
+    def remote(self) -> RemoteJob | None:
+        """The cluster mirror once the job is submitted (None for a local job)."""
+        return self.local if isinstance(self.local, RemoteJob) else None
+
+    @property
+    def cluster_text(self) -> str:
+        """``lab · Slurm 5150`` for a cluster job (``lab`` while it is being submitted)."""
+        remote = self.remote
+        if remote is not None:
+            return f"{remote.profile.name} · Slurm {remote.submission.job_id}"
+        return self.cluster.name if self.cluster is not None else ""
+
     def elapsed(self) -> float | None:
         if self.elapsed_s is not None:
             return self.elapsed_s
@@ -570,6 +583,57 @@ class JobManager(QObject):
     def stop_all(self) -> None:
         for job in self.active():
             self.stop(job)
+
+    # ------------------------------------------------------------------ cluster actions
+    def connect_cluster(self, job: Job) -> None:
+        """Log in to the job's cluster (the user's explicit action: the askpass dialog may
+        open). The next poll then clears the disconnected state."""
+        remote = job.remote
+        if remote is None:
+            return
+        connection = Connection(remote.profile, askpass=askpass_command())
+
+        def done(_result: object) -> None:
+            job.message = "connected; waiting for the next poll"
+            self._last_remote_poll.pop((remote.profile.name, remote.submission.cluster), None)
+            self.job_changed.emit(job)
+            self._timer.start()
+
+        run_in_background(connection.connect, done, lambda exc: self._action_failed(job, exc), self)
+
+    def fetch_remote(self, job: Job) -> None:
+        """Pull the job's whole directory (wavefunctions stay on the cluster)."""
+        remote = job.remote
+        if remote is None:
+            return
+
+        def done(_result: object) -> None:
+            job.message = "fetched from the cluster"
+            self.job_changed.emit(job)
+
+        run_in_background(remote.fetch, done, lambda exc: self._action_failed(job, exc), self)
+
+    def delete_remote_files(self, job: Job) -> None:
+        """Delete the job's remote directory. The caller has asked the user to confirm."""
+        remote = job.remote
+        if remote is None or not job.finished:
+            return
+
+        def done(path: object) -> None:
+            job.message = f"deleted {path} on {remote.profile.host}"
+            self.job_changed.emit(job)
+
+        run_in_background(
+            lambda: remote.delete_remote(confirmed=True),
+            done,
+            lambda exc: self._action_failed(job, exc),
+            self,
+        )
+
+    def _action_failed(self, job: Job, exc: BaseException) -> None:
+        job.message = str(exc)
+        log.error("Cluster action failed for job %d (%s): %s", job.id, job.name, exc)
+        self.job_changed.emit(job)
 
     def _cancel_failed(self, job: Job, exc: BaseException) -> None:
         job.message = str(exc)

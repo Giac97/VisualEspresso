@@ -98,7 +98,7 @@ def test_job_runs_and_reports_results(qtbot, fake_env, dialog, tmp_path, caplog)
     assert job.results.homo_ev == pytest.approx(6.2089, abs=1e-4)
     assert job.message.startswith("E = -1271.46962")
     assert panel.model.item(0, 1).text() == "Done"
-    assert panel.model.item(0, 2).text() == job.message
+    assert panel.model.item(0, 3).text() == job.message
     assert panel.selected_job() is job
     assert "JOB DONE." in panel.output.toPlainText()
     assert "# HOMO" in panel.output.toPlainText()

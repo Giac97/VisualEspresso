@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 from pwgui.gui.jobs import Job, JobManager
 from pwgui.gui.theme import monospace_font
 
-COLUMNS = ("Name", "Status", "Result", "Started", "Elapsed", "Work directory")
+COLUMNS = ("Name", "Status", "Cluster", "Result", "Started", "Elapsed", "Work directory")
 STATUS_TEXT = {
     "queued": "Queued",
     "running": "Running",
@@ -33,6 +34,33 @@ STATUS_TEXT = {
     "interrupted": "Interrupted",
     "error": "Error",
 }
+
+
+def status_text(job: Job) -> str:
+    """The Status column: a cluster job shows Slurm's queue and a lost connection."""
+    text = STATUS_TEXT[job.status]
+    if job.remote is not None and job.status == "running":
+        if job.disconnected:
+            return "Running (disconnected)"
+        if job.message.startswith("queued"):
+            return "Queued on cluster"
+    return text
+
+
+def ask_delete_remote(parent: QWidget | None, job: Job) -> bool:
+    """Confirm deleting a job's remote directory (tests patch this)."""
+    remote = job.remote
+    if remote is None:
+        return False
+    answer = QMessageBox.question(
+        parent,
+        "Delete Remote Files",
+        f"Delete {remote.submission.remote_dir} on {remote.profile.host}?\n\n"
+        "The local copy stays. This cannot be undone.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def elapsed_text(seconds: float | None) -> str:
@@ -69,6 +97,12 @@ class JobsPanel(QWidget):
         self.monitor_button.setToolTip("Open the selected job's live monitor: plots and tables")
         self.open_button = QPushButton("Open Folder", self)
         self.open_button.setToolTip("Open the selected job's work directory")
+        self.connect_button = QPushButton("Connect", self)
+        self.connect_button.setToolTip("Log in to the job's cluster again")
+        self.fetch_button = QPushButton("Fetch", self)
+        self.fetch_button.setToolTip("Download the job's directory (wavefunctions stay there)")
+        self.delete_remote_button = QPushButton("Delete Remote Files", self)
+        self.delete_remote_button.setToolTip("Delete the finished job's directory on the cluster")
         self.output = QPlainTextEdit(self)
         self.output.setReadOnly(True)
         self.output.setFont(monospace_font())
@@ -86,6 +120,9 @@ class JobsPanel(QWidget):
         buttons.addWidget(self.stop_button)
         buttons.addWidget(self.monitor_button)
         buttons.addWidget(self.open_button)
+        buttons.addWidget(self.connect_button)
+        buttons.addWidget(self.fetch_button)
+        buttons.addWidget(self.delete_remote_button)
         buttons.addStretch(1)
         left_layout.addLayout(buttons)
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -105,6 +142,9 @@ class JobsPanel(QWidget):
         self.stop_button.clicked.connect(self.stop_selected)
         self.open_button.clicked.connect(self.open_selected)
         self.monitor_button.clicked.connect(self.monitor_selected)
+        self.connect_button.clicked.connect(lambda: self._cluster_action("connect"))
+        self.fetch_button.clicked.connect(lambda: self._cluster_action("fetch"))
+        self.delete_remote_button.clicked.connect(lambda: self._cluster_action("delete"))
         self.table.doubleClicked.connect(lambda _index: self.monitor_selected())
         self.table.selectionModel().currentRowChanged.connect(self._on_selection)
         self._update_buttons()
@@ -151,7 +191,8 @@ class JobsPanel(QWidget):
         row = self._rows[job.id]
         values = [
             job.name,
-            STATUS_TEXT[job.status],
+            status_text(job),
+            job.cluster_text,
             job.message,
             job.started.strftime("%H:%M:%S") if job.started else "",
             elapsed_text(job.elapsed()),
@@ -160,12 +201,12 @@ class JobsPanel(QWidget):
         for col, text in enumerate(values):
             item = self.model.item(row, col)
             item.setText(text)
-            item.setToolTip(job.message if col == 2 else text)
+            item.setToolTip(job.message if col == 3 else text)
 
     def _tick(self) -> None:
         for job in self._jobs.values():
             if job.status == "running":
-                self.model.item(self._rows[job.id], 4).setText(elapsed_text(job.elapsed()))
+                self.model.item(self._rows[job.id], 5).setText(elapsed_text(job.elapsed()))
 
     # ------------------------------------------------------------------ selection / actions
     def selected_job(self) -> Job | None:
@@ -193,6 +234,24 @@ class JobsPanel(QWidget):
         self.stop_button.setEnabled(job is not None and not job.finished)
         self.monitor_button.setEnabled(job is not None and job.status != "queued")
         self.open_button.setEnabled(job is not None and job.workdir.exists())
+        remote = job is not None and job.remote is not None
+        for button in (self.connect_button, self.fetch_button, self.delete_remote_button):
+            button.setVisible(remote)
+        if job is not None and remote:
+            self.connect_button.setEnabled(job.disconnected)
+            self.fetch_button.setEnabled(True)
+            self.delete_remote_button.setEnabled(job.finished)
+
+    def _cluster_action(self, action: str) -> None:
+        job = self.selected_job()
+        if job is None or self.manager is None or job.remote is None:
+            return
+        if action == "connect":
+            self.manager.connect_cluster(job)
+        elif action == "fetch":
+            self.manager.fetch_remote(job)
+        elif action == "delete" and ask_delete_remote(self, job):
+            self.manager.delete_remote_files(job)
 
     def stop_selected(self) -> None:
         job = self.selected_job()
@@ -210,4 +269,4 @@ class JobsPanel(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(job.workdir)))
 
 
-__all__ = ["STATUS_TEXT", "JobsPanel", "elapsed_text"]
+__all__ = ["STATUS_TEXT", "JobsPanel", "ask_delete_remote", "elapsed_text", "status_text"]

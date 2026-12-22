@@ -30,6 +30,7 @@ from PySide6.QtGui import QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGridLayout,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPlainTextEdit,
@@ -49,7 +50,7 @@ from pwgui.gui.jobs import MAX_LINES, Job, JobManager
 from pwgui.gui.plots import SeriesPlot
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.viewer3d.structure_view import StructureView
-from pwgui.gui.widgets.jobs_panel import STATUS_TEXT, elapsed_text
+from pwgui.gui.widgets.jobs_panel import ask_delete_remote, elapsed_text, status_text
 
 PHASE_TEXT = {
     "setup": "setting up",
@@ -244,6 +245,24 @@ class MonitorDocument(QWidget):
         self.open_button.setToolTip(f"Open {job.workdir}")
         self.open_button.clicked.connect(self.open_folder)
 
+        # a cluster job: connection banner and the cluster actions
+        self.banner = QLabel(self)
+        self.banner.setWordWrap(True)
+        self.banner.setProperty("role", "issue-warning")
+        self.banner.hide()
+        self.connect_button = QPushButton("Connect", self)
+        self.connect_button.setToolTip("Log in to the cluster again")
+        self.connect_button.clicked.connect(lambda: self.manager.connect_cluster(self.job))
+        self.connect_button.hide()
+        self.fetch_button = QPushButton("Fetch", self)
+        self.fetch_button.setToolTip("Download the job's directory (wavefunctions stay there)")
+        self.fetch_button.clicked.connect(lambda: self.manager.fetch_remote(self.job))
+        self.delete_remote_button = QPushButton("Delete Remote Files", self)
+        self.delete_remote_button.setToolTip("Delete the finished job's directory on the cluster")
+        self.delete_remote_button.clicked.connect(self._delete_remote)
+        self.fetch_button.hide()
+        self.delete_remote_button.hide()
+
         header = QGridLayout()
         header.addWidget(self.title, 0, 0)
         header.addWidget(self.status, 0, 1)
@@ -254,6 +273,12 @@ class MonitorDocument(QWidget):
         header.addWidget(self.open_button, 0, 6)
         header.addWidget(self.detail, 1, 0, 1, 7)
         header.addWidget(self.problems, 2, 0, 1, 7)
+        banner_row = QHBoxLayout()
+        banner_row.addWidget(self.banner, 1)
+        banner_row.addWidget(self.connect_button)
+        banner_row.addWidget(self.fetch_button)
+        banner_row.addWidget(self.delete_remote_button)
+        header.addLayout(banner_row, 3, 0, 1, 7)
 
         # -------------------------------------------------------------- plots
         self.plots = {
@@ -401,7 +426,8 @@ class MonitorDocument(QWidget):
 
     def _refresh_header(self) -> None:
         job = self.job
-        self.status.setText(STATUS_TEXT[job.status])
+        self.status.setText(status_text(job))
+        self._refresh_cluster()
         problem = job.status in ("failed", "timeout", "interrupted", "error")
         muted = job.status in ("queued", "cancelled")
         self.status.setProperty("role", "issue-error" if problem else "muted" if muted else "")
@@ -421,6 +447,34 @@ class MonitorDocument(QWidget):
             self.problems.show()
         else:
             self.problems.hide()
+
+    def _refresh_cluster(self) -> None:
+        job = self.job
+        remote = job.remote
+        shown = remote is not None
+        self.fetch_button.setVisible(shown)
+        self.delete_remote_button.setVisible(shown)
+        self.delete_remote_button.setEnabled(job.finished)
+        lost = shown and job.disconnected
+        self.connect_button.setVisible(lost)
+        if remote is None:
+            self.banner.hide()
+            return
+        if lost:
+            self.banner.setText(
+                f"Warning: cannot reach {remote.profile.host}. The job keeps running on the "
+                "cluster; this shows its last known state. Connect to log in again."
+            )
+        else:
+            self.banner.setText(f"Cluster {job.cluster_text}")
+        self.banner.setProperty("role", "issue-warning" if lost else "muted")
+        self.banner.style().unpolish(self.banner)
+        self.banner.style().polish(self.banner)
+        self.banner.show()
+
+    def _delete_remote(self) -> None:
+        if ask_delete_remote(self, self.job):
+            self.manager.delete_remote_files(self.job)
 
     def _plot(self, progress: PwProgress, targets: RunTargets | None) -> None:
         scf = progress.scf
