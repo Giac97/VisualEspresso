@@ -42,6 +42,9 @@ StepKind = Literal[
     "pw2wan",
     "w90",
     "eps",
+    "tdl",
+    "eels",
+    "tds",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -64,6 +67,10 @@ PROGRAMS: Mapping[StepKind, str] = {
     "pw2wan": "pw2wannier90.x",
     "w90": "wannier90.x",
     "eps": "epsilon.x",  # optical spectra (M5 WP8), reads the nscf step's outdir
+    # TDDFPT (M5 WP8): the Lanczos chain is written into the SCF's outdir, the spectrum reads it
+    "tdl": "turbo_lanczos.x",
+    "eels": "turbo_eels.x",
+    "tds": "turbo_spectrum.x",
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other

@@ -160,6 +160,8 @@ PROPERTY_TEXT: dict[Property, str] = {
     "hubbard_u": "Hubbard U of the DFT+U manifolds by linear response (hp.x)",
     "wannier": "Maximally localized Wannier functions and interpolated bands (Wannier90)",
     "optics": "Optical spectra ε(ω), independent particles (epsilon.x, norm-conserving only)",
+    "tddfpt": "Absorption of a molecule by TDDFT linear response (turbo_lanczos.x, Γ only)",
+    "eels": "Electron energy loss of a solid at a momentum q (turbo_eels.x, norm-conserving)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -1011,6 +1013,36 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.optics_form = form
+        tddfpt = QGroupBox("TDDFT spectra (turbo_*.x)")
+        column = QVBoxLayout(tddfpt)
+        self._property_check(column, "tddfpt")
+        self._property_check(column, "eels")
+        form = QFormLayout()
+        self.td_itermax = _ispin(10, 20000, defaults.tddfpt_itermax, self)
+        self.td_itermax.setToolTip("Lanczos iterations: more resolve sharper spectra.")
+        self._field(form, "Lanczos iterations", self.td_itermax)
+        self.td_wmax = _dspin(1.0, 200.0, defaults.tddfpt_wmax_ev, 1.0, 1, self)
+        self._field(form, "Highest energy (eV)", self.td_wmax)
+        self.td_step = _dspin(0.001, 5.0, defaults.tddfpt_step_ev, 0.01, 3, self)
+        self._field(form, "Energy step (eV)", self.td_step)
+        self.td_smear = _dspin(0.001, 5.0, defaults.tddfpt_smear_ev, 0.05, 3, self)
+        self._field(form, "Broadening (eV)", self.td_smear)
+        self.eels_q = [_dspin(-5.0, 5.0, v, 0.1, 3, self) for v in defaults.eels_q]
+        q_row = QHBoxLayout()
+        for box in self.eels_q:
+            q_row.addWidget(box)
+        q_widget = QWidget(self)
+        q_widget.setLayout(q_row)
+        self._field(form, "EELS momentum q (2π/a)", q_widget)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Molecular absorption needs K_POINTS gamma, no PAW files and fixed occupations; "
+                "EELS needs an automatic mesh, norm-conserving files and q ≠ 0. Both are for "
+                "spin-unpolarized insulators."
+            )
+        )
+        self.td_form = form
         wannier = QGroupBox("Wannier functions")
         column = QVBoxLayout(wannier)
         self._property_check(column, "wannier")
@@ -1055,6 +1087,7 @@ class CalculationSetupDialog(QDialog):
             hubbard,
             wannier,
             optics,
+            tddfpt,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1524,6 +1557,7 @@ class CalculationSetupDialog(QDialog):
             (self.hp_form, ("hubbard_u",)),
             (self.w90_form, ("wannier",)),
             (self.optics_form, ("optics",)),
+            (self.td_form, ("tddfpt", "eels")),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1586,6 +1620,11 @@ class CalculationSetupDialog(QDialog):
             optics_nw=self.optics_nw.value(),
             optics_smear_ev=self.optics_smear.value(),
             optics_nbnd=self.optics_nbnd.value() or None,
+            tddfpt_itermax=self.td_itermax.value(),
+            tddfpt_wmax_ev=self.td_wmax.value(),
+            tddfpt_step_ev=self.td_step.value(),
+            tddfpt_smear_ev=self.td_smear.value(),
+            eels_q=(self.eels_q[0].value(), self.eels_q[1].value(), self.eels_q[2].value()),
             wannier_mode=self.w90_mode.currentData(),
             wannier_num_wann=self.w90_num_wann.value() or None,
             wannier_kspacing=self.w90_kspacing.value(),
@@ -1800,6 +1839,12 @@ class CalculationSetupDialog(QDialog):
         self.optics_nw.setValue(post.optics_nw)
         self.optics_smear.setValue(post.optics_smear_ev)
         self.optics_nbnd.setValue(post.optics_nbnd or 0)
+        self.td_itermax.setValue(post.tddfpt_itermax)
+        self.td_wmax.setValue(post.tddfpt_wmax_ev)
+        self.td_step.setValue(post.tddfpt_step_ev)
+        self.td_smear.setValue(post.tddfpt_smear_ev)
+        for box, value in zip(self.eels_q, post.eels_q, strict=True):
+            box.setValue(value)
         self._select(self.w90_mode, post.wannier_mode)
         self.w90_num_wann.setValue(post.wannier_num_wann or 0)
         self.w90_kspacing.setValue(post.wannier_kspacing)

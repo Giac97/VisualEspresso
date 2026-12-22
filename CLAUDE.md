@@ -33,6 +33,7 @@ pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (h
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
+pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
@@ -219,6 +220,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   kind `eps`). Norm-conserving pseudopotentials only (PAW/US: "USPP are not implemented").
   epsilon.x has no `.def`: `optics.epsilon_text` writes its two namelists; it reads the nscf's
   outdir in place. Files: `epsr/epsi/eels/ieps_<prefix>.dat` (eV; columns x, y, z).
+
+## TDDFPT (`core/qe/tddfpt.py`, M5 WP8)
+- `tddfpt` (molecules) = SCF → `turbo_lanczos.x` (`ipol = 4`) → `turbo_spectrum.x`; `eels` (solids at
+  q) = SCF → `turbo_eels.x` → `turbo_spectrum.x` with `eels = .true.`. They read the SCF's outdir in
+  place. Restrictions are issues (Γ only and no PAW for molecules; mesh, NC only and q ≠ 0 for
+  EELS; no spin, no metals): tests assert on the codes. Spectra are in eV (`units = 1`);
+  `chi` is e²a₀²/eV (α in bohr³ = χ·27.211).
 
 ## Phase diagrams (`core/thermo/, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a

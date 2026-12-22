@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_pw_out_fixtures import FE, SI, check_private
 
 from pwgui.config import Config
+from pwgui.core.qe.kpoints import KGamma
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.export import export_workflow_deck
@@ -54,6 +55,8 @@ PT = "Pt.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 #: norm-conserving ONCV (SG15-style, from the pseudo-dojo/ONCV set) for epsilon.x
 SI_NC = "Si_ONCV_PBE-1.2.upf"
+HYDROGEN = "H.pbe-dojo04-standard.upf"
+CARBON = "C_ONCV_PBE-1.2.upf"
 #: files kept from each step directory (glob patterns)
 KEEP = (
     "*.in",
@@ -73,6 +76,10 @@ KEEP = (
     "epsi_*.dat",
     "eels_*.dat",
     "ieps_*.dat",
+    # turbo_spectrum.x (ch4-tddfpt, si-eels)
+    "*.plot_chi.dat",
+    "*.plot_eps.dat",
+    "*.plot_S.dat",
     "*_band.labelinfo.dat",
 )
 #: steps whose XML is kept
@@ -194,7 +201,43 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["optics"], post, name="Si")
 
+    def ch4_tddfpt() -> Workflow:
+        # absorption of methane (Γ only, a box of 10 Å; ONCV C and PseudoDojo H, no PAW)
+        from ase.build import molecule
+
+        atoms = molecule("CH4")
+        atoms.set_cell([10.0, 10.0, 10.0])
+        atoms.center()
+        atoms.pbc = True
+        s = Structure.from_ase(atoms, label="CH4")
+        post = PostOptions(tddfpt_itermax=60, tddfpt_wmax_ev=25.0, tddfpt_step_ev=0.1)
+        options = CalcOptions(
+            precision="low",
+            kpoints=KGamma(),
+            occupations="fixed",
+            overrides={"system": {"ecutwfc": 25.0, "ecutrho": 100.0}},
+        )
+        pseudos = {"C": lib.get(CARBON), "H": lib.get(HYDROGEN)}
+        return plan_workflow(build_pw(s, pseudos, options), ["tddfpt"], post, name="CH4")
+
+    def si_eels() -> Workflow:
+        # plasmon of Si at q = 0.5 (2π/a) along x: norm-conserving, a coarse mesh (turbo_eels.x)
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(
+            tddfpt_itermax=60, tddfpt_wmax_ev=30.0, tddfpt_step_ev=0.2, eels_q=(0.5, 0.0, 0.0)
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.6,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_workflow(calc, ["eels"], post, name="Si")
+
     return {
+        "ch4-tddfpt": ch4_tddfpt,
+        "si-eels": si_eels,
         "si-optics": si_optics,
         "si": si,
         "fe": fe,

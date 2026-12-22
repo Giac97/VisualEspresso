@@ -287,11 +287,15 @@ def test_unavailable_properties(lib) -> None:
         "spin_density",
         "hubbard_u",
         "optics",  # the PAW file
+        "tddfpt",
+        "eels",
     }
     assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {
         "hubbard_u",
         "wannier",
         "optics",
+        "tddfpt",
+        "eels",
     }
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
     assert set(noncollinear) == {
@@ -300,12 +304,16 @@ def test_unavailable_properties(lib) -> None:
         "hubbard_u",
         "wannier",
         "optics",
+        "tddfpt",
+        "eels",
     }
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
     assert set(unavailable_properties(calc_for(lib, spin="collinear", hubbard=hubbard))) == {
         "wannier",
         "optics",
+        "tddfpt",
+        "eels",
     }
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
@@ -386,6 +394,6 @@ def test_properties_missing_programs(fake_qe, tmp_path) -> None:
         (partial / program).symlink_to(fake_qe / program)
     missing = properties_missing_programs(Config(qe_bin_dir=partial))
     assert set(missing) == {"pdos", "charge_density", "spin_density", "elf", "work_function",
-                            "hubbard_u", "wannier", "optics"}  # fmt: skip
+                            "hubbard_u", "wannier", "optics", "tddfpt", "eels"}  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

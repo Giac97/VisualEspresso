@@ -173,7 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="also compute these, as a workflow after the SCF or relaxation: comma-separated "
         "bands, dos, pdos, density, spin, elf, workfunction, hubbard (U of the --hubbard "
         "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections), "
-        "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only)",
+        "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
+        "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q)",
     )
     properties.add_argument(
         "--optics-kspacing",
@@ -187,6 +188,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--optics-smear", type=float, default=0.1, metavar="EV", help="optics: broadening (0.1)"
+    )
+    properties.add_argument(
+        "--eels-q",
+        type=float,
+        nargs=3,
+        default=(0.5, 0.0, 0.0),
+        metavar=("QX", "QY", "QZ"),
+        help="eels: momentum transfer in 2π/a, Cartesian (0.5 0 0)",
+    )
+    properties.add_argument(
+        "--tddfpt-iterations",
+        type=int,
+        default=500,
+        metavar="N",
+        help="tddfpt, eels: Lanczos iterations (500)",
+    )
+    properties.add_argument(
+        "--tddfpt-wmax",
+        type=float,
+        default=30.0,
+        metavar="EV",
+        help="tddfpt, eels: top energy (30)",
     )
     properties.add_argument(
         "--wannier-mode",
@@ -1207,6 +1230,9 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
         optics_kspacing=args.optics_kspacing,
+        eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
+        tddfpt_itermax=args.tddfpt_iterations,
+        tddfpt_wmax_ev=args.tddfpt_wmax,
         optics_wmax_ev=args.optics_wmax,
         optics_smear_ev=args.optics_smear,
         wannier_mode="projections"

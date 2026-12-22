@@ -223,7 +223,17 @@ echo "     JOB DONE."
     )
     _script(d / "prterun", "exit 0\n")
     hp_dat = DATA / "qe" / "hp" / "fe-bcc.Hubbard_parameters.dat"
-    for program in ("dos.x", "projwfc.x", "pp.x", "hp.x", "pw2wannier90.x", "epsilon.x"):
+    for program in (
+        "dos.x",
+        "projwfc.x",
+        "pp.x",
+        "hp.x",
+        "pw2wannier90.x",
+        "epsilon.x",
+        "turbo_lanczos.x",
+        "turbo_eels.x",
+        "turbo_spectrum.x",
+    ):
         _script(
             d / program,
             f"""prog={program}
@@ -245,6 +255,12 @@ for f in $(sed -n "s/^ *\\(fildos\\|filband\\|fileout\\) *= *'\\(.*\\)'.*/\\2/p"
 done
 pdos=$(sed -n "s/^ *filpdos *= *'\\(.*\\)'.*/\\1/p" "$input")
 if [ -n "$pdos" ]; then echo fake > "$pdos.pdos_tot"; fi
+if [ "$prog" = turbo_spectrum.x ]; then
+  prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
+  printf '# w\n     chi_1_1= 0.0 1.0 0.0\n     chi_1_1= 1.0 2.0 0.5\n' > "$prefix.plot_chi.dat"
+  printf '# w S\n 0.0 0.0\n 1.0 0.5\n' > "$prefix.plot_S.dat"
+  printf '# w a b c d\n 0.0 1.0 0.0 1.0 0.0\n 1.0 1.0 0.5 1.0 0.5\n' > "$prefix.plot_eps.dat"
+fi
 if [ "$prog" = epsilon.x ]; then
   prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
   for f in epsr epsi eels ieps; do

@@ -70,7 +70,18 @@ CODES: Mapping[str, Code] = {
         Code(
             "qe",
             "Quantum ESPRESSO",
-            ("pw.x", "dos.x", "projwfc.x", "pp.x", "hp.x", "pw2wannier90.x", "epsilon.x"),
+            (
+                "pw.x",
+                "dos.x",
+                "projwfc.x",
+                "pp.x",
+                "hp.x",
+                "pw2wannier90.x",
+                "epsilon.x",
+                "turbo_lanczos.x",
+                "turbo_eels.x",
+                "turbo_spectrum.x",
+            ),
             "https://www.quantum-espresso.org",
             "GPL-2.0-or-later",
             "P. Giannozzi et al., J. Phys.: Condens. Matter 21, 395502 (2009); 29, 465901 (2017)",
@@ -125,6 +136,9 @@ PROGRAMS: Mapping[str, Program] = {
         Program("hp.x", "qe", pools=True),
         Program("pw2wannier90.x", "qe"),
         Program("epsilon.x", "qe"),
+        Program("turbo_lanczos.x", "qe"),
+        Program("turbo_eels.x", "qe"),
+        Program("turbo_spectrum.x", "qe", mpi=False),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(
             "wannier90.x",

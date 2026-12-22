@@ -624,7 +624,9 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 
 37. **Optics starts with epsilon.x (2026-12-22), M5 WP8.** Independent-particle ε(ω) for
     norm-conserving files, from an nscf run on the full mesh without symmetry or time reversal.
-    The `turbo_*` programs (molecules, TDDFT) follow as the rest of WP8.
+    The TDDFPT programs followed the same day: `turbo_lanczos.x` for molecules (Γ), `turbo_eels.x`
+    for the loss function of solids, both through `turbo_spectrum.x`; Davidson and the
+    Sternheimer (metal) calculator are left out.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

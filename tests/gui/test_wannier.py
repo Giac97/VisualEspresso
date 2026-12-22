@@ -104,3 +104,46 @@ def test_optics_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> Non
     qtbot.addWidget(window)
     window.open_optics(tmp_path / "wf", "Si")
     qtbot.waitUntil(lambda: bool(window.optics_documents()), timeout=10000)
+
+
+@pytest.mark.parametrize(
+    ("prop", "case", "keys"),
+    [
+        ("tddfpt", "ch4-tddfpt", ["strength", "alpha", "alpha_re"]),
+        ("eels", "si-eels", ["loss", "eps1", "eps2"]),
+    ],
+)
+def test_tddfpt_document(prop, case, keys, qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from pwgui.core.qe.kpoints import KGamma
+    from pwgui.core.workflow.tddfpt_data import load_tddfpt
+    from pwgui.gui.documents.tddfpt import TddfptDocument
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run(case)))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    options = CalcOptions(occupations="fixed", kpoints=KGamma() if prop == "tddfpt" else None)
+    calc = build_pw(s, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")}, options)
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    job = submit_workflow(plan_workflow(calc, [prop]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    check_workflow(tmp_path / "wf")
+    data = load_tddfpt(tmp_path / "wf")
+    assert data.energies_ev is not None
+    doc = TddfptDocument(data, tmp_path / "wf")
+    qtbot.addWidget(doc)
+    assert [doc.quantity.itemData(i) for i in range(doc.quantity.count())] == keys
+    for i in range(doc.quantity.count()):
+        doc.quantity.setCurrentIndex(i)
+        curves = doc.plot.curves()
+        assert curves
+        assert all(len(v[0]) == len(data.energies_ev) for v in curves.values())
+    assert (
+        ("EELS" in doc.summary.text())
+        or ("Lanczos" in doc.summary.text())
+        or "q =" in doc.summary.text()
+    )
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_tddfpt(tmp_path / "wf", "w")
+    qtbot.waitUntil(lambda: bool(window.tddfpt_documents()), timeout=10000)

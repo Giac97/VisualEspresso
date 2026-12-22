@@ -69,6 +69,8 @@ Property = Literal[
     "hubbard_u",
     "wannier",
     "optics",
+    "tddfpt",
+    "eels",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -198,6 +200,15 @@ class PostOptions:
     optics_smear_ev: float = 0.1  # interband broadening
     optics_intrasmear_ev: float = 0.1  # intraband (Drude) broadening, metals only
     optics_shift_ev: float = 0.0  # scissor shift of the empty bands
+    #: TDDFPT (core.qe.tddfpt): Lanczos steps, then the spectrum in eV
+    tddfpt_itermax: int = 500
+    tddfpt_itermax_extrapolated: int = 10000
+    tddfpt_extrapolation: Literal["no", "osc", "bi-osc"] = "osc"
+    tddfpt_smear_ev: float = 0.1
+    tddfpt_wmin_ev: float = 0.0
+    tddfpt_wmax_ev: float = 30.0
+    tddfpt_step_ev: float = 0.02
+    eels_q: tuple[float, float, float] = (0.5, 0.0, 0.0)  # in 2π/a, Cartesian
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

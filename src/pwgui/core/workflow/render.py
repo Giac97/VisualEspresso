@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import optics, wannier
+from pwgui.core.qe import optics, tddfpt, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -37,6 +37,7 @@ from pwgui.units import RY_EV
 KPATH_FILE = "kpath.json"
 #: the steps that run Wannier90 or pw2wannier90.x
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
+TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -168,6 +169,8 @@ class _Renderer:
             rendered = self._render_wannier(step)
         elif step.kind == "eps":
             rendered = self._render_epsilon(step)
+        elif step.kind in TDDFPT_KINDS:
+            rendered = self._render_tddfpt(step)
         else:
             rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
         chain = [step, *self.workflow.ancestors(name)]
@@ -241,6 +244,29 @@ class _Renderer:
             text = optics.epsilon_text(nscf, post, where, step.options.get("parameters"))
         except optics.OpticsError as exc:
             issues.append(Issue("error", "optics.managed", str(exc), "optics"))
+            return RenderedStep(step, None, tuple(issues), None)
+        return RenderedStep(step, text, tuple(issues), None)
+
+    def _render_tddfpt(self, step: Step) -> RenderedStep:
+        """turbo_lanczos.x / turbo_eels.x / turbo_spectrum.x: they read the SCF's outdir."""
+        scf_step = next(
+            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+        )
+        if scf_step is None:
+            raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
+        scf = self.calculation(scf_step.name)
+        mode = "eels" if step.kind == "eels" or step.options.get("mode") == "eels" else "molecule"
+        post = _post(step.options)
+        issues = tddfpt.tddfpt_issues(scf, post, mode)
+        where = posixpath.normpath(
+            posixpath.join("..", scf_step.name, str(scf.get("control", "outdir", DEFAULT_OUTDIR)))
+        )
+        extra = step.options.get("parameters")
+        try:
+            write = tddfpt.spectrum_text if step.kind == "tds" else tddfpt.lanczos_text
+            text = write(scf, post, mode, where, extra)
+        except tddfpt.TddfptError as exc:
+            issues.append(Issue("error", f"{mode}.managed", str(exc), "tddfpt"))
             return RenderedStep(step, None, tuple(issues), None)
         return RenderedStep(step, text, tuple(issues), None)
 

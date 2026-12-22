@@ -97,6 +97,7 @@ from pwgui.core.workflow.studies import (
     load_study,
     suggested_options,
 )
+from pwgui.core.workflow.tddfpt_data import TddfptData, load_tddfpt
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.core.workflow.wannier_data import WannierData, load_wannier
 from pwgui.errors import ConfigError, PwguiError, StructureError
@@ -128,6 +129,7 @@ from pwgui.gui.documents.study import (
     EosDocument,
     StudyDocument,
 )
+from pwgui.gui.documents.tddfpt import TddfptDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
@@ -475,6 +477,12 @@ class MainWindow(QMainWindow):
             tip="ε(ω) and the loss function of the workflow selected in the project tree or "
             "monitored",
         )
+        self.act_tddfpt_results = self._action(
+            "&TDDFPT Spectra",
+            self.show_tddfpt,
+            tip="Molecular absorption or electron energy loss (turbo_*.x) of the workflow "
+            "selected in the project tree or monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -559,6 +567,8 @@ class MainWindow(QMainWindow):
             ("&Hubbard U (hp.x)…", ("hubbard_u",)),
             ("&Wannier Functions…", ("wannier",)),
             ("&Optical Spectra (epsilon.x)…", ("optics",)),
+            ("Molecular &Absorption (TDDFPT)…", ("tddfpt",)),
+            ("Electron &Energy Loss (TDDFPT)…", ("eels",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -601,6 +611,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_hubbard_results)
         analysis.addAction(self.act_wannier_results)
         analysis.addAction(self.act_optics_results)
+        analysis.addAction(self.act_tddfpt_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Phonons", "M6"),
@@ -954,6 +965,46 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_optics(workdir), shown, failed, self)
 
+    def tddfpt_documents(self) -> list[TddfptDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), TddfptDocument)
+        ]
+
+    def show_tddfpt(self) -> None:
+        """Analysis → TDDFPT Spectra: of the workflow selected in the project tree (or a step
+        of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a turbo_spectrum.x step in the project tree, or show "
+                "its monitor.",
+                10000,
+            )
+            return
+        self.open_tddfpt(*target)
+
+    def open_tddfpt(self, workdir: Path, name: str) -> None:
+        """The TDDFPT spectra of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.tddfpt_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: TddfptData) -> None:
+            if data.energies_ev is None:
+                self.statusBar().showMessage(f"{name}: no spectra yet ({data.error})", 15000)
+                return
+            doc = TddfptDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"TDDFPT: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_tddfpt(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1156,7 +1207,8 @@ class MainWindow(QMainWindow):
         if isinstance(current, VolumeDocument):
             return current.workdir, current.name
         if isinstance(
-            current, (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument, OpticsDocument)
+            current,
+            (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument, OpticsDocument, TddfptDocument),
         ):
             return current.workdir, current.data.name
         if self.project is None:
@@ -2330,6 +2382,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "hp" and info.state == "done":
             self.open_hubbard(job.workdir, job.name)
             return
+        if info is not None and info.kind == "tds" and info.state == "done":
+            self.open_tddfpt(job.workdir, job.name)
+            return
         if info is not None and info.kind == "eps" and info.state == "done":
             self.open_optics(job.workdir, job.name)
             return
@@ -2504,6 +2559,8 @@ class MainWindow(QMainWindow):
             wannier.restyle()
         for optics in self.optics_documents():
             optics.restyle()
+        for tddfpt in self.tddfpt_documents():
+            tddfpt.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 

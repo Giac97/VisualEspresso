@@ -28,6 +28,7 @@ from pwgui.core.qe.optics import read_epsilon
 from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX
+from pwgui.core.qe.tddfpt import read_spectrum
 from pwgui.core.qe.wannier import WannierError, read_band_dat, read_wout
 from pwgui.core.structure.model import element_of_kind
 from pwgui.core.workflow.model import Step
@@ -146,6 +147,8 @@ def analyze_step(
         return _wannier(stepdir)
     if step.kind == "eps":
         return _optics(stepdir, step)
+    if step.kind == "tds":
+        return _tddfpt(stepdir, step)
     return None
 
 
@@ -247,6 +250,33 @@ def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
         "peak_eps2": [p[1] for p in peaks],
         "wmax_ev": float(result.energies_ev[-1]),
     }
+
+
+def _tddfpt(stepdir: Path, step: Step) -> dict[str, Any]:
+    mode = str(step.options.get("mode", "molecule"))
+    prefix = DEFAULT_PREFIX
+    path = stepdir / step.input_name
+    for line in (path.read_text() if path.is_file() else "").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "prefix":
+            prefix = value.strip().strip("'")
+    result = read_spectrum(stepdir, mode, prefix)
+    arrays: dict[str, Any] = {
+        "energies_ev": result.energies_ev,
+        "chi_re": result.chi_re,
+        "chi_im": result.chi_im,
+    }
+    for name in ("strength", "eps1", "eps2", "loss"):
+        if (values := getattr(result, name)) is not None:
+            arrays[name] = values
+    write_step_results(stepdir, "tddfpt", arrays)
+    energy, height = result.peak()
+    summary: dict[str, Any] = {"kind": "tddfpt", "mode": mode, "peak_ev": energy, "peak": height}
+    if mode == "eels" and result.eps1 is not None:
+        summary["static_eps"] = float(result.eps1[0])
+    elif (alpha := result.static_polarizability) is not None:
+        summary["static_polarizability"] = alpha
+    return summary
 
 
 def _one(stepdir: Path, pattern: str, what: str) -> Path:
@@ -441,6 +471,9 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "tddfpt":
+        what = "loss peak" if analysis.get("mode") == "eels" else "strongest absorption"
+        return f"{what} at {analysis['peak_ev']:.2f} eV"
     if kind == "optics":
         static = analysis.get("static") or []
         if not static:

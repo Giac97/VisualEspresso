@@ -347,3 +347,83 @@ def test_optics_without_replay_uses_the_fake_files(lib, fake_qe, tmp_path) -> No
     assert (job.step_dir("epsilon") / "epsr_pwgui.dat").is_file()
     commands = job.info()["steps"]["epsilon"]["command"]
     assert commands[-2:] == ["-in", "epsilon.in"]
+
+
+# ---------------------------------------------------------------- TDDFPT (M5 WP8, part 2)
+def gamma_calc(lib):
+    from pwgui.core.qe.kpoints import KGamma
+
+    return nc_calc(lib, kpoints=KGamma())
+
+
+def test_tddfpt_recipes_and_inputs(lib) -> None:
+    wf = plan_workflow(gamma_calc(lib), ["tddfpt"], PostOptions(tddfpt_itermax=50))
+    assert [(s.name, s.kind, s.parent) for s in wf.steps] == [
+        ("scf", "pw", None),
+        ("tdlanczos", "tdl", "scf"),
+        ("tdspectrum", "tds", "tdlanczos"),
+    ]
+    assert [s.program for s in wf.steps[1:]] == ["turbo_lanczos.x", "turbo_spectrum.x"]
+    assert wf.step("tdlanczos").input_name == "turbo_lanczos.in"
+    assert all(step_properties(s) == ("tddfpt",) for s in wf.steps[1:])
+    rendered = render_all(wf)
+    assert all(r.ok for r in rendered.values()), {n: r.issues for n, r in rendered.items()}
+    assert "itermax = 50" in str(rendered["tdlanczos"].text)
+    # both read the SCF's outdir in place
+    assert "outdir = '../scf/out'" in str(rendered["tdspectrum"].text)
+    assert "ipol = 4" in str(rendered["tdspectrum"].text)
+    assert parse_properties("tddft, lanczos") == ["tddfpt"]
+
+
+def test_eels_recipe_and_refusals(lib) -> None:
+    wf = plan_workflow(nc_calc(lib), ["eels"], PostOptions(eels_q=(0.0, 0.5, 0.0)))
+    assert [(s.name, s.kind) for s in wf.steps] == [
+        ("scf", "pw"),
+        ("eelslanczos", "eels"),
+        ("eelsspectrum", "tds"),
+    ]
+    assert wf.step("eelslanczos").program == "turbo_eels.x"
+    assert all(step_properties(s) == ("eels",) for s in wf.steps[1:])
+    rendered = render_all(wf)
+    assert all(r.ok for r in rendered.values())
+    assert "q2 = 0.5" in str(rendered["eelslanczos"].text)  # a list in the saved recipe
+    assert "eels = .true." in str(rendered["eelsspectrum"].text)
+    # molecules need Γ, so an automatic mesh is refused with the stable code
+    wrong = render_all(plan_workflow(nc_calc(lib), ["tddfpt"], PostOptions()))
+    assert {i.code for i in wrong["tdlanczos"].issues} == {"tddfpt.kpoints"}
+    assert not wrong["tdlanczos"].ok
+    assert "tddfpt" in unavailable_properties(si_calc(lib))  # the PAW file
+    assert "eels" in unavailable_properties(si_calc(lib))
+    assert "eels" not in unavailable_properties(nc_calc(lib))
+    assert set(unavailable_properties(nc_calc(lib, spin="collinear"))) >= {"tddfpt", "eels"}
+
+
+@posix
+@pytest.mark.parametrize(
+    ("prop", "case", "step"),
+    [("tddfpt", "ch4-tddfpt", "tdspectrum"), ("eels", "si-eels", "eelsspectrum")],
+)
+def test_tddfpt_run_and_analysis(
+    prop, case, step, lib, fake_qe, post_run, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run(case)))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    calc = gamma_calc(lib) if prop == "tddfpt" else nc_calc(lib)
+    wf = plan_workflow(calc, [prop], PostOptions())
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=2))
+    assert job.wait(timeout_s=60) == "done"
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    outcome = check.outcomes[step]
+    assert outcome.analysis_error is None
+    summary = outcome.analysis
+    assert summary is not None
+    assert summary["kind"] == "tddfpt"
+    assert summary["mode"] == ("eels" if prop == "eels" else "molecule")
+    if prop == "tddfpt":
+        assert 10.0 < summary["static_polarizability"] < 20.0
+    else:
+        assert 15.0 < summary["peak_ev"] < 21.0
+        assert summary["static_eps"] > 1.0
+    assert "at " in analysis_summary(summary)
+    assert "energies_ev" in load_step_results(job.step_dir(step))

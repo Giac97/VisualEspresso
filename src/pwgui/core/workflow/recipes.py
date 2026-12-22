@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.core.workflow.model import Step, Workflow
+from pwgui.core.workflow.model import Step, StepKind, Workflow
 from pwgui.errors import WorkflowError
 
 if TYPE_CHECKING:
@@ -142,6 +142,27 @@ def plan_workflow(
         )
         steps.append(Step("onscf", "nscf", scf, {"optics": True, **options}))
         steps.append(Step("epsilon", "eps", "onscf", dict(options)))
+    lanczos: tuple[tuple[Property, StepKind, str, str, str], ...] = (
+        ("tddfpt", "tdl", "tdlanczos", "tdspectrum", "molecule"),
+        ("eels", "eels", "eelslanczos", "eelsspectrum", "eels"),
+    )
+    for prop, lanczos_kind, lanczos_name, spectrum_name, mode in lanczos:
+        if prop in wanted:
+            options = _pick(
+                post_options,
+                "tddfpt_itermax",
+                "tddfpt_itermax_extrapolated",
+                "tddfpt_extrapolation",
+                "tddfpt_smear_ev",
+                "tddfpt_wmin_ev",
+                "tddfpt_wmax_ev",
+                "tddfpt_step_ev",
+                *(("eels_q",) if mode == "eels" else ()),
+            )
+            if "eels_q" in options:
+                options["eels_q"] = list(options["eels_q"])
+            steps.append(Step(lanczos_name, lanczos_kind, scf, {"mode": mode, **options}))
+            steps.append(Step(spectrum_name, "tds", lanczos_name, {"mode": mode, **options}))
     if "hubbard_u" in wanted:
         steps.append(
             Step(
@@ -170,6 +191,12 @@ def step_properties(step: Step) -> tuple[Property, ...]:
         return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
     if step.kind == "eps":
         return ("optics",)
+    if step.kind == "tdl":
+        return ("tddfpt",)
+    if step.kind == "eels" or (step.kind == "tds" and step.options.get("mode") == "eels"):
+        return ("eels",)
+    if step.kind == "tds":
+        return ("tddfpt",)
     if step.kind == "nscf":
         if step.options.get("optics"):
             return ("optics",)
@@ -206,6 +233,20 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
     ultrasoft = {
         kind: info.pseudo_type for kind, info in calc.pseudos.items() if info.is_ultrasoft_or_paw
     }
+    paw = sorted(k for k, i in calc.pseudos.items() if i.pseudo_type == "PAW")
+    if paw:
+        out["tddfpt"] = (
+            f"turbo_lanczos.x does not support PAW pseudopotentials ({', '.join(paw)}). "
+            "Choose norm-conserving or ultrasoft files."
+        )
+    if ultrasoft:
+        out["eels"] = (
+            "turbo_eels.x supports norm-conserving pseudopotentials only: "
+            + ", ".join(f"{k} is {t}" for k, t in sorted(ultrasoft.items()))
+            + ". Choose ONCV or PseudoDojo files."
+        )
+    if int(calc.get("system", "nspin", 1) or 1) == 2 or calc.get("system", "noncolin", False):
+        out["tddfpt"] = out["eels"] = "TDDFPT supports spin-unpolarized calculations only."
     if ultrasoft:
         out["optics"] = (
             "epsilon.x supports norm-conserving pseudopotentials only: "
@@ -239,6 +280,8 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "hubbard_u": ("pw.x", "hp.x"),
     "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
     "optics": ("pw.x", "epsilon.x"),
+    "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
+    "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
 }
 
 
@@ -271,6 +314,10 @@ ALIASES: Mapping[str, Property] = {
     "eps": "optics",
     "epsilon": "optics",
     "dielectric": "optics",
+    "tddft": "tddfpt",
+    "absorption": "tddfpt",
+    "lanczos": "tddfpt",
+    "turbo_eels": "eels",
 }
 
 
