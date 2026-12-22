@@ -94,4 +94,22 @@ def test_test_button_logs_in_and_checks_python(qtbot, fake_remote, tmp_path: Pat
     page.test_button.click()
     qtbot.waitUntil(lambda: page.status.text().startswith(("Connected", "Error")), timeout=30000)
     assert page.status.text().startswith("Connected to login.lab.example; Python 3.")
+
+
+def test_test_button_reads_the_login_node_pw_version(qtbot, fake_remote, tmp_path: Path) -> None:
+    exe = tmp_path / "mod" / "pw.x"
+    exe.parent.mkdir()
+    exe.write_text('#!/bin/sh\necho "     Program PWSCF v.7.5 starts on 22Dec2026"\nexit 1\n')
+    exe.chmod(0o755)
+    profile = ClusterProfile(
+        name="lab", host="h.example", setup=(f"export PATH={exe.parent}:$PATH",)
+    )
+    page = ClustersPage(
+        {"lab": profile},
+        connection_factory=lambda p: Connection(p, runtime_dir=tmp_path / "ssh"),
+    )
+    qtbot.addWidget(page)
+    page.test_button.click()
+    qtbot.waitUntil(lambda: page.status.text().startswith(("Connected", "Error")), timeout=30000)
+    assert "pw.x: PWSCF 7.5" in page.status.text()
     assert page.test_button.isEnabled()

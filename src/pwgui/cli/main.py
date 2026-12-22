@@ -1715,6 +1715,13 @@ def _cmd_cluster(args: argparse.Namespace) -> int:
     connection.connect()
     if action == "connect":
         print(f"connected to {profile.name} ({profile.host})")
+        from pwgui.core.remote.probe import probe_remote_pw
+
+        try:
+            pw = probe_remote_pw(connection, profile)
+            print(f"pw.x on the login node: {pw.describe()} ({pw.executable})")
+        except PwguiError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
         return 0
     if action == "install":
         from pwgui.core.remote.runtime import install_runtime

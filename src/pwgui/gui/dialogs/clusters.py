@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pwgui.core.remote.probe import probe_remote_pw
 from pwgui.core.remote.profiles import (
     DEFAULT_RUNTIME_ROOT,
     DEFAULT_WORKROOT,
@@ -33,7 +34,7 @@ from pwgui.core.remote.profiles import (
 from pwgui.core.remote.runtime import check_remote_python, install_runtime
 from pwgui.core.remote.ssh import Connection
 from pwgui.core.remote.survey import run_survey
-from pwgui.errors import ConfigError
+from pwgui.errors import ConfigError, RemoteError
 from pwgui.gui.askpass import askpass_command
 from pwgui.gui.workers import run_in_background
 
@@ -303,7 +304,12 @@ class ClustersPage(QWidget):
             connection.connect()  # the only call that may open the interactive login
             if action == "test":
                 version = check_remote_python(connection, profile)
-                return f"Connected to {profile.host}; Python {version}."
+                text = f"Connected to {profile.host}; Python {version}."
+                try:
+                    pw = probe_remote_pw(connection, profile)
+                    return f"{text} pw.x: {pw.describe()} ({pw.executable})."
+                except RemoteError as exc:
+                    return f"{text} Note: {exc}"
             if action == "install":
                 result = install_runtime(profile, connection, on_log=log.append)
                 verb = "Installed" if result.installed else "Already installed:"

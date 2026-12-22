@@ -139,13 +139,13 @@ def test_connect_and_survey_use_fake_ssh(capsys, isolated_config, tmp_path, monk
     code, out, err = run(capsys, "cluster", "connect", "lab")
     assert code == 0
     assert "connected to lab (cluster.example)" in out
-    assert len(calls()) == 1
+    assert len(calls()) == 2  # connect + the pw.x probe
     assert "cluster.example true" in log.read_text()
 
     code, out, err = run(capsys, "cluster", "survey", "lab")
     assert code == 0
     assert "fake-survey" in out
-    assert len(calls()) == 3  # connect + survey's connect + survey run
+    assert len(calls()) == 4  # connect + pw.x probe + survey's connect + survey run
 
     monkeypatch.setenv("FAKE_SSH_RC", "255")
     code, _, err = run(capsys, "cluster", "connect", "lab")
