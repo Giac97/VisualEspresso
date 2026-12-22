@@ -570,3 +570,22 @@ def test_supervisor_sigusr1_times_out_a_workflow_step(
     assert final["steps"]["nscf"]["state"] == "timeout"
     assert final["steps"]["dos"]["state"] == "timeout"
     assert not process_alive(final["pid"], final["pw_start"])
+
+
+def test_submit_remote_nodes_reach_the_batch_script(
+    calc, tmp_path, fake_remote, monkeypatch
+) -> None:
+    profile = make_profile(tmp_path, workroot=str(tmp_path / "remote runs"))
+    install_runtime(profile)
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_OUT", "77")
+    workdir = tmp_path / "nodes job"
+    submit_remote(
+        calc,
+        profile,
+        RunSpec(nprocs=8),
+        connection=connection_for(profile, tmp_path),
+        workdir=workdir,
+        digest=DIGEST,
+        nodes=3,
+    )
+    assert "#SBATCH --nodes=3" in (workdir / SCRIPT_NAME).read_text()

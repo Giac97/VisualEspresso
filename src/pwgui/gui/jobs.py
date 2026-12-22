@@ -35,10 +35,20 @@ from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import Diagnosis, PwOutParser, PwProgress
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.qe.results import PwResults
-from pwgui.core.remote.jobs import RemoteJob, RemoteJobStatus
+from pwgui.core.remote.jobs import RemoteJob, RemoteJobStatus, submit_remote
+from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.remote.slurm import SlurmQuery, query_slurm
+from pwgui.core.remote.ssh import Connection
 from pwgui.core.run.jobfile import FINAL_STATES
-from pwgui.core.run.local import LocalJob, RunOutcome, RunResult, RunSpec, collect, submit
+from pwgui.core.run.local import (
+    LocalJob,
+    RunOutcome,
+    RunResult,
+    RunSpec,
+    attach,
+    collect,
+    submit,
+)
 from pwgui.core.run.workflow import (
     STEP_FINAL_STATES,
     StepInfo,
@@ -51,6 +61,7 @@ from pwgui.core.run.workflow import (
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.model import Workflow
 from pwgui.errors import RemoteError, RunError
+from pwgui.gui.askpass import askpass_command
 from pwgui.gui.workers import run_in_background
 
 log = logging.getLogger("pwgui.jobs")
@@ -74,6 +85,28 @@ def step_header(name: str, program: str) -> str:
     return f"──── step {name} ({program}) ────"
 
 
+def _submit_to_cluster(
+    profile: ClusterProfile,
+    target: PwCalculation | Workflow | None,
+    workdir: Path,
+    spec: RunSpec,
+    name: str,
+    nodes: int | None,
+) -> LocalJob:
+    """Log in if the shared connection is down (Run is an explicit user action, so this may
+    open the askpass dialog), stage and submit, and attach the mirror. Runs off the GUI thread."""
+    assert target is not None
+    connection = Connection(profile, askpass=askpass_command())
+    if not connection.alive():
+        connection.connect()
+    submit_remote(
+        target, profile, spec, connection=connection, workdir=workdir, name=name, nodes=nodes
+    )
+    job = attach(workdir)
+    assert job is not None
+    return job
+
+
 @dataclass(eq=False)
 class Job:
     id: int
@@ -93,6 +126,10 @@ class Job:
     output: list[str] = field(default_factory=list)
     #: (project root, calculation id) when the job belongs to a project calculation
     project_calc: tuple[Path, str] | None = None
+    #: the cluster this job is submitted to (None: runs on this computer)
+    cluster: ClusterProfile | None = None
+    #: Slurm node count for a cluster job (None: from the profile's ranks per node)
+    nodes: int | None = None
     #: the detached run, once submitted (a RemoteJob for a cluster mirror)
     local: LocalJob | None = None
     #: a remote mirror whose cluster could not be reached in the last poll
@@ -420,10 +457,14 @@ class JobManager(QObject):
         name: str,
         workdir: Path | None = None,
         project_calc: tuple[Path, str] | None = None,
+        cluster: ClusterProfile | None = None,
+        nodes: int | None = None,
     ) -> Job:
-        """Queue a run; it starts when fewer than ``run.max_parallel`` jobs are running."""
+        """Queue a run; it starts when fewer than ``run.max_parallel`` local jobs are running.
+        A ``cluster`` job is submitted at once (Slurm queues it)."""
         job_id = next(self._ids)
         job = Job(job_id, name, calc, spec, workdir or work_directory(name, job_id))
+        job.cluster, job.nodes = cluster, nodes
         job.project_calc = project_calc
         job.pbc = calc.structure.pbc
         job.targets = run_targets(calc.params())
@@ -459,10 +500,13 @@ class JobManager(QObject):
         name: str,
         workdir: Path | None = None,
         project_workflow: tuple[Path, str] | None = None,
+        cluster: ClusterProfile | None = None,
+        nodes: int | None = None,
     ) -> Job:
         """Queue a workflow; it counts as one running job while its steps run."""
         job_id = next(self._ids)
         job = Job(job_id, name, None, spec, workdir or work_directory(name, job_id))
+        job.cluster, job.nodes = cluster, nodes
         job.workflow, job.is_workflow = workflow, True
         job.project_workflow = project_workflow
         job.pbc = workflow.root.structure.pbc
@@ -546,11 +590,14 @@ class JobManager(QObject):
     def _start_next(self) -> None:
         if self._shut_down:
             return
-        while len(self.running()) < max(1, self.config.max_parallel):
-            job = next((j for j in self.jobs if j.status == "queued"), None)
-            if job is None:
+        for on_cluster in [j for j in self.jobs if j.status == "queued" and j.cluster is not None]:
+            self._start(on_cluster)  # Slurm does the queuing
+        limit = max(1, self.config.max_parallel)
+        while sum(1 for j in self.running() if j.cluster is None) < limit:
+            waiting = next((j for j in self.jobs if j.status == "queued"), None)
+            if waiting is None:
                 return
-            self._start(job)
+            self._start(waiting)
 
     def _start(self, job: Job) -> None:
         calc, workflow = job.calc, job.workflow
@@ -567,7 +614,11 @@ class JobManager(QObject):
                 local.cancel()
             self._timer.start()
 
+        cluster, nodes = job.cluster, job.nodes
+
         def start() -> LocalJob:
+            if cluster is not None:
+                return _submit_to_cluster(cluster, calc or workflow, workdir, spec, name, nodes)
             if workflow is not None:
                 return submit_workflow(workflow, workdir, config, spec, name=name)
             assert calc is not None

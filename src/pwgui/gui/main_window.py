@@ -68,6 +68,7 @@ from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_read import read_pw_input
 from pwgui.core.qe.pw_setup import continue_relaxation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
+from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.run.export import load_deck
 from pwgui.core.run.local import (
     KILL_GRACE_S,
@@ -1379,12 +1380,20 @@ class MainWindow(QMainWindow):
             if self.project is not None and doc.structure.id == calc.structure.id:
                 self.save_structure(doc)  # the run's structure joins the project as an edit
             name = doc.structure.label or doc.structure.formula
+            cluster, nodes = dialog.run_cluster, dialog.run_nodes
             if dialog.workflow_request is not None:
-                self.submit_workflow(dialog.workflow_request, spec, name)
+                self.submit_workflow(dialog.workflow_request, spec, name, cluster, nodes)
             else:
-                self.submit_job(calc, spec, name)
+                self.submit_job(calc, spec, name, cluster, nodes)
 
-    def submit_workflow(self, workflow: Workflow, spec: RunSpec, name: str) -> Job:
+    def submit_workflow(
+        self,
+        workflow: Workflow,
+        spec: RunSpec,
+        name: str,
+        cluster: ClusterProfile | None = None,
+        nodes: int | None = None,
+    ) -> Job:
         """Queue a workflow. With a project it becomes a project workflow (one calculation per
         step), run in ``calcs/<uuid>/``; otherwise it runs in the runs directory."""
         self.job_manager.config = self.config
@@ -1400,16 +1409,29 @@ class MainWindow(QMainWindow):
             wf_id = self._project_call(add)
             if wf_id is not None:
                 job = self.job_manager.submit_workflow(
-                    workflow, spec, name, project.workflow_dir(wf_id), (project.root, wf_id)
+                    workflow,
+                    spec,
+                    name,
+                    project.workflow_dir(wf_id),
+                    (project.root, wf_id),
+                    cluster,
+                    nodes,
                 )
                 self.refresh_project()
                 self._show_job(job, name)
                 return job
-        job = self.job_manager.submit_workflow(workflow, spec, name)
+        job = self.job_manager.submit_workflow(workflow, spec, name, cluster=cluster, nodes=nodes)
         self._show_job(job, name)
         return job
 
-    def submit_job(self, calc: PwCalculation, spec: RunSpec, name: str) -> Job:
+    def submit_job(
+        self,
+        calc: PwCalculation,
+        spec: RunSpec,
+        name: str,
+        cluster: ClusterProfile | None = None,
+        nodes: int | None = None,
+    ) -> Job:
         """Queue a pw.x run. With a project it becomes a project calculation, run in
         ``calcs/<uuid>/``; otherwise it runs in the runs directory."""
         self.job_manager.config = self.config
@@ -1425,12 +1447,18 @@ class MainWindow(QMainWindow):
             calc_id = self._project_call(add)
             if calc_id is not None:
                 job = self.job_manager.submit(
-                    calc, spec, name, project.calc_dir(calc_id), (project.root, calc_id)
+                    calc,
+                    spec,
+                    name,
+                    project.calc_dir(calc_id),
+                    (project.root, calc_id),
+                    cluster,
+                    nodes,
                 )
                 self.refresh_project()
                 self._show_job(job, name)
                 return job
-        job = self.job_manager.submit(calc, spec, name)
+        job = self.job_manager.submit(calc, spec, name, cluster=cluster, nodes=nodes)
         self._show_job(job, name)
         return job
 

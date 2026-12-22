@@ -126,6 +126,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   A workflow is one `Job` (`submit_workflow`, `project_workflow=(root, id)`): the poll task checks steps
   as they finish (`check_workflow`, off the GUI thread) and leaves them in `job.check`, which
   `_record_workflow_job` records with `record_workflow`.
+- "Run on" in the setup dialog lists `Config.clusters`. A cluster target shows the Slurm fields
+  (time limit, partition, account, QOS, nodes) prefilled from the profile and a `job.sh` preview
+  tab (core `batch_script`). `cluster_profile()` is the profile with those edits; the time limit
+  becomes `RunSpec.timeout_s` (core `parse_slurm_time`). `run_cluster`/`run_nodes` go to
+  `MainWindow.submit_job/submit_workflow` and `Job.cluster`; cluster jobs skip the
+  `run.max_parallel` limit, and Run connects first (`Connection.connect()`, askpass) off the GUI thread.
 - Project tree (`widgets/project_explorer.py`): context-menu actions are signals that `MainWindow`
   carries out through core (`rename_*`, `plan_deletion`/`delete`). Deletion always goes through a
   `DeletionPlan` shown in `ask_delete`, and it never removes anything but `calcs/<uuid>` and

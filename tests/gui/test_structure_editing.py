@@ -289,7 +289,7 @@ def test_running_an_edited_structure_saves_it(window, tmp_path, monkeypatch) -> 
     submitted = []
     monkeypatch.setattr(CalculationSetupDialog, "exec", accept)
     monkeypatch.setattr(
-        MainWindow, "submit_job", lambda self, calc, spec, name: submitted.append(calc)
+        MainWindow, "submit_job", lambda self, calc, spec, name, *_: submitted.append(calc)
     )
     window.act_run.trigger()
     (calc,) = submitted

@@ -20,6 +20,7 @@ from pwgui.core.remote.slurm import (
     normalize_slurm_state,
     parse_sacct,
     parse_sbatch,
+    parse_slurm_time,
     parse_squeue,
     sacct_command,
     sbatch_command,
@@ -107,6 +108,32 @@ def test_batch_script_ranks_per_node_rounds_nodes_up() -> None:
     script = batch_script(profile, RunSpec(nprocs=9), DIGEST, "/w")
     assert "#SBATCH --nodes=3" in script
     assert "#SBATCH --ntasks=9" in script
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("30", 1800),
+        ("5:30", 330),
+        ("24:00:00", 86400),
+        ("1-00:00:00", 86400),
+        ("2-12", 2 * 86400 + 12 * 3600),
+        ("1-02:30", 86400 + 2 * 3600 + 30 * 60),
+    ],
+)
+def test_parse_slurm_time(text: str, seconds: float) -> None:
+    assert parse_slurm_time(text) == seconds
+
+
+@pytest.mark.parametrize("text", ["", "soon", "1:2:3:4", "0", "00:00:00", "-5", "1-"])
+def test_parse_slurm_time_rejects(text: str) -> None:
+    with pytest.raises(RemoteError):
+        parse_slurm_time(text)
+
+
+def test_parse_inverts_format() -> None:
+    for seconds in (60, 3661, 86400, 200000):
+        assert parse_slurm_time(format_slurm_time(seconds)) == seconds
 
 
 @pytest.mark.parametrize(

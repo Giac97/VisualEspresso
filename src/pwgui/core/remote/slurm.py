@@ -129,6 +129,28 @@ def format_slurm_time(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def parse_slurm_time(text: str) -> float:
+    """Seconds in a Slurm ``--time`` value (``min``, ``min:sec``, ``h:m:s``, ``d-h``,
+    ``d-h:m``, ``d-h:m:s``). Raises :class:`RemoteError` for anything else."""
+    match = re.fullmatch(r"(?:(\d+)-)?(\d+)(?::(\d{1,2}))?(?::(\d{1,2}))?", text.strip())
+    if match is None:
+        raise RemoteError(f"{text!r} is not a Slurm time (e.g. 24:00:00 or 1-00:00:00).")
+    days, first, second, third = match.groups()
+    numbers = [int(x) for x in (first, second, third) if x is not None]
+    if days is not None:  # d-h[:m[:s]]
+        hours, minutes, seconds = [*numbers, 0, 0][:3]
+        total = int(days) * 86400 + hours * 3600 + minutes * 60 + seconds
+    elif len(numbers) == 1:  # minutes
+        total = numbers[0] * 60
+    elif len(numbers) == 2:  # minutes:seconds
+        total = numbers[0] * 60 + numbers[1]
+    else:  # hours:minutes:seconds
+        total = numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+    if total <= 0:
+        raise RemoteError(f"The time limit {text!r} must be longer than zero.")
+    return float(total)
+
+
 def _directive(name: str, value: object) -> str:
     return f"#SBATCH --{name}={shlex.quote(str(value))}"
 

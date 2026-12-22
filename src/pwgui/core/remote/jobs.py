@@ -430,6 +430,7 @@ def submit_remote(
     force: bool = False,
     name: str = "",
     digest: str | None = None,
+    nodes: int | None = None,
 ) -> RemoteSubmission:
     """Stage ``target`` locally, upload it and submit it to Slurm with ``sbatch --parsable``.
 
@@ -472,7 +473,7 @@ def submit_remote(
     else:  # pragma: no cover - the branch above raises
         raise RemoteError("Expected a calculation or a workflow.")
     remote_dir = _remote_directory(conn, profile, workdir_path)
-    script = batch_script(profile, spec, package_digest, remote_dir, name=job_name)
+    script = batch_script(profile, spec, package_digest, remote_dir, name=job_name, nodes=nodes)
     (workdir_path / SCRIPT_NAME).write_text(script, encoding="utf-8")
     conn.put(f"{workdir_path}/", f"{remote_dir}/")
     command = sbatch_command(SCRIPT_NAME)

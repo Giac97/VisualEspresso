@@ -113,6 +113,9 @@ from pwgui.core.qe.pw_rules import hubbard_manifold, is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
+from pwgui.core.remote.profiles import ClusterProfile
+from pwgui.core.remote.runtime import package_hash
+from pwgui.core.remote.slurm import batch_script, parse_slurm_time
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Workflow
@@ -123,7 +126,7 @@ from pwgui.core.workflow.recipes import (
     unavailable_properties,
 )
 from pwgui.core.workflow.render import RenderedStep, render_all
-from pwgui.errors import PwguiError, SchemaError
+from pwgui.errors import ConfigError, PwguiError, RemoteError, SchemaError
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
@@ -321,6 +324,8 @@ class CalculationSetupDialog(QDialog):
         #: each step's input as last rendered (empty without properties)
         self.rendered: dict[str, RenderedStep] = {}
         self._step_previews: dict[str, QPlainTextEdit] = {}
+        self._script_tab: QPlainTextEdit | None = None  # the Slurm job.sh preview of a cluster
+        self._package_digest: str | None = None
         self.elements = structure.elements
         self.setWindowTitle(f"New pw.x calculation: {label}")
         screen = QGuiApplication.primaryScreen()
@@ -382,6 +387,9 @@ class CalculationSetupDialog(QDialog):
         self.run_button.clicked.connect(self._request_run)
         #: set when the user presses Run: what the main window should queue
         self.run_request: tuple[PwCalculation, RunSpec] | None = None
+        #: the cluster (with the Slurm settings shown) and node count when Run targets one
+        self.run_cluster: ClusterProfile | None = None
+        self.run_nodes: int | None = None
         #: with properties ticked, Run queues this workflow (its root is run_request's calc)
         self.workflow_request: Workflow | None = None
         self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
@@ -1118,10 +1126,16 @@ class CalculationSetupDialog(QDialog):
     def _tab_resources(self) -> QWidget:
         form = QFormLayout()
         self.target = _combo(
-            [("local", "This computer"), ("export", "Export only (run elsewhere)")], self
+            [
+                ("local", "This computer"),
+                *((f"cluster:{n}", f"Cluster {n} (Slurm)") for n in sorted(self.config.clusters)),
+                ("export", "Export only (run elsewhere)"),
+            ],
+            self,
         )
         self._field(form, "Run on", self.target)
         cpus = os.cpu_count() or 1
+        self._local_cpus = max(1, cpus)
         self.nprocs = _ispin(1, max(1, cpus), min(self.config.default_nprocs, cpus), self)
         self._field(form, "MPI processes", self.nprocs, "resources.nprocs")
         self.npool = _ispin(1, 1024, 1, self)
@@ -1132,7 +1146,30 @@ class CalculationSetupDialog(QDialog):
         self.command_label.setFont(monospace_font())
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._field(form, "Command", self.command_label)
-        return self._page(form)
+
+        # the Slurm settings of a cluster target, prefilled from its profile
+        self.cluster_box = QGroupBox("Slurm job", self)
+        slurm = QFormLayout(self.cluster_box)
+        self.time_limit = QLineEdit(self.cluster_box)
+        self.time_limit.setPlaceholderText("e.g. 24:00:00 or 1-00:00:00")
+        self._field(slurm, "Time limit", self.time_limit, "resources.time_limit")
+        self.partition = QLineEdit(self.cluster_box)
+        self.partition.setPlaceholderText("Empty: the site's default")
+        self._field(slurm, "Partition", self.partition)
+        self.account = QLineEdit(self.cluster_box)
+        self._field(slurm, "Account", self.account)
+        self.qos = QLineEdit(self.cluster_box)
+        self._field(slurm, "QOS", self.qos)
+        self.nodes = _ispin(0, 4096, 0, self.cluster_box)
+        self.nodes.setSpecialValueText("automatic")
+        self.nodes.setToolTip(
+            "Automatic: enough nodes for the MPI processes at the profile's ranks per node"
+        )
+        self._field(slurm, "Nodes", self.nodes)
+        self.cluster_box.hide()
+        self._cluster_name: str | None = None
+        self.target.currentIndexChanged.connect(self._on_target_changed)
+        return self._page(form, self.cluster_box)
 
     def _tab_expert(self) -> QWidget:
         page = QWidget()
@@ -1948,8 +1985,92 @@ class CalculationSetupDialog(QDialog):
             self.expert_browser.select(key[1], key[0])
             self.expert_value.setFocus()
 
+    # ------------------------------------------------------------------ cluster target
+    def _on_target_changed(self, _index: int = 0) -> None:
+        name = self._target_cluster_name()
+        if name == self._cluster_name:
+            return
+        self._cluster_name = name
+        self.cluster_box.setVisible(name is not None)
+        if name is None:
+            self.nprocs.setRange(1, self._local_cpus)
+            self.threads.setRange(1, self._local_cpus)
+            return
+        profile = self.config.cluster(name)
+        self.nprocs.setRange(1, 1_000_000)
+        self.threads.setRange(1, 1024)
+        self.nprocs.setValue(profile.ranks_per_node)
+        self.time_limit.setText(profile.time_limit)
+        self.partition.setText(profile.partition or "")
+        self.account.setText(profile.account or "")
+        self.qos.setText(profile.qos or "")
+        self.nodes.setValue(0)
+
+    def _target_cluster_name(self) -> str | None:
+        data = self.target.currentData()
+        return (
+            data.removeprefix("cluster:")
+            if isinstance(data, str) and data.startswith("cluster:")
+            else None
+        )
+
+    def cluster_profile(self) -> ClusterProfile | None:
+        """The selected cluster's profile with the Slurm settings as entered, or None for a
+        local or export target (or when a setting is invalid: ``_cluster_issues`` says which)."""
+        name = self._target_cluster_name()
+        if name is None:
+            return None
+        try:
+            return dataclasses.replace(
+                self.config.cluster(name),
+                time_limit=self.time_limit.text().strip(),
+                partition=self.partition.text().strip() or None,
+                account=self.account.text().strip() or None,
+                qos=self.qos.text().strip() or None,
+            )
+        except (ConfigError, RemoteError):
+            return None
+
+    def _cluster_issues(self) -> list[Issue]:
+        if self._target_cluster_name() is None:
+            return []
+        try:
+            parse_slurm_time(self.time_limit.text())
+        except RemoteError as exc:
+            return [Issue("error", "resources.time_limit", str(exc), "resources.time_limit")]
+        return []
+
+    def _batch_script_text(self) -> str | None:
+        """The batch script that Run would submit (None for a local target or a bad setting)."""
+        profile = self.cluster_profile()
+        if profile is None or self._cluster_issues():
+            return None
+        if self._package_digest is None:
+            self._package_digest = package_hash()
+        script = batch_script(
+            profile,
+            self.run_spec(),
+            self._package_digest,
+            "<remote run directory>",
+            name=self.structure.label or self.structure.formula,
+            nodes=self.nodes.value() or None,
+        )
+        return "# Submitted with sbatch after the job directory is uploaded.\n" + script
+
+    def _show_script_tab(self) -> None:
+        self._drop_script_tab()
+        text = self._batch_script_text()
+        if text is not None:
+            self._script_tab = self._preview_text("Slurm batch script")
+            self._script_tab.setPlainText(text)
+            self.preview_tabs.addTab(self._script_tab, "job.sh")
+
     def command(self) -> str:
         n, k = self.nprocs.value(), self.npool.value()
+        profile = self.cluster_profile()
+        if profile is not None:
+            pools = f" -nk {k}" if k > 1 else ""
+            return f"{profile.launcher} {profile.launcher_flag} {n} pw.x{pools} -in pw.in > pw.out"
         exe = self.config.find_executable("pw.x")
         program = str(exe) if exe else "pw.x"
         mpirun = self.config.mpirun
@@ -1983,7 +2104,12 @@ class CalculationSetupDialog(QDialog):
                     "resources.npool",
                 )
             )
-        if self.nprocs.value() > 1 and not self.config.mpirun:
+        issues += self._cluster_issues()
+        if (
+            self.nprocs.value() > 1
+            and not self.config.mpirun
+            and self._target_cluster_name() is None
+        ):
             issues.append(
                 Issue(
                     "warning",
@@ -2092,6 +2218,19 @@ class CalculationSetupDialog(QDialog):
         self.path_label.setText(f"{segments} ({len(path.kpoints())} points)")
 
     def _show_step_previews(self, workflow: Workflow | None) -> None:
+        self._drop_script_tab()
+        self._show_step_tabs(workflow)
+        self._show_script_tab()
+
+    def _drop_script_tab(self) -> None:
+        if self._script_tab is not None:
+            index = self.preview_tabs.indexOf(self._script_tab)
+            if index >= 0:
+                self.preview_tabs.removeTab(index)
+            self._script_tab.deleteLater()
+            self._script_tab = None
+
+    def _show_step_tabs(self, workflow: Workflow | None) -> None:
         names = [s.name for s in workflow.steps[1:]] if workflow is not None else []
         if names != list(self._step_previews):
             while self.preview_tabs.count() > 1:
@@ -2126,8 +2265,14 @@ class CalculationSetupDialog(QDialog):
 
     def _run_blocker(self) -> str | None:
         """Why Run is unavailable (None if it is available)."""
-        if self.target.currentData() != "local":
+        if self.target.currentData() == "export":
             return "Run on is set to export only."
+        if self._target_cluster_name() is not None:
+            if self.cluster_profile() is None or self._cluster_issues():
+                return "Fix the Slurm settings under Resources first."
+            if has_errors(self.current_issues):
+                return "Fix the errors listed under Issues first."
+            return None
         programs = ["pw.x", *sorted({r.step.program for r in self.rendered.values()} - {"pw.x"})]
         missing = missing_programs(self.config, programs)
         if missing:
@@ -2203,16 +2348,28 @@ class CalculationSetupDialog(QDialog):
         what = f"the {steps} steps" if steps else "pw.x"
         self.run_button.setToolTip(
             blocker
-            or f"Run {what} on this computer; progress and results appear in the Jobs panel."
+            or (
+                f"Submit {what} to cluster {self._cluster_name} with sbatch (this logs in if "
+                "needed); progress and results appear in the Jobs panel."
+                if self._cluster_name
+                else f"Run {what} on this computer; progress and results appear in the Jobs panel."
+            )
         )
 
     def run_spec(self) -> RunSpec:
         nprocs = self.nprocs.value()
         npool = self.npool.value()
+        timeout: float | None = None
+        if self._target_cluster_name() is not None:
+            try:
+                timeout = parse_slurm_time(self.time_limit.text())
+            except RemoteError:
+                timeout = None  # reported as an issue; Run stays disabled
         return RunSpec(
             nprocs=nprocs,
             npool=npool if 1 < npool <= nprocs else None,
             omp_threads=self.threads.value(),
+            timeout_s=timeout,
         )
 
     def show_properties(self, properties: Sequence[str] = ()) -> None:
@@ -2238,6 +2395,8 @@ class CalculationSetupDialog(QDialog):
         self.refresh()
         if self._run_blocker() is not None:
             return
+        self.run_cluster = self.cluster_profile()
+        self.run_nodes = (self.nodes.value() or None) if self.run_cluster is not None else None
         self.run_request = (self.calculation(), self.run_spec())
         self.workflow_request = self.workflow()
         self.accept()
