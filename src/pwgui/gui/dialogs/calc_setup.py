@@ -180,6 +180,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "vibrations": "Vibrations and infrared spectrum of a molecule by DFPT (ph.x, Γ only)",
     "gw": "Quasiparticle gap and bands, G₀W₀ (Yambo, norm-conserving, insulators)",
     "bse": "Optical absorption with excitons, BSE on G₀W₀ (Yambo; adds the GW steps)",
+    "mobility": "Electron and hole mobility limited by phonons (EPW; adds the phonon steps)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -514,11 +515,12 @@ class CalculationSetupDialog(QDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return scroll
 
-    def _temperatures(self) -> tuple[float, ...]:
-        """The temperatures typed (K); none if an entry is not a number, which becomes a
-        ``transport.temperature`` issue (a dropped entry would go unnoticed)."""
+    @staticmethod
+    def _temperatures(edit: QLineEdit) -> tuple[float, ...]:
+        """The temperatures typed (K); none if an entry is not a number, which becomes an issue
+        (a dropped entry would go unnoticed)."""
         values: list[float] = []
-        for part in self.tr_temperatures.text().replace(";", ",").split(","):
+        for part in edit.text().replace(";", ",").split(","):
             if not part.strip():
                 continue
             try:
@@ -1314,6 +1316,36 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.bse_form = form
+        mobility_box = QGroupBox("Carrier mobility (EPW)")
+        column = QVBoxLayout(mobility_box)
+        self._property_check(column, "mobility")
+        form = QFormLayout()
+        self.mob_carriers = QComboBox(self)
+        self.mob_carriers.addItem("Electrons and holes", "both")
+        self.mob_carriers.addItem("Electrons", "electrons")
+        self.mob_carriers.addItem("Holes", "holes")
+        self._field(form, "Carriers", self.mob_carriers, "mobility.carriers")
+        self.mob_temperatures = QLineEdit(
+            ", ".join(f"{t:g}" for t in defaults.mobility_temperatures), self
+        )
+        self._field(form, "Temperatures (K)", self.mob_temperatures, "mobility.t")
+        self.mob_fine = _dspin(0.005, 1.0, defaults.mobility_fine_kspacing, 0.01, 3, self)
+        self.mob_fine.setToolTip(
+            "Spacing of the interpolated k- and q-mesh (Å⁻¹, with 2π). The mobility converges "
+            "slowly with it, and the cost grows fast."
+        )
+        self._field(form, "Fine mesh spacing (Å⁻¹)", self.mob_fine, "mobility.fine")
+        self.mob_window = _dspin(0.05, 5.0, defaults.mobility_window_ev, 0.05, 2, self)
+        self._field(form, "Window at the band edge (eV)", self.mob_window, "mobility.window")
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Limited by phonons only: electron-phonon coupling on the phonons' q-mesh and the "
+                "Wannier functions' k-mesh (set above), interpolated to the fine mesh, then the "
+                "Boltzmann equation. For semiconductors without spin polarization. Takes hours."
+            )
+        )
+        self.mob_form = form
         return self._page(
             bands,
             dos,
@@ -1328,6 +1360,7 @@ class CalculationSetupDialog(QDialog):
             tddfpt,
             gw_box,
             bse_box,
+            mobility_box,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1801,17 +1834,18 @@ class CalculationSetupDialog(QDialog):
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
         for form, props in (
-            (self.bands_form, ("bands", "phonons", "gw", "bse")),  # they share the path
-            (self.ph_form, ("phonons", "vibrations")),
+            (self.bands_form, ("bands", "phonons", "gw", "bse", "mobility")),  # they share the path
+            (self.ph_form, ("phonons", "vibrations", "mobility")),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
-            (self.w90_form, ("wannier",)),
+            (self.w90_form, ("wannier", "mobility")),  # both build Wannier functions
             (self.optics_form, ("optics",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
             (self.gw_form, ("gw", "bse")),  # the BSE runs on the GW step
             (self.bse_form, ("bse",)),
+            (self.mob_form, ("mobility",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1821,7 +1855,7 @@ class CalculationSetupDialog(QDialog):
                     if widget is not None:
                         widget.setEnabled(used)
         for field in self._phonon_only:  # the molecule has no q-mesh and its own sum rule
-            field.setEnabled(checks["phonons"].isChecked())
+            field.setEnabled(checks["phonons"].isChecked() or checks["mobility"].isChecked())
         if not any(c.isChecked() for c in checks.values()) and self.study() is None:
             self.calc_type_note.hide()
 
@@ -1949,6 +1983,10 @@ class CalculationSetupDialog(QDialog):
             gw_conduction=self.gw_conduction.value(),
             gw_terminator=self.gw_terminator.isChecked(),
             gw_check=self.gw_check.isChecked(),
+            mobility_carriers=self.mob_carriers.currentData(),
+            mobility_temperatures=self._temperatures(self.mob_temperatures),
+            mobility_fine_kspacing=self.mob_fine.value(),
+            mobility_window_ev=self.mob_window.value(),
             bse_valence=self.bse_valence.value(),
             bse_conduction=self.bse_conduction.value(),
             bse_solver=self.bse_solver.currentData(),
@@ -1957,7 +1995,7 @@ class CalculationSetupDialog(QDialog):
             transport_kspacing=self.tr_kspacing.value(),
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
-            transport_temperatures=self._temperatures(),
+            transport_temperatures=self._temperatures(self.tr_temperatures),
             tddfpt_itermax=self.td_itermax.value(),
             tddfpt_wmax_ev=self.td_wmax.value(),
             tddfpt_step_ev=self.td_step.value(),
@@ -2202,6 +2240,10 @@ class CalculationSetupDialog(QDialog):
         self.gw_conduction.setValue(post.gw_conduction)
         self.gw_terminator.setChecked(post.gw_terminator)
         self.gw_check.setChecked(post.gw_check)
+        self._select(self.mob_carriers, post.mobility_carriers)
+        self.mob_temperatures.setText(", ".join(f"{t:g}" for t in post.mobility_temperatures))
+        self.mob_fine.setValue(post.mobility_fine_kspacing)
+        self.mob_window.setValue(post.mobility_window_ev)
         self.bse_valence.setValue(post.bse_valence)
         self.bse_conduction.setValue(post.bse_conduction)
         self._select(self.bse_solver, post.bse_solver)

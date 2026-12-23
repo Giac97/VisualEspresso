@@ -33,6 +33,14 @@ _RULES: tuple[tuple[str, str, str, str], ...] = (
         "pslibrary) for a projected DOS, or ask only for the total DOS.",
     ),
     (
+        "LU factorization failed",  # EPW's prtmeff: the conductivity tensor is singular
+        "mobility.no_states",
+        "Too few points of the fine mesh lie in the energy window at the band edge, so there is no "
+        "conductivity to invert.",
+        "Use a finer mesh for the mobility (fine mesh spacing), as light carriers need, or a wider "
+        "energy window; then resume the workflow.",
+    ),
+    (
         "Wrong plot_num",
         "post.plot_num",
         "pp.x does not know the quantity asked for (plot_num).",

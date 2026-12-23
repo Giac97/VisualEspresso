@@ -678,6 +678,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 47. **Yambo BSE runs on the GW steps' databases** (2026-12-23): property `bse` always brings the GW
     steps and uses their k-mesh, screening and energies. The spectrum of a run that fell back to
     DFT energies is refused.
+48. **EPW gives phonon-limited mobilities** (2026-12-23): property `mobility` adds the phonon steps,
+    a full-mesh run that keeps the symmetry, one coupling step and one run per carrier. The band
+    edges come from the interpolated bands on the fine mesh. Results are checked (fine mesh, Wannier
+    functions, symmetry, Born charges) and carry warnings. Superconducting T<sub>c</sub>
+    is not included.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

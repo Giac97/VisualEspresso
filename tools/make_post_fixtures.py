@@ -58,6 +58,7 @@ PT = "Pt.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 #: norm-conserving ONCV (SG15-style, from the pseudo-dojo/ONCV set) for epsilon.x
 SI_NC = "Si_ONCV_PBE-1.2.upf"
+SI_LDA = "Si.pz-vbc.UPF"
 OXYGEN_NC = "O.pbe-dojo04-standard.upf"
 HYDROGEN = "H.pbe-dojo04-standard.upf"
 CARBON = "C_ONCV_PBE-1.2.upf"
@@ -109,6 +110,9 @@ KEEP = (
     "r-eh_*",  # its warnings matter: DFT energies used instead of the GW run's
     "o-eh.eps_q1_*",
     "o-sorted.exc_qpt1_E_sorted",
+    # EPW (si-mobility): the Wannier Hamiltonian gives the band edges
+    "pwgui.dyn0",
+    "pwgui_hr.dat",
 )
 #: steps whose XML is kept
 KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands")
@@ -338,6 +342,28 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["phonons"], post, name="Si")
 
+    def si_mobility() -> Workflow:
+        # EPW on 2x2x2 q, 4x4x4 k and 13x13x13 fine points: far too coarse, but every table is
+        # there. The LDA file, because the ONCV one has no atomic wavefunctions to project on
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(
+            phonon_qspacing=1.1,
+            wannier_kspacing=0.6,
+            phonon_dos_qspacing=0.4,
+            phonon_dos_step_cm1=8.0,
+            path_density=5,
+            mobility_temperatures=(300.0, 400.0),
+            mobility_fine_kspacing=0.16,
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.6,
+            overrides={"system": {"ecutwfc": 16.0, "ecutrho": 64.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_LDA)}, options)
+        return plan_workflow(calc, ["mobility"], post, name="Si")
+
     def h2o_vibrations() -> Workflow:
         # ph.x at Γ on water relaxed at these settings; 40 Ry leaves rigid motions of 100 cm-1
         d, z = 0.7618589582, 0.6068657984  # Å: half H-H distance, height of H over O
@@ -384,6 +410,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "h3-neb": h3_neb,
         "h2o-vibrations": h2o_vibrations,
         "si-phonons": si_phonons,
+        "si-mobility": si_mobility,
         "si-gw": si_gw,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,
@@ -400,10 +427,10 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
 
 def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]:
     """Run the workflow's deck; return the kept files (relative path → bytes). A workflow with a
-    step that only PWGui can add (Wannier90's comparison with the DFT bands) runs under PWGui's
+    step that only PWGui can add (Wannier90's comparison with the DFT bands, EPW) runs under PWGui's
     supervisor in a directory of the same layout instead."""
     with tempfile.TemporaryDirectory(prefix="pwgui-post-fixture-") as tmp:
-        if any(s.options.get("wannier_compare") for s in workflow.steps):
+        if any(s.options.get("wannier_compare") or s.kind == "epw" for s in workflow.steps):
             deck = Path(tmp) / "deck"
             (deck / "pseudo").mkdir(parents=True)
             for info in workflow.root.pseudos.values():

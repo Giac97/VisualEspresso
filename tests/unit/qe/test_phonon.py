@@ -250,3 +250,17 @@ def test_unreadable_files(tmp_path) -> None:
         bad.write_text("fake\n")
         with pytest.raises(PhononError):
             read(bad)
+
+
+def test_charge_sum(tmp_path) -> None:
+    """Before the sum rule, from the first output of a resumed run; none for a metal."""
+    assert phonon.charge_sum(tmp_path) is None
+    (tmp_path / "ph.out").write_text("     no charges in the resumed run\n")
+    assert phonon.charge_sum(tmp_path) is None
+    head = "     Effective charges (d Force / dE) in cartesian axis {} acoustic sum rule applied"
+    rows = "     atom    1  Na    Mean Z*:        {}\n     atom    2  Cl    Mean Z*: {}\n"
+    (tmp_path / "ph.1.out").write_text(
+        head.format("without") + " (asr)\n" + rows.format("1.30000", "-1.10000")
+        + head.format("with") + " (asr)\n" + rows.format("1.20000", "-1.20000")
+    )  # fmt: skip
+    assert phonon.charge_sum(tmp_path) == pytest.approx(0.1)

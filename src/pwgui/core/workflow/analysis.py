@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import bse, gw, neb, phonon, vibrations
+from pwgui.core.qe import bse, epw, gw, neb, phonon, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -166,6 +166,8 @@ def analyze_step(
         return _bse(stepdir)
     if step.kind == "excitons":
         return _excitons(stepdir)
+    if step.kind == "mob":
+        return _mobility(stepdir, step)
     if step.kind == "matdyn" and step.options.get("dos"):
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
@@ -402,6 +404,31 @@ def _bse(stepdir: Path) -> dict[str, Any]:
         "quantity": found.quantity,
         "peak_ev": float(found.energies_ev[peak]),
         "static": float(found.real[0]),
+    }
+
+
+def _mobility(stepdir: Path, step: Step) -> dict[str, Any]:
+    found = epw.read_mobility(stepdir / step.output_name)
+    write_step_results(
+        stepdir,
+        "mobility",
+        {
+            "carrier": found.carrier,
+            "temperatures": found.temperatures,
+            "fermi_ev": found.fermi_ev,
+            "concentration_cm3": found.concentration_cm3,
+            "bte": found.bte,
+            "serta": found.serta,
+            "iterations": found.iterations,
+            "converged": found.converged,
+        },
+    )
+    return {
+        "kind": "mobility",
+        "carrier": found.carrier,
+        "temperatures": [float(t) for t in found.temperatures],
+        "mobility": [float(m) for m in found.average],
+        "converged": found.converged,
     }
 
 
@@ -737,6 +764,11 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
         return f"work function {wf:.3f} eV" if wf is not None else ""
     if kind == "bse":
         return f"Absorption with excitons, strongest at {analysis['peak_ev']:.2f} eV"
+    if kind == "mobility":
+        name = "Hole" if analysis["carrier"] == "holes" else "Electron"
+        text = f"{name} mobility {analysis['mobility'][0]:.4g} cm²/Vs"
+        text += f" at {analysis['temperatures'][0]:g} K"
+        return text if analysis["converged"] else f"{text} (not converged)"
     if kind == "excitons":
         text = f"Lowest exciton {analysis['lowest_ev']:.2f} eV"
         if analysis.get("lowest_bright_ev") is not None:

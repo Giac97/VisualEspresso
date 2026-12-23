@@ -588,6 +588,26 @@ def read_dielectric(path: Path) -> Dielectric | None:
     return Dielectric(epsilon, born)
 
 
+_MEAN_CHARGE = re.compile(r"Mean Z\*:\s*([-+.\d]+)")
+
+
+def charge_sum(directory: Path) -> float | None:
+    """The sum of the Born charges per atom (e) as ph.x computed them, before any sum rule: 0 but
+    for its errors, above all a coarse k-mesh of the SCF. Then the cell behaves as if charged, and
+    ph.x's potentials have a false part that grows as 1/q. None for a metal.
+
+    q2r.x's file cannot tell: it has the sum rule imposed. A resumed ph.x prints the charges in
+    its first output only."""
+    for path in sorted(directory.glob("ph*.out")):
+        _, found, rest = path.read_text(errors="replace").partition(
+            "without acoustic sum rule applied"
+        )
+        charges = [float(x) for x in _MEAN_CHARGE.findall(rest.partition("Effective charges")[0])]
+        if found and charges:
+            return sum(charges) / len(charges)
+    return None
+
+
 @dataclass(frozen=True, eq=False)
 class Thermodynamics:
     """Harmonic vibrational thermodynamics per cell (eV, eV/K) at ``temperatures`` (K)."""
@@ -659,6 +679,7 @@ __all__ = [
     "PhononDos",
     "PhononError",
     "Thermodynamics",
+    "charge_sum",
     "dispersion_points",
     "dispersion_text",
     "dos_mesh",

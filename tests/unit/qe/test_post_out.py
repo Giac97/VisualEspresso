@@ -257,6 +257,8 @@ def _failed(tmp_path, crash: str | None, status="failed") -> RunResult:
             "k_point meshes.",
             "post.tetra_mesh",
         ),
+        # EPW, NaCl's electrons with only Γ in the window
+        ("task # 0 from prtmeff : error # 1 LU factorization failed", "mobility.no_states"),
         (
             "Error in routine postproc (1): Post-processing with constrained magnetization "
             "is not available yet",

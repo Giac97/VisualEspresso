@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) WP7 (Yambo GW) and WP8 (Yambo BSE) done, then EPW and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE) and WP9 (EPW mobility) done, then Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -41,6 +41,7 @@ pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
 pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
+pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-carriers --mobility-temperatures --mobility-fine-kspacing
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
@@ -299,6 +300,25 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Never name a Yambo job (`-J`) like its step: Yambo does not search `../gw/gw`.
 - Yambo goes on with DFT energies if it cannot read `ndb.QP`: `read_spectrum` refuses that run.
 - Slabs give `alpha` (2D polarizability, bohr), not ε. GUI document `gui/documents/bse.py`.
+
+## Carrier mobility (`core/qe/epw.py`, M6 WP9)
+- Property `mobility` = the phonon steps (ph.x with `fildvscf`) plus `enscf` (full coarse mesh) and
+  `eproj` (SCDM fit) → `epw` (Wannier functions, coupling; `Step.needs` those two) →
+  `mob_electrons`, `mob_holes`. Steps read each other through relative links
+  (`RenderedStep.links`); a resumed step's directory is cleared first (`clear_step`).
+- Every MPI process is its own pool (`Program.pool_per_rank`); success is `Total program execution`.
+- **`enscf` keeps the symmetry** (no `nosym`/`noinv`, unlike Wannier90's nscf): EPW sizes arrays by
+  its number of operations and otherwise dies with "double free or corruption".
+- `fermi_energy` centres the energy window: it is the band edge on the fine mesh, from `_hr.dat`
+  (`band_edges`), never the coarse mesh's.
+- Coarse Wannier meshes break the crystal's symmetry (`symmetry_error`), and which way depends on
+  pw.x's wavefunctions, even on its number of ranks: Si on 4×4×4 gives 754 to 1267 cm²/Vs. Never
+  pin such numbers across rank counts; `load_mobility` notes it above k_B T / 4.
+- Mobilities fail silently, so `load_mobility` checks: the fine mesh (`conductivity_mass` against
+  48³ points; Si at 0.1 Å⁻¹ is 5 to 10 times too low), the Wannier functions' convergence, the
+  bands' and the tensor's symmetry, and the raw Born charges' sum (`phonon.charge_sum`: a coarse
+  SCF k-mesh). Keep these checks, and look at them before suspecting the coupling.
+- GUI document `gui/documents/mobility.py` (no 3D view): tests read `plot`, `table`, `notes`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

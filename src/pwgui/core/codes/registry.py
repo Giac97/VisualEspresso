@@ -33,6 +33,7 @@ class Program:
     code: str
     mpi: bool = True  # runs on the job's MPI ranks (else serially)
     pools: bool = False  # takes k-point pools (-nk)
+    pool_per_rank: bool = False  # stops unless every MPI process is its own pool
     input_flag: str | None = "-in"  # input given as ``<flag> <file>``; None: by its arguments
     done_marker: str | None = "JOB DONE"  # printed on success; None: exit status 0 is enough
     log: str | None = None  # file (glob) the marker is written to; None: the program's stdout
@@ -88,6 +89,7 @@ CODES: Mapping[str, Code] = {
                 "q2r.x",
                 "matdyn.x",
                 "neb.x",
+                "epw.x",
             ),
             "https://www.quantum-espresso.org",
             "GPL-2.0-or-later",
@@ -163,6 +165,8 @@ PROGRAMS: Mapping[str, Program] = {
         Program("neb.x", "qe", pools=True),
         Program("q2r.x", "qe", mpi=False),  # seconds, and little of it is parallel
         Program("matdyn.x", "qe", mpi=False),
+        # EPW 5.9 prints no JOB DONE (M6 WP9)
+        Program("epw.x", "qe", pool_per_rank=True, done_marker="Total program execution"),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(  # btp2 interpolate / integrate: no MPI, success is its exit status
             "btp2",

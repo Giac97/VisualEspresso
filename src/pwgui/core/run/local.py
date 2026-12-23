@@ -144,7 +144,9 @@ def build_command(
     if launcher is not None:
         command += [*launcher, cfg.mpirun_flag, str(nprocs)]
     command.append(str(path))
-    if rules.pools and spec.npool and spec.npool > 1 and launcher is not None:
+    if rules.pool_per_rank and launcher is not None:
+        command += ["-nk", str(nprocs)]
+    elif rules.pools and spec.npool and spec.npool > 1 and launcher is not None:
         command += ["-nk", str(spec.npool)]
     if rules.code == "qe":  # extra arguments are QE command-line options (-ndiag, …)
         command += spec.extra_args

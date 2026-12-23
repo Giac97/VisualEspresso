@@ -179,7 +179,8 @@ def build_parser() -> argparse.ArgumentParser:
         "phonons (ph.x: dispersion, DOS, harmonic free energy), "
         "vibrations (of a molecule: ph.x at Γ, infrared intensities), "
         "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only), "
-        "bse (Yambo: absorption with excitons, after the same GW run)",
+        "bse (Yambo: absorption with excitons, after the same GW run), "
+        "mobility (EPW: phonon-limited electron and hole mobilities of a semiconductor)",
     )
     properties.add_argument(
         "--gw-kspacing",
@@ -208,6 +209,33 @@ def build_parser() -> argparse.ArgumentParser:
         default=(4, 4),
         metavar=("V", "C"),
         help="gw: valence and conduction bands to correct (4 4)",
+    )
+    properties.add_argument(
+        "--mobility-carriers",
+        choices=("both", "electrons", "holes"),
+        default="both",
+        help="mobility: carriers to compute (both)",
+    )
+    properties.add_argument(
+        "--mobility-temperatures",
+        default="300",
+        metavar="T,T,…",
+        help="mobility: temperatures in K (300)",
+    )
+    properties.add_argument(
+        "--mobility-fine-kspacing",
+        type=float,
+        default=0.05,
+        metavar="D",
+        help="mobility: spacing of the interpolated k- and q-mesh in 1/Å incl. 2π (0.05); the "
+        "coarse meshes are --phonon-qspacing and --wannier-kspacing",
+    )
+    properties.add_argument(
+        "--mobility-window",
+        type=float,
+        default=0.3,
+        metavar="EV",
+        help="mobility: states this close to the band edge are included (0.3)",
     )
     properties.add_argument(
         "--bse-range",
@@ -1376,6 +1404,10 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         gw_valence=args.gw_range[0],
         gw_conduction=args.gw_range[1],
         gw_check=args.gw_check,
+        mobility_carriers=args.mobility_carriers,
+        mobility_temperatures=tuple(float(t) for t in args.mobility_temperatures.split(",")),
+        mobility_fine_kspacing=args.mobility_fine_kspacing,
+        mobility_window_ev=args.mobility_window,
         bse_valence=args.bse_range[0],
         bse_conduction=args.bse_range[1],
         bse_solver=args.bse_solver,
@@ -1535,6 +1567,8 @@ def _run_workflow(
         _print_vibrations(job.workdir)
     if any(s.kind == "gw" for s in workflow.steps):
         _print_gw(job.workdir)
+    if any(s.kind == "mob" for s in workflow.steps):
+        _print_mobility(job.workdir)
     if any(s.kind == "bse" for s in workflow.steps):
         _print_bse(job.workdir)
     state = job.status()
@@ -1593,6 +1627,23 @@ def _print_phonons(workdir: Path) -> None:
             )
     elif data.thermo_note:
         print(f"note: {data.thermo_note}", file=sys.stderr)
+
+
+def _print_mobility(workdir: Path) -> None:
+    from pwgui.core.workflow.mobility_data import load_mobility
+
+    data = load_mobility(workdir)
+    if not data.carriers:
+        print(f"Mobility: {data.error}", file=sys.stderr)
+        return
+    mesh = "x".join(str(n) for n in data.fine_mesh) if data.fine_mesh else "?"
+    print(f"Phonon-limited mobility (EPW, {mesh} fine mesh), cm²/Vs averaged over directions")
+    print("  carrier       T (K)    mobility       SERTA")
+    for m in data.carriers:
+        for t, value, serta in zip(m.temperatures, m.average, m.average_serta, strict=True):
+            print(f"  {m.carrier:<10} {t:8.1f} {value:11.4g} {serta:11.4g}")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _print_bse(workdir: Path) -> None:

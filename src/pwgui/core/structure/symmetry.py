@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import spglib
+from numpy.typing import NDArray
 
 from pwgui.core.structure.model import Structure
 from pwgui.errors import StructureError
@@ -85,6 +86,16 @@ def symmetry_info(s: Structure, symprec: float = DEFAULT_SYMPREC) -> SymmetryInf
         crystal_system=crystal_system(int(data.number)),
         symprec=symprec,
     )
+
+
+def crystal_rotations(s: Structure, symprec: float = DEFAULT_SYMPREC) -> NDArray[np.int64]:
+    """The point group's rotations W in crystal coordinates (x' = W x), without repeats. A k-point
+    (row, reciprocal basis) and k W are equivalent."""
+    cell, _ = _spglib_cell(s)
+    data = spglib.get_symmetry(cell, symprec=symprec)
+    if data is None:
+        return np.eye(3, dtype=np.int64)[None]
+    return np.unique(np.asarray(data["rotations"], dtype=np.int64), axis=0)
 
 
 def standardize(
@@ -210,6 +221,7 @@ __all__ = [
     "LAUE_CLASSES",
     "StandardFrame",
     "SymmetryInfo",
+    "crystal_rotations",
     "crystal_system",
     "internal_degrees_of_freedom",
     "standard_frame",

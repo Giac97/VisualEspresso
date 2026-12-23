@@ -378,7 +378,7 @@ def win_text(
     if path is not None:
         keys["bands_num_points"] = max(1, int(path.counts[0][0]))
     keys.update({k.lower(): v for k, v in setup.win.items()})
-    lines = [f"{k} = {_win_value(v)}" for k, v in sorted(keys.items())]
+    lines = [f"{k} = {win_value(v)}" for k, v in sorted(keys.items())]
     lines += ["", "begin unit_cell_cart", "ang"]
     lines += [" ".join(f"{x:.10f}" for x in row) for row in structure.cell]
     lines += ["end unit_cell_cart", "", "begin atoms_frac"]
@@ -405,7 +405,7 @@ def win_text(
     return "\n".join(lines)
 
 
-def _win_value(value: Any) -> str:
+def win_value(value: Any) -> str:
     if isinstance(value, bool):
         return ".true." if value else ".false."
     if isinstance(value, float):

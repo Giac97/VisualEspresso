@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import warnings
 
+import numpy as np
 import pytest
 from ase.build import bulk
 
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.symmetry import (
+    crystal_rotations,
     crystal_system,
     internal_degrees_of_freedom,
     standardize,
@@ -92,3 +94,16 @@ def test_degrees_of_freedom_of_a_molecule_and_a_distortion() -> None:
     si = bulk("Si", "diamond", a=5.43)
     si.positions[1] += (0.01, 0.0, 0.0)  # P1-like: every coordinate but translations
     assert internal_degrees_of_freedom(Structure.from_ase(si)) > 0
+
+
+def test_crystal_rotations() -> None:
+    """The point group in crystal coordinates; it leaves the metric unchanged."""
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.43))
+    rotations = crystal_rotations(s)
+    assert len(rotations) == 48
+    metric = np.asarray(s.cell) @ np.asarray(s.cell).T
+    for w in rotations:
+        assert w.T @ metric @ w == pytest.approx(metric)
+    atoms = bulk("Si", "diamond", a=5.43)
+    atoms.set_cell(atoms.cell.array @ np.diag([1.0, 1.02, 1.05]), scale_atoms=True)
+    assert len(crystal_rotations(Structure.from_ase(atoms))) == 8

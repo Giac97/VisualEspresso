@@ -77,6 +77,7 @@ Property = Literal[
     "vibrations",
     "gw",
     "bse",
+    "mobility",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -253,6 +254,13 @@ class PostOptions:
     bse_solver: str = "diagonalization"  # or "haydock": less memory, no list of excitons
     bse_wmax_ev: float = 10.0
     bse_broadening_ev: float = 0.1
+    #: carrier mobility (core.qe.epw): the q-mesh is ``phonon_qspacing``'s, the coarse k-mesh the
+    #: multiple of it that ``wannier_kspacing`` asks for
+    mobility_carriers: str = "both"  # or "electrons", "holes"
+    mobility_temperatures: tuple[float, ...] = (300.0,)
+    mobility_fine_kspacing: float = 0.05  # Å⁻¹ incl. 2π: interpolated k- and q-mesh
+    mobility_window_ev: float = 0.3  # states this close to the band edge carry current
+    mobility_concentration_cm3: float = 1e13  # low doping: the mobility does not depend on it
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

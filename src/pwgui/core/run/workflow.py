@@ -97,6 +97,24 @@ def copy_outdir(source: Path, target: Path) -> None:
     shutil.copytree(source, target, ignore=shutil.ignore_patterns(*_NOT_COPIED))
 
 
+def link_file(source: Path, target: Path) -> None:
+    """A relative link (the job directory can be moved or mirrored), replacing an earlier one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        target.unlink()
+    target.symlink_to(os.path.relpath(source, target.parent))
+
+
+def clear_step(stepdir: Path) -> None:
+    """Empty a step's directory except for the outputs of its earlier attempts."""
+    for path in stepdir.iterdir():
+        if path.is_symlink() or path.is_file():
+            if path.suffix not in (".out", ".err"):
+                path.unlink()
+        else:
+            shutil.rmtree(path)  # does not follow links
+
+
 def submit_workflow(
     workflow: Workflow,
     workdir: Path,
@@ -564,6 +582,11 @@ def supervise_workflow(
             entry["state"] = "skipped"
             entry["error"] = f"Not run: step {step.parent!r} did not finish."
             continue
+        missing = [n for n in step.needs if steps.get(n, {}).get("state") != "done"]
+        if missing:
+            entry["state"] = "skipped"
+            entry["error"] = f"Not run: step {missing[0]!r} did not finish."
+            continue
         if step.options.get("wannier_compare") and steps.get("w90", {}).get("state") != "done":
             # the DFT bands at Wannier90's interpolation points need its output
             entry["state"] = "skipped"
@@ -583,6 +606,10 @@ def supervise_workflow(
                 # the step keeps its parent's outdir (relative to each step's directory)
                 outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
                 copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
+            if rendered.links and entry.get("resumed"):
+                clear_step(stepdir)  # EPW would take the stopped attempt's scratch for its own
+            for source, name in rendered.links:
+                link_file(workdir / STEPS_DIR / source, stepdir / name)
             for source, filename in rendered.copy_files:
                 shutil.copy2(workdir / STEPS_DIR / source / filename, stepdir / filename)
             if entry.get("resumed"):

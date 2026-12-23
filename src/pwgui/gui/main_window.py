@@ -92,6 +92,7 @@ from pwgui.core.workflow.bse_data import BseData, load_bse
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.gw_data import GwData, load_gw
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
+from pwgui.core.workflow.mobility_data import MobilityData, load_mobility
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.neb_data import NebData
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
@@ -129,6 +130,7 @@ from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
+from pwgui.gui.documents.mobility import MobilityDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.neb import NebDocument
 from pwgui.gui.documents.optics import OpticsDocument
@@ -533,6 +535,12 @@ class MainWindow(QMainWindow):
             tip="G₀W₀ gap, corrected bands and convergence (Yambo) of the workflow selected in "
             "the project tree or monitored",
         )
+        self.act_mobility_results = self._action(
+            "Carrier &Mobility (EPW)",
+            self.show_mobility,
+            tip="Electron and hole mobilities against temperature (EPW) of the workflow "
+            "selected in the project tree or monitored",
+        )
         self.act_bse_results = self._action(
             "Absorption with E&xcitons (BSE)",
             self.show_bse,
@@ -637,6 +645,7 @@ class MainWindow(QMainWindow):
             ("&Molecular Vibrations (DFPT)…", ("vibrations",)),
             ("&Quasiparticle Bands (GW)…", ("gw",)),
             ("Absorption with E&xcitons (BSE)…", ("bse",)),
+            ("Carrier &Mobility (EPW)…", ("mobility",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -691,6 +700,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_vibration_results)
         analysis.addAction(self.act_gw_results)
         analysis.addAction(self.act_bse_results)
+        analysis.addAction(self.act_mobility_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1290,6 +1300,46 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_bse(workdir), shown, failed, self)
+
+    def mobility_documents(self) -> list[MobilityDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), MobilityDocument)
+        ]
+
+    def show_mobility(self) -> None:
+        """Analysis → Carrier Mobility: of the workflow selected in the project tree (or
+        a step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a mobility (EPW) step in the project tree, or show its "
+                "monitor.",
+                10000,
+            )
+            return
+        self.open_mobility(*target)
+
+    def open_mobility(self, workdir: Path, name: str) -> None:
+        """The mobilities of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.mobility_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: MobilityData) -> None:
+            if not data.carriers:
+                self.statusBar().showMessage(f"{name}: no mobility yet ({data.error})", 15000)
+                return
+            doc = MobilityDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Mobility: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_mobility(workdir), shown, failed, self)
 
     def vibration_documents(self) -> list[VibrationDocument]:
         return [
@@ -2810,6 +2860,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.state == "done" and (info.kind == "gw" or step == "gwbands"):
             self.open_gw(job.workdir, job.name)
             return
+        if info is not None and info.kind == "mob" and info.state == "done":
+            self.open_mobility(job.workdir, job.name)
+            return
         if info is not None and info.kind in ("bse", "excitons") and info.state == "done":
             self.open_bse(job.workdir, job.name)
             return
@@ -3019,6 +3072,8 @@ class MainWindow(QMainWindow):
             phonons.restyle()
         for quasiparticles in self.gw_documents():
             quasiparticles.restyle()
+        for mobility in self.mobility_documents():
+            mobility.restyle()
         for absorption in self.bse_documents():
             absorption.restyle()
         for vibrations in self.vibration_documents():

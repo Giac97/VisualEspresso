@@ -34,7 +34,7 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from pwgui.core.qe import bse, gw, wannier
+from pwgui.core.qe import bse, epw, gw, wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.kpath import kpath_issues
@@ -86,12 +86,14 @@ def plan_workflow(
             f"Unknown propert{'ies' if len(unknown) > 1 else 'y'} {', '.join(unknown)}: use "
             f"{', '.join(PROPERTIES)}."
         )
+    # a mobility needs the phonon steps
+    wanted_phonons = "phonons" in wanted or "mobility" in wanted
     calculation = str(calc.get("control", "calculation", "scf"))
     root_name = "relax" if calculation in ("relax", "vc-relax") else calculation
     steps = [Step(root_name, "pw")]
     if "hubbard_u" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = hp_root(calc)
-    if "phonons" in wanted and calculation in _ROOT_CALCULATIONS:
+    if wanted_phonons and calculation in _ROOT_CALCULATIONS:
         calc = phonon_root(calc)
     if "vibrations" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = vibration_root(calc)
@@ -210,7 +212,9 @@ def plan_workflow(
         steps += _gw_steps(scf, calc, post)
     if "bse" in wanted:
         steps += _bse_steps(post)
-    if "phonons" in wanted:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
+    if "mobility" in wanted:
+        steps += _coupling_nscf_steps(scf, calc, post)
+    if wanted_phonons:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
         ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_asr")
         band = {**ph, **_pick(post_options, "path_density", "path")}
         dos = {
@@ -218,10 +222,13 @@ def plan_workflow(
             **_pick(post_options, "phonon_dos_qspacing", "phonon_dos_step_cm1"),
             "dos": True,
         }
-        steps.append(Step("ph", "ph", scf, ph))
+        potential = {"parameters": {"fildvscf": epw.DVSCF}} if "mobility" in wanted else {}
+        steps.append(Step("ph", "ph", scf, {**ph, **potential}))
         steps.append(Step("q2r", "q2r", "ph", dict(ph)))
         steps.append(Step("phbands", "matdyn", "q2r", band))
         steps.append(Step("phdos", "matdyn", "q2r", dos))
+    if "mobility" in wanted:
+        steps += _mobility_steps(calc, post)
     if "vibrations" in wanted:
         steps.append(
             Step("vib", "ph", scf, {**_pick(post_options, "phonon_tr2"), "vibrations": True})
@@ -243,6 +250,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind in ("bse", "excitons"):
         return ("bse",)
+    if step.kind in ("epw", "mob") or step.options.get("epw"):
+        return ("mobility",)
     if step.kind in ("p2y", "yinit", "gw") or step.options.get("gw"):
         return ("gw",)
     if step.kind == "bands":
@@ -324,6 +333,9 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         out["gw"] = out["bse"] = blockers[0].message
     if (blocked := phonons_unsupported(calc)) is not None:
         out["phonons"] = blocked.message
+    blocked = phonons_unsupported(calc) or epw.unsupported(calc)
+    if blocked is not None:
+        out["mobility"] = blocked.message
     if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
         out["vibrations"] = blocked.message
     noncollinear = calc.get("system", "noncolin", False) is True
@@ -361,6 +373,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "vibrations": ("pw.x", "ph.x"),
     "gw": ("pw.x", "p2y", "yambo"),
     "bse": ("pw.x", "p2y", "yambo", "ypp"),
+    "mobility": ("pw.x", "projwfc.x", "ph.x", "q2r.x", "matdyn.x", "epw.x"),
 }
 
 
@@ -408,6 +421,8 @@ ALIASES: Mapping[str, Property] = {
     "yambo": "gw",
     "quasiparticle": "gw",
     "excitons": "bse",
+    "epw": "mobility",
+    "mobilities": "mobility",
     "vibration": "vibrations",
     "vib": "vibrations",
     "ir": "vibrations",
@@ -493,6 +508,39 @@ def _bse_steps(post: PostOptions) -> list[Step]:
         jobs = f"{bse.LIST_JOB},../bse/{bse.JOB},{screening}"
         arguments = ["-I", "../p2y", "-J", jobs, "-e", "s"]
         steps.append(Step("excitons", "excitons", "bse", {**options, "arguments": arguments}))
+    return steps
+
+
+def _mobility_options(post: PostOptions) -> dict[str, Any]:
+    options = _prefixed(post, "mobility_", "wannier_")
+    options["mobility_temperatures"] = list(post.mobility_temperatures)
+    options["wannier_projections"] = list(post.wannier_projections)
+    options["wannier_win"] = dict(post.wannier_win)
+    options.update(phonon_qspacing=post.phonon_qspacing, epw=True)
+    if post.nbnd is not None:
+        options["nbnd"] = post.nbnd
+    return options
+
+
+def _fits_projections(calc: PwCalculation, post: PostOptions) -> bool:
+    return wannier.resolved_mode(calc, post) != "projections" and post.wannier_fit
+
+
+def _coupling_nscf_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """The bands on the full coarse k-mesh and their projectability (for the Wannier functions)."""
+    steps = [Step("enscf", "nscf", scf, _mobility_options(post))]
+    if _fits_projections(calc, post):
+        steps.append(Step("eproj", "projwfc", "enscf", {"wannier": True, "epw": True}))
+    return steps
+
+
+def _mobility_steps(calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """The electron-phonon coupling, then one run per carrier."""
+    options = _mobility_options(post)
+    needs = ["enscf", *(["eproj"] if _fits_projections(calc, post) else [])]
+    steps = [Step("epw", "epw", "ph", {**options, "needs": needs})]
+    for carrier in epw.carriers(post):
+        steps.append(Step(f"mob_{carrier}", "mob", "epw", {**options, "carrier": carrier}))
     return steps
 
 

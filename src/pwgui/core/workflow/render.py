@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 from pwgui.core.qe import (
     bader,
     bse,
+    epw,
     gw,
     neb,
     optics,
@@ -40,6 +41,7 @@ from pwgui.core.qe.options import (
     bands_with_empty,
     build_bands,
     build_nscf,
+    occupied_bands,
 )
 from pwgui.core.qe.post import WANNIER_SEEDNAME, NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
@@ -58,6 +60,7 @@ KPATH_FILE = "kpath.json"
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
 PHONON_KINDS = frozenset({"ph", "q2r", "matdyn"})
+EPW_KINDS = frozenset({"epw", "mob"})
 GW_KINDS = frozenset({"p2y", "yinit", "gw", "bse", "excitons"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
@@ -78,6 +81,9 @@ class RenderedStep:
     provisional: bool = False
     #: (step, file name): files of earlier steps copied into this step's directory first
     copy_files: tuple[tuple[str, str], ...] = ()
+    #: (file or directory, name in the step's directory): links to earlier steps' files, both
+    #: relative (to the steps directory and to the step's own)
+    links: tuple[tuple[str, str], ...] = ()
     #: ph.x continues the unfinished run in this outdir (relative to the step's directory)
     recovers: str | None = None
 
@@ -166,6 +172,11 @@ class _Renderer:
                 calc = optics.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("gw"):
                 calc = gw.nscf_for(parent, _post(step.options))
+            elif step.kind == "nscf" and step.options.get("epw"):
+                setup, _ = epw.epw_setup(parent, _post(step.options))
+                if setup is None:
+                    raise WorkflowError(f"Step {name!r}: the Wannier functions cannot be set up.")
+                calc = epw.nscf_for(parent, setup)
             elif step.kind == "nscf" and step.options.get("wannier"):
                 setup, _ = wannier.wannier_setup(parent, _post(step.options))
                 if setup is None:
@@ -210,6 +221,8 @@ class _Renderer:
             rendered = self._render_tddfpt(step)
         elif step.kind in PHONON_KINDS:
             rendered = self._render_phonon(step)
+        elif step.kind in EPW_KINDS:
+            rendered = self._render_epw(step)
         elif step.kind in GW_KINDS:
             rendered = self._render_gw(step)
         elif step.kind == "neb":
@@ -279,6 +292,11 @@ class _Renderer:
                 return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "nscf" and step.options.get("gw") and step.parent is not None:
             found = gw.gw_issues(self.calculation(step.parent), _post(step.options))
+            issues += found
+            if has_errors(found):
+                return RenderedStep(step, None, tuple(issues), None)
+        if step.kind == "nscf" and step.options.get("epw") and step.parent is not None:
+            found = epw.mobility_issues(self.calculation(step.parent), _post(step.options))
             issues += found
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)
@@ -458,6 +476,54 @@ class _Renderer:
             return RenderedStep(step, None, (*issues, issue), None)
         return RenderedStep(step, text, tuple(issues), None, kpath=path, recovers=recovers)
 
+    def _render_epw(self, step: Step) -> RenderedStep:
+        """The coupling step reads ph.x's files and the full-mesh nscf's outdir, a carrier's run the
+        coupling step's; both by links. What they need to know from those (the erfc fit, the band
+        edge on the fine mesh) exists only once the steps have run."""
+        scf_step = next(a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf"))
+        scf = self.calculation(scf_step.name)
+        post = _post(step.options)
+        issues = epw.mobility_issues(scf, post)
+        setup, _ = epw.epw_setup(scf, post)
+        if setup is None or has_errors(issues):
+            return RenderedStep(step, None, tuple(issues), None)
+        prefix = str(scf.get("control", "prefix", DEFAULT_PREFIX))
+        outdir = epw.outdir_of(scf)
+        bands = posixpath.normpath(posixpath.join("..", "enscf", outdir))
+        steps = self.steps_dir
+        ran = steps is not None and (steps / str(step.parent)).is_dir()
+        links: dict[str, Path] = {}
+        try:
+            if step.kind == "epw":
+                fit = None
+                if setup.fit:
+                    fit, issue = self._scdm_fit(coupling=True)
+                    if issue is not None:
+                        return RenderedStep(step, None, (issue,), None)
+                    ran = ran and fit is not None
+                text = epw.coupling_text(scf, post, setup, bands, fit)
+                if ran and steps is not None:
+                    links = epw.coupling_links(
+                        steps / str(step.parent), steps / scf_step.name / outdir, prefix
+                    )
+            else:
+                carrier: epw.Carrier = step.options["carrier"]
+                edge = 0.0
+                if ran and steps is not None:
+                    above = steps / str(step.parent)
+                    h = epw.read_hamiltonian(above / f"{prefix}_hr.dat")
+                    mesh = epw.fine_mesh(scf.structure, post)
+                    edge = epw.band_edges(h, mesh, occupied_bands(scf)).of(carrier)
+                    links = epw.mobility_links(above, steps / "enscf" / outdir, prefix, "out")
+                text = epw.mobility_text(scf, post, setup, carrier, edge, "./out")
+        except epw.EpwError as exc:
+            issue = Issue("error", "mobility.files", str(exc), "mobility")
+            return RenderedStep(step, None, (issue,), None)
+        relative = () if steps is None else tuple(
+            (path.relative_to(steps).as_posix(), name) for name, path in links.items()
+        )  # fmt: skip
+        return RenderedStep(step, text, (), None, provisional=not ran, links=relative)
+
     def _wannier_nscf(self, step: Step) -> Step:
         """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""
         for ancestor in self.workflow.ancestors(step.name):
@@ -471,10 +537,17 @@ class _Renderer:
                 return self.fermi[ancestor.name]
         return None
 
-    def _scdm_fit(self) -> tuple[wannier.ScdmFit | None, Issue | None]:
-        """The projectability fit of the ``wproj`` step's output: None while it has not run."""
+    def _scdm_fit(self, coupling: bool = False) -> tuple[wannier.ScdmFit | None, Issue | None]:
+        """The projectability fit of the ``wproj`` step's output (``coupling``: of ``eproj``, for
+        EPW): None while it has not run."""
         proj = next(
-            (s for s in self.workflow.steps if s.kind == "projwfc" and s.options.get("wannier")),
+            (
+                s
+                for s in self.workflow.steps
+                if s.kind == "projwfc"
+                and s.options.get("wannier")
+                and bool(s.options.get("epw")) == coupling
+            ),
             None,
         )
         if proj is None or self.steps_dir is None:

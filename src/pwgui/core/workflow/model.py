@@ -58,6 +58,8 @@ StepKind = Literal[
     "gw",
     "bse",
     "excitons",
+    "epw",
+    "mob",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -104,6 +106,11 @@ PROGRAMS: Mapping[StepKind, str] = {
     # then ypp's list of its solutions
     "bse": "yambo",
     "excitons": "ypp",
+    # carrier mobility (M6 WP9): Wannier functions and electron-phonon coupling from the ph and
+    # full-mesh nscf steps, then the Boltzmann equation of one carrier. They read links to earlier
+    # steps' files (core.workflow.render.RenderedStep.links)
+    "epw": "epw.x",
+    "mob": "epw.x",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
@@ -146,6 +153,11 @@ class Step:
         if self.kind in _WITH_ARGUMENTS:
             return tuple(str(a) for a in self.options.get("arguments", ()))
         return ()
+
+    @property
+    def needs(self) -> tuple[str, ...]:
+        """Steps besides the parent that must have finished before this one runs."""
+        return tuple(str(n) for n in self.options.get("needs", ()))
 
     @property
     def done_marker(self) -> str | None:

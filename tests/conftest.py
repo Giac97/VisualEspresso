@@ -345,6 +345,13 @@ if [ "$prog" = ph.x ]; then
     printf '<a' > "$saved/dynmat.1.2.xml"
     touch "$saved/../pwgui.recover1"
   fi
+  if grep -q fildvscf "$input"; then  # what EPW reads (at most 8 q-points in the fixtures)
+    for q in 1 2 3 4 5 6 7 8; do
+      where="$saved/.."
+      if [ "$q" != 1 ]; then where="$saved/../pwgui.q_$q"; mkdir -p "$where"; fi
+      echo fake > "$where/pwgui.dvscf1"; echo fake > "pwgui.dyn$q"
+    done
+  fi
 fi
 if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
@@ -367,7 +374,7 @@ if [ "$prog" = turbo_spectrum.x ]; then
   printf '# w S\n 0.0 0.0\n 1.0 0.5\n' > "$prefix.plot_S.dat"
   printf '# w a b c d\n 0.0 1.0 0.0 1.0 0.0\n 1.0 1.0 0.5 1.0 0.5\n' > "$prefix.plot_eps.dat"
 fi
-if [ "$prog" = ph.x ]; then echo fake > pwgui.dyn0; fi
+if [ "$prog" = ph.x ]; then printf '   2   2   2\n   3\n' > pwgui.dyn0; fi
 if [ "$prog" = epsilon.x ]; then
   prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
   for f in epsr epsi eels ieps; do
@@ -402,6 +409,40 @@ if [ "$PWGUI_FAKE_FAIL" = neb.x ]; then
 fi
 {replay_steps("neb.out")}
 echo "     JOB DONE."
+""",
+    )
+    # epw.x (M6 WP9): one pool per process, everything it reads must be linked into place, and it
+    # never says JOB DONE
+    _script(
+        d / "epw.x",
+        f"""ranks=1; [ -f mpirun.txt ] && ranks=$(sed -n 's/.*-np \\([0-9]*\\).*/\\1/p' mpirun.txt)
+pools=1
+while [ "$#" -gt 0 ] && [ "$1" != "-in" ]; do [ "$1" = -nk ] && pools=$2; shift; done
+if [ "$ranks" != "$pools" ]; then
+  echo "     Number of processes must be equal to product of pools" > CRASH; exit 1
+fi
+if [ "$PWGUI_FAKE_HOLD" = epw.x ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = epw.x ]; then
+  echo "     Error in routine fake (1):" > CRASH; exit 1
+fi
+needed="pwgui.ukk crystal.fmt epwdata.fmt vmedata.fmt dmedata.fmt wigner.fmt"
+outdir=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$2")
+test -d "$outdir/pwgui.save" || {{ echo "no data in $outdir" >&2; exit 4; }}
+if grep -q "wannierize = .true." "$2"; then
+  for f in dyn_q1 dvscf_q1 dyn_q3 dvscf_q3 phsave; do
+    test -e "save/pwgui.$f" || {{ echo "no save/pwgui.$f" >&2; exit 5; }}
+  done
+  echo fake > "$outdir/pwgui.epmatwp"
+  for f in $needed; do echo fake > "$f"; done
+else
+  for f in "$outdir/pwgui.epmatwp" $needed; do
+    test -f "$f" || {{ echo "no $f" >&2; exit 6; }}
+  done
+  if [ -e restart_0.fmt ]; then echo "stale restart file" >&2; exit 7; fi
+  echo fake > restart_0.fmt
+fi
+{replay_steps("epw.out")}
+echo "     Total program execution"
 """,
     )
     # q2r.x and matdyn.x (M6 WP1) read the file the step above wrote, by its relative path
