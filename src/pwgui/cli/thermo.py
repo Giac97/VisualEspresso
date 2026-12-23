@@ -55,6 +55,11 @@ def add_parser(sub: Any) -> None:
     p.add_argument(
         "--limit", action="append", default=[], metavar="ID", help="bulk run bounding the window"
     )
+    p.add_argument(
+        "--vibrations",
+        action="store_true",
+        help="add the harmonic vibrational free energy of the solids whose workflow has phonons",
+    )
     p.add_argument("--csv", metavar="FILE", help="write the grid (variables, stable phase, Ω)")
     p.add_argument("--save", metavar="NAME", help="keep this diagram in the project")
 
@@ -171,6 +176,7 @@ def build_spec(project: Any, args: argparse.Namespace) -> PhaseDiagramSpec:
         temperature=temperature,
         norm=args.norm,
         limits=limits,
+        vibrations=args.vibrations,
     )
 
 

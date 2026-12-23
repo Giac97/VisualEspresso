@@ -176,7 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
         "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
         "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
         "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ), "
-        "phonons (ph.x: dispersion, DOS, harmonic free energy)",
+        "phonons (ph.x: dispersion, DOS, harmonic free energy), "
+        "vibrations (of a molecule: ph.x at Γ, infrared intensities)",
     )
     properties.add_argument(
         "--phonon-qspacing",
@@ -1418,6 +1419,8 @@ def _run_workflow(
         _print_hubbard(job.workdir)
     if any(s.kind == "matdyn" for s in workflow.steps):
         _print_phonons(job.workdir)
+    if any(s.options.get("vibrations") for s in workflow.steps):
+        _print_vibrations(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1474,6 +1477,23 @@ def _print_phonons(workdir: Path) -> None:
             )
     elif data.thermo_note:
         print(f"note: {data.thermo_note}", file=sys.stderr)
+
+
+def _print_vibrations(workdir: Path) -> None:
+    from pwgui.core.workflow.vibration_data import load_vibrations
+
+    data = load_vibrations(workdir)
+    if data.modes is None:
+        print(f"Vibrations: {data.error}", file=sys.stderr)
+        return
+    print("Vibrations (ph.x at the zone centre, rigid motions removed)")
+    print("  mode   cm-1        IR (km/mol)")
+    for i, f in enumerate(data.modes.frequencies_cm1):
+        ir = "-" if data.modes.infrared is None else f"{data.modes.infrared[i]:.2f}"
+        print(f"  {i + 1:4d}   {f:9.2f}   {ir:>10}")
+    print(f"  zero-point energy {1000 * data.modes.zero_point_ev:.2f} meV")
+    if data.modes.imaginary:
+        print("  imaginary modes (negative): the structure is not at a minimum")
 
 
 def _print_convergence(workdir: Path) -> None:

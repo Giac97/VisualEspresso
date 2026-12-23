@@ -5,7 +5,7 @@ Energies compare only for the same method, so a mismatch blocks the diagram. Cod
 (tests use them): ``thermo.settings_differ``, ``thermo.cell_differs``, ``thermo.unconverged``,
 ``thermo.asymmetric_slab``, ``thermo.missing_reference``, ``thermo.composition_unreachable``,
 ``thermo.run_missing``, ``thermo.reference_mismatch``, ``thermo.gas_elements``,
-``thermo.kpoints_differ`` (warning).
+``thermo.kpoints_differ``, ``thermo.no_vibrations`` and ``thermo.gas_zero_point`` (warnings).
 """
 
 from __future__ import annotations
@@ -205,9 +205,49 @@ def check(system: System) -> list[Issue]:
                     p.id,
                 )
             )
+    if spec.vibrations:
+        issues += _vibration_issues(system)
     if not system.phases and not system.missing:
         issues.append(Issue("error", "thermo.no_phases", "Pick at least two phases.", "phases"))
     issues.sort(key=lambda i: i.level != "error")
+    return issues
+
+
+def _vibration_issues(system: System) -> list[Issue]:
+    """What a diagram with F_vib leaves out: solids without phonons, and the zero-point energy
+    of the gas molecules (their tables start from the molecule at 0 K)."""
+    solids = [system.references.get(r.species) for r in system.spec.reservoirs if r.kind == "solid"]
+    runs = {q.id: q for q in [*system.phases, *system.limits, *solids] if q is not None}
+    issues = []
+    without = [q.label for q in runs.values() if q.phonons is None]
+    if without:
+        what = "No phase has" if len(without) == len(runs) else "Some phases have"
+        lacking = "phonons" if len(without) == len(runs) else "no phonons"
+        issues.append(
+            Issue(
+                "warning",
+                "thermo.no_vibrations",
+                f"{what} {lacking}: the vibrational free energy of {', '.join(without)} counts "
+                "as zero. Run their phonons in the workflow that gives the energy.",
+                "vibrations",
+            )
+        )
+    if len(without) < len(runs):
+        issues += [
+            Issue(
+                "warning",
+                "thermo.gas_zero_point",
+                f"The phases include zero-point energies but the {r.gas} reference does not: "
+                "run its vibrations with the molecule's SCF, or enter its zero-point energy as "
+                "the reservoir's shift.",
+                f"reservoir.{r.species}",
+            )
+            for r in system.spec.reservoirs
+            if r.kind == "gas"
+            and not r.shift_ev
+            and (ref := system.references.get(r.species)) is not None
+            and ref.zero_point_ev is None
+        ]
     return issues
 
 

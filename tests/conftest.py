@@ -101,6 +101,39 @@ def post_run(tmp_path):
     return unpack
 
 
+@pytest.fixture
+def water(tmp_path):
+    """``water(properties, **options)``: the workflow of the ``h2o-vibrations`` fixture (its
+    settings in ``tools/make_post_fixtures.py``), with header-only O and H pseudopotentials."""
+    from ase import Atoms
+
+    from pwgui.core.qe.kpoints import KGamma
+    from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    pseudos = tmp_path / "water-pseudos"
+    pseudos.mkdir()
+    header = (DATA / "pseudos" / "Si_ONCV_PBE-1.2.upf").read_text()
+    for element, valence in (("O", "6.00"), ("H", "1.00")):
+        text = header.replace('element="Si"', f'element="{element}"').replace("4.00", valence)
+        (pseudos / f"{element}.upf").write_text(text)
+    lib = PseudoLibrary([pseudos])
+    lib.refresh()
+
+    def make(properties=("vibrations",), post=None, **options):
+        d, z = 0.7618589582, 0.6068657984
+        atoms = Atoms("OHH", [[0, 0, 0], [0, d, z], [0, -d, z]], cell=[7.0, 7.0, 7.0], pbc=True)
+        atoms.center()
+        s = Structure.from_ase(atoms, label="H2O")
+        settings = {"occupations": "fixed", "kpoints": KGamma(), **options}
+        calc = build_pw(s, {e: lib.get(f"{e}.upf") for e in "OH"}, CalcOptions(**settings))
+        return plan_workflow(calc, list(properties), post or PostOptions(), name="H2O")
+
+    return make
+
+
 def _script(path: Path, body: str) -> Path:
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)

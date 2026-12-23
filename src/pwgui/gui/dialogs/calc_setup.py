@@ -145,6 +145,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("eos", "Equation of state (volume scan, Birch–Murnaghan fit)", None),
     ("elastic", "Elastic constants (strain patterns, stress–strain fit)", None),
     ("phonons", "Phonons (an SCF, then DFPT)", None),
+    ("vibrations", "Vibrations of a molecule (an SCF, then DFPT)", None),
     ("neb", "Transition state (NEB)", "M6"),
 ]
 #: calculation types that are an SCF with properties ticked (one model: CalcOptions.properties)
@@ -152,6 +153,7 @@ SHORTCUTS: dict[str, tuple[Property, ...]] = {
     "bands": ("bands",),
     "dos": ("dos", "pdos"),
     "phonons": ("phonons",),
+    "vibrations": ("vibrations",),
 }
 PROPERTY_TEXT: dict[Property, str] = {
     "bands": "Band structure along the high-symmetry path",
@@ -169,6 +171,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "bader": "Bader charges per atom (bader program; PAW gives the all-electron partition)",
     "transport": "Seebeck coefficient, σ/τ and κe/τ against μ and T (BoltzTraP2, constant τ)",
     "phonons": "Phonon dispersion, DOS and harmonic free energy by DFPT (ph.x)",
+    "vibrations": "Vibrations and infrared spectrum of a molecule by DFPT (ph.x, Γ only)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -1078,6 +1081,7 @@ class CalculationSetupDialog(QDialog):
         phonons = QGroupBox("Phonons (ph.x)")
         column = QVBoxLayout(phonons)
         self._property_check(column, "phonons")
+        self._property_check(column, "vibrations")
         form = QFormLayout()
         self.ph_qspacing = _dspin(0.1, 5.0, defaults.phonon_qspacing, 0.1, 2, self)
         self.ph_qspacing.setToolTip(
@@ -1104,6 +1108,7 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.ph_form = form
+        self._phonon_only = (self.ph_qspacing, self.ph_dos_qspacing, self.ph_asr)
         tddfpt = QGroupBox("TDDFT spectra (turbo_*.x)")
         column = QVBoxLayout(tddfpt)
         self._property_check(column, "tddfpt")
@@ -1654,7 +1659,7 @@ class CalculationSetupDialog(QDialog):
         checks = self.property_checks
         for form, props in (
             (self.bands_form, ("bands", "phonons")),  # they share the path
-            (self.ph_form, ("phonons",)),
+            (self.ph_form, ("phonons", "vibrations")),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
@@ -1670,6 +1675,8 @@ class CalculationSetupDialog(QDialog):
                     widget = item.widget() if item is not None else None
                     if widget is not None:
                         widget.setEnabled(used)
+        for field in self._phonon_only:  # the molecule has no q-mesh and its own sum rule
+            field.setEnabled(checks["phonons"].isChecked())
         if not any(c.isChecked() for c in checks.values()) and self.study() is None:
             self.calc_type_note.hide()
 

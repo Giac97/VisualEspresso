@@ -21,6 +21,7 @@ from pwgui.core.qe.phonon import (
     Thermodynamics,
     thermodynamics,
 )
+from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Step, Workflow
 from pwgui.errors import WorkflowError
 
@@ -83,6 +84,76 @@ def _find(workflow: Workflow, dos: bool) -> Step | None:
     return next(
         (s for s in workflow.steps if s.kind == "matdyn" and bool(s.options.get("dos")) == dos),
         None,
+    )
+
+
+def phonon_parents(workdir: str | Path) -> set[str]:
+    """The pw.x steps whose final structure and energy the phonons in ``workdir`` belong to: the
+    SCF below ph.x and the relaxation above it (empty without phonons)."""
+    from pwgui.core.run.workflow import WORKFLOW_FILE
+
+    try:
+        workflow = Workflow.from_dict(json.loads((Path(workdir) / WORKFLOW_FILE).read_text()))
+    except (OSError, ValueError, KeyError) as exc:
+        raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
+    return {
+        a.name
+        for step in workflow.steps
+        if step.kind == "ph"
+        for a in workflow.ancestors(step.name)
+        if a.kind in ("pw", "scf")
+    }
+
+
+def phonon_structure(workdir: Path, workflow: Workflow, step: Step) -> Structure:
+    """The structure ph.x worked on: the one of the SCF above ``step``."""
+    from pwgui.core.qe.results import read_pw_xml
+    from pwgui.core.run.workflow import STEPS_DIR, attach_workflow
+    from pwgui.core.workflow.analysis import step_xml
+
+    scf = next(a for a in workflow.ancestors(step.name) if a.kind in ("pw", "scf"))
+    job = attach_workflow(workdir)
+    entry = job.info().get("steps", {}).get(scf.name) if job is not None else None
+    pbc = workflow.root.structure.pbc
+    return read_pw_xml(step_xml(workdir / STEPS_DIR / scf.name, entry), pbc=pbc).structure
+
+
+@dataclass(frozen=True, eq=False)
+class QPointModes:
+    """The modes at one q-point of the dispersion."""
+
+    structure: Structure
+    q: NDArray[np.float64]  # crystal coordinates
+    frequencies_cm1: NDArray[np.float64]
+    displacements: NDArray[np.complex128]  # (modes, nat, 3)
+
+
+def load_modes(workdir: str | Path, dispersion: Dispersion, index: int) -> QPointModes:
+    """The displacements at the ``index``-th plotted q-point, read from matdyn.x's file."""
+    from pwgui.core.qe.kpath import KPath
+    from pwgui.core.qe.phonon import dispersion_points, read_displacements
+    from pwgui.core.run.workflow import STEPS_DIR, WORKFLOW_FILE
+    from pwgui.core.workflow.render import KPATH_FILE
+
+    workdir = Path(workdir)
+    try:
+        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        step = _find(workflow, False)
+        if step is None:
+            raise WorkflowError(f"{workflow.name}: no phonon dispersion.")
+        stepdir = workdir / STEPS_DIR / step.name
+        path = KPath.from_dict(json.loads((stepdir / KPATH_FILE).read_text()))
+    except (OSError, ValueError, KeyError) as exc:
+        raise WorkflowError(f"{workdir}: the dispersion cannot be read ({exc}).") from None
+    files = sorted(stepdir.glob("*.modes"))
+    if not files:
+        raise WorkflowError(f"{stepdir}: matdyn.x's displacements (.modes) are missing.")
+    row = int(np.flatnonzero(dispersion_points(path).keep)[index])
+    return QPointModes(
+        phonon_structure(workdir, workflow, step),
+        dispersion.q[index],
+        dispersion.frequencies_cm1[index],
+        read_displacements(files[0], row),
     )
 
 
@@ -207,7 +278,11 @@ __all__ = [
     "TEMPERATURES",
     "Dispersion",
     "PhononData",
+    "QPointModes",
     "dispersion_csv",
+    "load_modes",
     "load_phonons",
+    "phonon_parents",
+    "phonon_structure",
     "thermo_csv",
 ]

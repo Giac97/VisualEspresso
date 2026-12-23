@@ -198,3 +198,19 @@ def test_a_compound_gas_adds_a_row_for_its_other_element(qtbot, window, tmp_path
     assert doc.reservoir_spec("O").gas == "H2O"
     doc.set_reservoir("O", "O2")
     assert list(doc._rows) == ["O", "Si"]
+
+
+def test_vibrations_are_part_of_the_spec(qtbot, window, project) -> None:  # noqa: F811
+    window.set_project(project)
+    doc = window.open_phase_diagram()
+    a, b = (c.id for c in doc.candidates)
+    doc.set_phase(a)
+    doc.set_phase(b)
+    doc.set_reservoir("Si", "free", reference=a)
+    assert not doc.spec().vibrations
+    doc.vibrations.setChecked(True)
+    doc.compute()
+    assert "thermo.no_vibrations" in {i.code for i in doc.issues()}  # these runs have no phonons
+    assert doc.diagram is not None  # a warning only
+    doc.set_spec(dataclasses.replace(doc.spec(), vibrations=False))
+    assert not doc.vibrations.isChecked()

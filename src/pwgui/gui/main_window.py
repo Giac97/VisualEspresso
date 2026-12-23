@@ -101,6 +101,7 @@ from pwgui.core.workflow.studies import (
 )
 from pwgui.core.workflow.tddfpt_data import TddfptData, load_tddfpt
 from pwgui.core.workflow.transport_data import TransportData, load_transport
+from pwgui.core.workflow.vibration_data import VibrationData, load_vibrations
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.core.workflow.wannier_data import WannierData, load_wannier
 from pwgui.errors import ConfigError, PwguiError, StructureError
@@ -136,6 +137,7 @@ from pwgui.gui.documents.study import (
 )
 from pwgui.gui.documents.tddfpt import TddfptDocument
 from pwgui.gui.documents.transport import TransportDocument
+from pwgui.gui.documents.vibrations import VibrationDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
@@ -510,6 +512,12 @@ class MainWindow(QMainWindow):
             tip="Phonon dispersion, DOS and harmonic free energy of the workflow selected in the "
             "project tree or monitored",
         )
+        self.act_vibration_results = self._action(
+            "Molecular &Vibrations",
+            self.show_vibrations,
+            tip="Vibrations and infrared spectrum of the molecule of the workflow selected in the "
+            "project tree or monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -599,6 +607,7 @@ class MainWindow(QMainWindow):
             ("&Bader Charges…", ("bader",)),
             ("&Transport (BoltzTraP2)…", ("transport",)),
             ("&Phonons (DFPT)…", ("phonons",)),
+            ("&Molecular Vibrations (DFPT)…", ("vibrations",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -645,6 +654,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_bader_results)
         analysis.addAction(self.act_transport_results)
         analysis.addAction(self.act_phonon_results)
+        analysis.addAction(self.act_vibration_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1155,6 +1165,45 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_phonons(workdir), shown, failed, self)
 
+    def vibration_documents(self) -> list[VibrationDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), VibrationDocument)
+        ]
+
+    def show_vibrations(self) -> None:
+        """Analysis → Vibrations: of the workflow selected in the project tree (or
+        a step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with vibrations in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_vibrations(*target)
+
+    def open_vibrations(self, workdir: Path, name: str) -> None:
+        """The molecular vibrations of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.vibration_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: VibrationData) -> None:
+            if data.modes is None:
+                self.statusBar().showMessage(f"{name}: no vibrations yet ({data.error})", 15000)
+                return
+            doc = VibrationDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Vibrations: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_vibrations(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1559,7 +1608,15 @@ class MainWindow(QMainWindow):
             self.explorer.remove_structure(widget.doc_id)
         if isinstance(
             widget,
-            (StructureDocument, MonitorDocument, ResultsDocument, VolumeDocument, WannierDocument),
+            (
+                StructureDocument,
+                MonitorDocument,
+                ResultsDocument,
+                VolumeDocument,
+                WannierDocument,
+                PhononDocument,
+                VibrationDocument,
+            ),
         ):
             widget.dispose()
         if isinstance(widget, StructureDocument):
@@ -2611,6 +2668,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "matdyn" and info.state == "done":
             self.open_phonons(job.workdir, job.name)
             return
+        if info is not None and info.name == "vib" and info.state == "done":
+            self.open_vibrations(job.workdir, job.name)
+            return
         if info is not None and info.kind == "bader" and info.state == "done":
             self.open_bader(job.workdir, job.name)
             return
@@ -2797,6 +2857,8 @@ class MainWindow(QMainWindow):
             transport.restyle()
         for phonons in self.phonon_documents():
             phonons.restyle()
+        for vibrations in self.vibration_documents():
+            vibrations.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -2881,6 +2943,10 @@ class MainWindow(QMainWindow):
             volume.dispose()
         for wannier in self.wannier_documents():
             wannier.dispose()
+        for phonons in self.phonon_documents():
+            phonons.dispose()
+        for vibrations in self.vibration_documents():
+            vibrations.dispose()
         if self.search_dialog is not None:
             self.search_dialog.dispose()
         self.log_panel.uninstall()

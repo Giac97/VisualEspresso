@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Phonons of a workflow (M6 WP1): dispersion beside the DOS, and harmonic thermodynamics, as core
+"""Phonons of a workflow (M6 WP1): dispersion beside the DOS, harmonic thermodynamics and the
+modes animated (WP3), as core
 ``load_phonons`` read them. Imaginary modes are shown below zero, and the header says so. Tests
 read ``band_plot.curves()``, ``dos_plot.curves()``, ``thermo_plot.curves()`` and the tables."""
 
@@ -25,8 +26,16 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.core.qe.phonon import CM1_EV
-from pwgui.core.workflow.phonon_data import PhononData, dispersion_csv, thermo_csv
+from pwgui.core.structure.modes import mode_animation
+from pwgui.core.workflow.phonon_data import (
+    PhononData,
+    QPointModes,
+    dispersion_csv,
+    load_modes,
+    thermo_csv,
+)
 from pwgui.gui.plots import Curve, CurvesPlot
+from pwgui.gui.widgets.mode_view import ModeView
 from pwgui.gui.workers import run_in_background
 from pwgui.units import C_SI
 
@@ -76,7 +85,7 @@ def _table(columns: list[str], parent: QWidget) -> QTableWidget:
 
 
 class PhononDocument(QWidget):
-    """The phonons of one workflow."""
+    """The phonons of one workflow. Call :meth:`dispose` before discarding it."""
 
     def __init__(self, data: PhononData, workdir: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -128,6 +137,7 @@ class PhononDocument(QWidget):
         self.tabs.addTab(plots, "Dispersion and DOS")
         self.tabs.addTab(self.frequency_table, "Frequencies")
         self.tabs.addTab(thermo, "Thermodynamics")
+        self.tabs.addTab(self._modes_tab(), "Modes")
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Unit", self))
@@ -147,6 +157,75 @@ class PhononDocument(QWidget):
         self._fill_thermo_table()
         self._draw()
         self._draw_thermo()
+
+    # ------------------------------------------------------------------ modes
+    def _modes_tab(self) -> QWidget:
+        """One mode of one q-point of the path, animated."""
+        self.q_point = QComboBox(self)
+        self.branch = QComboBox(self)
+        self.mode_view = ModeView(self)
+        self.q_modes: QPointModes | None = None
+        self._modes_wanted = -1  # the q-point asked for last: older answers are dropped
+        bands = self.data.dispersion
+        if bands is not None:
+            names = {round(x, 6): label for x, label in bands.ticks}
+            for i, (q, x) in enumerate(zip(bands.q, bands.distances, strict=True)):
+                name = names.get(round(float(x), 6), "")
+                text = f"({', '.join(f'{v:.3f}' for v in q)})"
+                self.q_point.addItem(f"{name} {text}".strip(), i)
+        page = QWidget(self)
+        column = QVBoxLayout(page)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("q-point", self))
+        row.addWidget(self.q_point)
+        row.addWidget(QLabel("Mode", self))
+        row.addWidget(self.branch)
+        row.addStretch(1)
+        column.addLayout(row)
+        column.addWidget(self.mode_view, 1)
+        self.q_point.currentIndexChanged.connect(self._load_modes)
+        self.branch.currentIndexChanged.connect(self._show_mode)
+        self.tabs.currentChanged.connect(self._on_tab)
+        return page
+
+    def _on_tab(self, index: int) -> None:
+        if self.tabs.tabText(index) == "Modes" and self.q_modes is None:
+            self._load_modes()
+
+    def _load_modes(self) -> None:
+        bands, index = self.data.dispersion, self.q_point.currentIndex()
+        if bands is None or index < 0:
+            return
+        self._modes_wanted = index
+
+        def shown(modes: QPointModes) -> None:
+            if index != self._modes_wanted:
+                return
+            self.q_modes = modes
+            branch = max(self.branch.currentIndex(), 0)
+            self.branch.blockSignals(True)
+            self.branch.clear()
+            for i, f in enumerate(modes.frequencies_cm1):
+                self.branch.addItem(f"{i + 1}: {f:.1f} cm⁻¹")
+            self.branch.setCurrentIndex(branch)
+            self.branch.blockSignals(False)
+            self._show_mode()
+
+        def failed(exc: BaseException) -> None:
+            if index == self._modes_wanted:
+                self.mode_view.note.setText(f"Error: {exc}")
+
+        run_in_background(lambda: load_modes(self.workdir, bands, index), shown, failed, self)
+
+    def _show_mode(self) -> None:
+        modes, i = self.q_modes, self.branch.currentIndex()
+        if modes is None or i < 0:
+            return
+        f = modes.frequencies_cm1[i]
+        self.mode_view.set_mode(
+            mode_animation(modes.structure, modes.q, modes.displacements[i]),
+            f"{f:.1f} cm⁻¹" + (" (imaginary)" if f < 0 else ""),
+        )
 
     # ------------------------------------------------------------------ frequencies
     def _draw(self) -> None:
@@ -257,6 +336,10 @@ class PhononDocument(QWidget):
     def restyle(self) -> None:
         for plot in (self.band_plot, self.dos_plot, self.thermo_plot):
             plot.restyle()
+        self.mode_view.restyle()
+
+    def dispose(self) -> None:
+        self.mode_view.dispose()
 
 
 __all__ = ["PhononDocument", "phonon_summary"]

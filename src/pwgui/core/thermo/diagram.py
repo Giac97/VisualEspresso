@@ -66,6 +66,7 @@ def mu_atom(system: System, r: ReservoirSpec, env: Env, _above: tuple[str, ...] 
         log10_p = env.get(f"p.{r.species}", np.asarray(r.fixed if r.fixed is not None else 0.0))
         mu = (
             ref.energy_ev
+            + (ref.zero_point_ev or 0.0)
             + r.shift_ev
             + g.delta_mu_ev(t)
             + K_BOLTZMANN_EV * t * np.log(10.0) * (log10_p + np.log10(1.0 / P0_BAR))
@@ -88,15 +89,15 @@ def mu_atom(system: System, r: ReservoirSpec, env: Env, _above: tuple[str, ...] 
             f"The reference run for {r.species} has no {r.species} atoms.",
             "thermo.reference_mismatch",
         )
-    base = (ref.energy_ev + r.shift_ev) / n_ref
+    base = (ref.free_energy(t) + r.shift_ev) / n_ref
     if r.kind == "free":
         dmu = env.get(f"dmu.{r.species}", np.asarray(r.fixed if r.fixed is not None else 0.0))
         return np.asarray(base + dmu, float)
-    return np.asarray(base + 0.0 * t, float)
+    return np.asarray(base, float)
 
 
 def _grand(phase: Phase, system: System, env: Env, norm: float | None) -> Array:
-    total: Array = np.asarray(phase.free_energy(0.0) + 0.0 * env["T"], float)
+    total: Array = phase.free_energy(env["T"])
     by_species = {r.species: r for r in system.spec.reservoirs}
     for species, n in phase.composition.items():
         r = by_species.get(species)

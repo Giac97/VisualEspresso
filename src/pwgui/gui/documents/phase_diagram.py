@@ -17,6 +17,7 @@ from typing import cast
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -157,6 +158,11 @@ class PhaseDiagramDocument(QWidget):
         self.norm = QComboBox(self)
         for key, text in NORMS.items():
             self.norm.addItem(text, key)
+        self.vibrations = QCheckBox("Add the harmonic free energy of the phonons", self)
+        self.vibrations.setToolTip(
+            "F_vib(T), zero-point energy included, of the phases, bulk references and bounds "
+            "whose workflow computed phonons"
+        )
         self.x_axis, self.y_axis = QComboBox(self), QComboBox(self)
         self.x_axis.setAccessibleName("Horizontal axis")
         self.y_axis.setAccessibleName("Vertical axis")
@@ -232,6 +238,7 @@ class PhaseDiagramDocument(QWidget):
         form.addRow("Name", self.name)
         form.addRow("Temperature (fixed)", self.temperature)
         form.addRow("Normalise Ω", self.norm)
+        form.addRow("Vibrations", self.vibrations)
         axes = QHBoxLayout()
         for combo, key in ((self.x_axis, "x"), (self.y_axis, "y")):
             lo, hi, n = self._ranges[key]
@@ -566,6 +573,7 @@ class PhaseDiagramDocument(QWidget):
             temperature=self.temperature.value(),
             norm=str(self.norm.currentData()),
             limits=limits,
+            vibrations=self.vibrations.isChecked(),
         )
 
     def set_spec(self, spec: PhaseDiagramSpec) -> None:
@@ -591,6 +599,7 @@ class PhaseDiagramDocument(QWidget):
                 self._apply_reservoir(r)
         self._axes_from_reservoirs()
         self.temperature.setValue(spec.temperature)
+        self.vibrations.setChecked(spec.vibrations)
         self.norm.setCurrentIndex(max(self.norm.findData(spec.norm), 0))
         for which, axis in zip(("x", "y"), spec.axes, strict=False):
             if self.x_axis.findData(axis.variable) >= 0:

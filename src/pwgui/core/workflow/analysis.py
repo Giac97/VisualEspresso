@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import phonon
+from pwgui.core.qe import phonon, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -163,6 +163,8 @@ def analyze_step(
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
         return _phonon_bands(stepdir, steps / str(step.parent), kinds)
+    if step.kind == "ph" and step.options.get("vibrations"):
+        return _vibrations(stepdir)
     return None
 
 
@@ -209,6 +211,30 @@ def _phonon_bands(stepdir: Path, q2r_dir: Path, kinds: Sequence[str]) -> dict[st
         },
     )
     return summary
+
+
+def _vibrations(stepdir: Path) -> dict[str, Any]:
+    modes = vibrations.molecular_modes(
+        vibrations.read_gamma_matrix(_single(stepdir, "*.dyn", "ph.x"))
+    )
+    write_step_results(
+        stepdir,
+        "vibrations",
+        {
+            "frequencies_cm1": modes.frequencies_cm1,
+            "displacements": modes.displacements,
+            "infrared_km_mol": modes.infrared,
+            "rigid_cm1": modes.rigid_cm1,
+        },
+    )
+    return {
+        "kind": "vibrations",
+        "min_cm1": float(modes.frequencies_cm1[0]),
+        "max_cm1": float(modes.frequencies_cm1[-1]),
+        "imaginary": modes.imaginary,
+        "zero_point_ev": modes.zero_point_ev,
+        "rigid_cm1": float(np.max(np.abs(modes.rigid_cm1))),
+    }
 
 
 def _phonon_dos(stepdir: Path, kinds: Sequence[str]) -> dict[str, Any]:
@@ -619,6 +645,13 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
         if analysis.get("imaginary"):
             return f"unstable: imaginary modes down to {analysis['min_cm1']:.0f} cm⁻¹"
         return f"phonons up to {analysis['max_cm1']:.0f} cm⁻¹, none imaginary"
+    if kind == "vibrations":
+        if analysis.get("imaginary"):
+            return f"not a minimum: imaginary modes down to {analysis['min_cm1']:.0f} cm⁻¹"
+        return (
+            f"vibrations from {analysis['min_cm1']:.0f} to {analysis['max_cm1']:.0f} cm⁻¹, "
+            f"zero-point energy {1000 * analysis['zero_point_ev']:.1f} meV"
+        )
     if kind == "phonon_dos":
         zero_point = analysis.get("zero_point_ev")
         if zero_point is None:

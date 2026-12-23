@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, optics, phonon, tddfpt, transport, wannier
+from pwgui.core.qe import bader, optics, phonon, tddfpt, transport, vibrations, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -326,7 +326,14 @@ class _Renderer:
             raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
         scf = self.calculation(scf_step.name)
         post = _post(step.options)
-        issues = phonon.phonon_issues(scf, post)
+        molecule = bool(step.options.get("vibrations"))
+        if molecule:
+            issues = vibrations.vibration_issues(scf, post)
+            if any(s.kind == "ph" and s is not step for s in self.workflow.steps):
+                message = "Phonons and vibrations exclude each other: a crystal or a molecule."
+                issues.append(Issue("error", "vibrations.phonons", message, "vibrations"))
+        else:
+            issues = phonon.phonon_issues(scf, post)
         if has_errors(issues):
             return RenderedStep(step, None, tuple(issues), None)
         if step.kind != "ph":
@@ -343,7 +350,8 @@ class _Renderer:
                     prefix = str(scf.get("control", "prefix", DEFAULT_PREFIX))
                     if phonon.can_recover(self.steps_dir / step.name / where, prefix):
                         recovers = where
-                text = phonon.ph_text(scf, post, where, extra, recover=recovers is not None)
+                write = vibrations.ph_text if molecule else phonon.ph_text
+                text = write(scf, post, where, extra, recover=recovers is not None)
             elif step.kind == "q2r":
                 text = phonon.q2r_text(scf, post, above, extra)
             elif step.options.get("dos"):

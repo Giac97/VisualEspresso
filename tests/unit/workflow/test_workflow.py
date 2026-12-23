@@ -307,6 +307,7 @@ def test_unavailable_properties(lib) -> None:
         "tddfpt",
         "eels",
         "phonons",
+        "vibrations",
     }
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
@@ -397,7 +398,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
     missing = properties_missing_programs(Config(qe_bin_dir=partial))
     assert set(missing) == {
         "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u",
-        "wannier", "optics", "tddfpt", "eels", "bader", "transport", "phonons",
+        "wannier", "optics", "tddfpt", "eels", "bader", "transport", "phonons", "vibrations",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

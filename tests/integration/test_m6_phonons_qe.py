@@ -91,3 +91,37 @@ def test_an_interrupted_ph_run_is_resumed(tmp_path) -> None:
     assert data.dispersion is not None
     assert data.dispersion.frequencies_cm1[0][3:] == pytest.approx(np.full(3, 518.0), abs=15)
     assert data.dispersion.epsilon is not None  # from the first attempt's tensors
+
+
+def test_cl2_vibration(tmp_path) -> None:
+    """A linear homonuclear molecule: one vibration (PBE ≈ 540 cm⁻¹, experiment 560), no IR."""
+    from ase import Atoms
+
+    from pwgui.core.qe.kpoints import KGamma
+    from pwgui.core.workflow.vibration_data import load_vibrations
+
+    chlorine = "Cl.pbe-n-kjpaw_psl.1.0.0.UPF"
+    _, cfg, spec = si_run()
+    directory = Path(os.environ["PWGUI_TEST_PSEUDO_DIR"])
+    if not (directory / chlorine).is_file():
+        pytest.skip(f"needs {chlorine}")
+    lib = PseudoLibrary([directory])
+    lib.refresh()
+    atoms = Atoms("Cl2", [[0, 0, 0], [0, 0, 2.01]], cell=[6.0, 6.0, 7.0], pbc=True)
+    atoms.center()
+    options = CalcOptions(
+        calculation="relax",
+        precision="low",
+        occupations="fixed",
+        kpoints=KGamma(),
+        overrides={"system": {"ecutwfc": 35.0, "ecutrho": 200.0}},
+    )
+    calc = build_pw(Structure.from_ase(atoms, label="Cl2"), {"Cl": lib.get(chlorine)}, options)
+    job = submit_workflow(plan_workflow(calc, ["vibrations"]), tmp_path / "wf", cfg, spec)
+    assert job.wait(timeout_s=800) == "done"
+    check_workflow(tmp_path / "wf")
+    modes = load_vibrations(tmp_path / "wf").modes
+    assert modes is not None
+    assert len(modes.frequencies_cm1) == 1
+    assert modes.frequencies_cm1[0] == pytest.approx(545, abs=30)
+    assert modes.infrared == pytest.approx([0.0], abs=0.5)

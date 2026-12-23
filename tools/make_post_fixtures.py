@@ -33,6 +33,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ase import Atoms
 from ase.build import bulk, diamond111
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -55,6 +56,7 @@ PT = "Pt.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 #: norm-conserving ONCV (SG15-style, from the pseudo-dojo/ONCV set) for epsilon.x
 SI_NC = "Si_ONCV_PBE-1.2.upf"
+OXYGEN_NC = "O.pbe-dojo04-standard.upf"
 HYDROGEN = "H.pbe-dojo04-standard.upf"
 CARBON = "C_ONCV_PBE-1.2.upf"
 SODIUM = "Na.pbe-spn-kjpaw_psl.1.0.0.UPF"
@@ -91,6 +93,8 @@ KEEP = (
     "*.fc",
     "*.modes",
     "*.phdos",
+    # vibrations (h2o-vibrations): ph.x's matrix at Γ
+    "pwgui.dyn",
 )
 #: steps whose XML is kept
 KEEP_XML = ("scf", "bands", "wbands", "tnscf")
@@ -299,7 +303,23 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["phonons"], post, name="Si")
 
+    def h2o_vibrations() -> Workflow:
+        # ph.x at Γ on water relaxed at these settings; 40 Ry leaves rigid motions of 100 cm-1
+        d, z = 0.7618589582, 0.6068657984  # Å: half H-H distance, height of H over O
+        atoms = Atoms("OHH", [[0, 0, 0], [0, d, z], [0, -d, z]], cell=[7.0, 7.0, 7.0], pbc=True)
+        atoms.center()
+        s = Structure.from_ase(atoms, label="H2O")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kpoints=KGamma(),
+            overrides={"system": {"ecutwfc": 40.0, "ecutrho": 160.0}},
+        )
+        pseudos = {"O": lib.get(OXYGEN_NC), "H": lib.get(HYDROGEN)}
+        return plan_workflow(build_pw(s, pseudos, options), ["vibrations"], name="H2O")
+
     return {
+        "h2o-vibrations": h2o_vibrations,
         "si-phonons": si_phonons,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,

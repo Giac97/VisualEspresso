@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1 (phonons) and WP2 (resume) done, NEB, Environ, Yambo and EPW to come
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP4 (phonons, resume, vibrations, F_vib in phase diagrams) done, NEB, Environ, Yambo and EPW to come
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -33,6 +33,7 @@ pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (h
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --insulator --properties phonons   # ph.x, q2r.x, matdyn.x: dispersion, DOS, F_vib; --phonon-qspacing
+pwgui run S W --properties vibrations   # a molecule's modes and infrared intensities (ph.x at Γ)
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
 pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzTraP2: S, σ/τ, κe/τ
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
@@ -250,6 +251,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   (`can_recover`), always without its `*.recover*` files. A resumed ph.x prints no q-point list:
   `PhOutParser` needs the earlier outputs (`earlier_outputs`) first.
 - An unconverged ph.x leaves no `CRASH`: `diagnose_post` reads `ph.out`.
+- **Molecules** (`core/qe/vibrations.py`, WP3): property `vibrations` = SCF → `vib` (ph.x, one
+  q = 0). ph.x refuses Γ-trick runs: `vibration_root` turns `KGamma` into a 1×1×1 mesh. Rigid
+  motions are projected out of `<prefix>.dyn` by PWGui; never use dynmat.x's `asr = 'zero-dim'`,
+  which spoils real modes. Charges in `.dyn` are E field, then displacement.
+- **Animation:** `core/structure/modes.py` `mode_animation` (u(R) = u·exp(2πi q·R), R a lattice
+  vector), played by `gui/widgets/mode_view.py`; tests call `advance()`. The documents own a 3D
+  view: dispose them.
 - GUI document `gui/documents/phonons.py`: tests read `band_plot`, `dos_plot`, `thermo_plot`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
@@ -267,13 +275,15 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   with a temperature *list*). Results are per relaxation time (σ/τ, κe/τ); `N` is positive for
   holes. `btp2` is its own environment: `codes.boltztrap2.bin_dir`.
 
-## Phase diagrams (`core/thermo/, M5 WP6a)
+## Phase diagrams (`core/thermo/`, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a
   phase needs a reservoir (gas from NIST-JANAF Shomate fits in `data/gases.json`, solid = a
   finished element bulk run, free = Δμ axis). Gas μ is relative to the molecule at 0 K, H(T) − H(0),
   as a DFT energy is. A gas of several elements needs reservoirs for the others too
   (μ_O = μ(H₂O) − 2 μ_H). Vendor gas data with `tools/fetch_thermo.py`,
   never by hand; gases are never extrapolated beyond their tabulated range.
+- `PhaseDiagramSpec.vibrations` (M6 WP4) adds F_vib(T) of solids and the zero-point energy of gas
+  references, read from the workflow of the run itself (`phonon_parents`), never from another run.
 - Specs (`PhaseDiagramSpec`, versioned JSON, `diagrams` table) name runs by id; energies are
   read from the runs on load (`build_system`), never stored. `compat.check` errors (different
   functional, cutoffs, pseudopotential md5s or Hubbard U of a shared element, lateral cell, unconverged, asymmetric slab) block

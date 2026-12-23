@@ -74,6 +74,7 @@ Property = Literal[
     "bader",
     "transport",
     "phonons",
+    "vibrations",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)

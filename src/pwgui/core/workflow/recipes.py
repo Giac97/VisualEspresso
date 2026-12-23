@@ -19,6 +19,7 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
   core.qe.wannier);
 - ``phonons``: SCF → ``ph.x`` on a q-mesh → ``q2r.x`` → ``matdyn.x`` twice, for the dispersion
   and the DOS (M6 WP1, core.qe.phonon). The root converges tightly (``phonon_root``).
+- ``vibrations`` (molecules): SCF → ``ph.x`` at Γ (M6 WP3, core.qe.vibrations).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from pwgui.core.qe.transport import (
     interpolate_arguments,
     nscf_for,
 )
+from pwgui.core.qe.vibrations import vibration_root
 from pwgui.core.workflow.model import Step, StepKind, Workflow
 from pwgui.errors import WorkflowError
 
@@ -84,6 +86,8 @@ def plan_workflow(
         calc = hp_root(calc)
     if "phonons" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = phonon_root(calc)
+    if "vibrations" in wanted and calculation in _ROOT_CALCULATIONS:
+        calc = vibration_root(calc)
     label = name or calc.structure.label or calc.structure.formula
     if not wanted:
         return Workflow(label, calc, tuple(steps))
@@ -207,6 +211,10 @@ def plan_workflow(
         steps.append(Step("q2r", "q2r", "ph", dict(ph)))
         steps.append(Step("phbands", "matdyn", "q2r", band))
         steps.append(Step("phdos", "matdyn", "q2r", dos))
+    if "vibrations" in wanted:
+        steps.append(
+            Step("vib", "ph", scf, {**_pick(post_options, "phonon_tr2"), "vibrations": True})
+        )
     return Workflow(label, calc, tuple(steps))
 
 
@@ -250,6 +258,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
         return tuple(p for p, (name, _) in PP_PROPERTIES.items() if name == step.name)
     if step.kind == "hp":
         return ("hubbard_u",)
+    if step.kind == "ph" and step.options.get("vibrations"):
+        return ("vibrations",)
     if step.kind in ("ph", "q2r", "matdyn"):
         return ("phonons",)
     return ()
@@ -296,6 +306,8 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         )
     if (blocked := phonons_unsupported(calc)) is not None:
         out["phonons"] = blocked.message
+    if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
+        out["vibrations"] = blocked.message
     noncollinear = calc.get("system", "noncolin", False) is True
     if int(calc.get("system", "nspin", 1) or 1) != 2:
         out["spin_density"] = (
@@ -328,6 +340,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
     "phonons": ("pw.x", "ph.x", "q2r.x", "matdyn.x"),
+    "vibrations": ("pw.x", "ph.x"),
 }
 
 
@@ -371,6 +384,10 @@ ALIASES: Mapping[str, Property] = {
     "phonon": "phonons",
     "ph": "phonons",
     "dfpt": "phonons",
+    "vibration": "vibrations",
+    "vib": "vibrations",
+    "ir": "vibrations",
+    "infrared": "vibrations",
 }
 
 

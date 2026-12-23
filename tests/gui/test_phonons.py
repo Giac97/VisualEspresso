@@ -129,3 +129,22 @@ def test_setup_dialog(qtbot, lib) -> None:
     post = dialog.post_options()
     assert (post.phonon_qspacing, post.phonon_tr2, post.phonon_asr) == (1.0, 1e-15, "simple")
     assert post.phonon_dos_step_cm1 == 2.0  # no field shows it: kept
+
+
+def test_modes_are_animated(qtbot, finished) -> None:
+    doc = PhononDocument(load_phonons(finished), finished)
+    qtbot.addWidget(doc)
+    assert doc.mode_view.view is None  # nothing is read before the tab is shown
+    doc.tabs.setCurrentIndex(3)
+    qtbot.waitUntil(lambda: doc.branch.count() == 6, timeout=10000)
+    assert doc.q_point.itemText(0).startswith("Γ")
+    doc.branch.setCurrentIndex(5)
+    assert doc.mode_view.view is not None
+    assert len(doc.mode_view.view.atoms) == 2
+    assert "517" in doc.mode_view.note.text()
+    x = next(i for i in range(doc.q_point.count()) if doc.q_point.itemText(i).startswith("X"))
+    doc.q_point.setCurrentIndex(x)
+    qtbot.waitUntil(lambda: len(doc.mode_view.view.atoms) > 2, timeout=10000)
+    assert doc.branch.currentIndex() == 5  # the branch stays
+    assert "cells" in doc.mode_view.note.text()
+    doc.dispose()

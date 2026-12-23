@@ -663,6 +663,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     the order of M6.md. A stopped workflow continues in its directory (`resume_workflow`), ph.x
     from the representations it finished. Yambo is used from its own conda environment and Environ
     from a separate QE build, as other codes are.
+44. **Molecular vibrations without dynmat.x; F_vib in phase diagrams** (2026-12-23): ph.x at Γ, then
+    PWGui projects out translations and rotations itself (dynmat.x's `zero-dim` sum rule moved
+    water's bend by 200 cm⁻¹ at 40 Ry). A phase diagram adds the harmonic free energy of the runs
+    whose own workflow computed phonons, and the zero-point energy of gas references.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

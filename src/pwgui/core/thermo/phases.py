@@ -14,14 +14,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from pwgui.errors import PwguiError
 
 if TYPE_CHECKING:
     from pwgui.core.project.store import Project
+    from pwgui.core.qe.phonon import PhononDos
 
-SPEC_FORMAT = 1
+SPEC_FORMAT = 2  # 2: vibrations (M6 WP4); format 1 still loads
 ReservoirKind = Literal["gas", "solid", "free"]
 #: a norm: "area" (eV/Å², per area × surfaces), "cell" (per cell) or "N:<element>" (per atom)
 Norm = str
@@ -70,6 +71,8 @@ class PhaseDiagramSpec:
     temperature: float = 300.0  # K, when T is not an axis
     norm: Norm = "area"
     limits: tuple[str, ...] = ()  # bulk calculations whose formation bounds the valid window
+    #: add the harmonic F_vib(T) of every solid whose workflow has phonons
+    vibrations: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,11 +84,12 @@ class PhaseDiagramSpec:
             "temperature": self.temperature,
             "norm": self.norm,
             "limits": list(self.limits),
+            "vibrations": self.vibrations,
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PhaseDiagramSpec:
-        if data.get("format") != SPEC_FORMAT:
+        if data.get("format") not in (1, SPEC_FORMAT):
             raise ThermoError(
                 f"Unsupported phase diagram (format {data.get('format')!r}); it was written by "
                 "another PWGui version."
@@ -98,6 +102,7 @@ class PhaseDiagramSpec:
             temperature=float(data.get("temperature", 300.0)),
             norm=str(data.get("norm", "area")),
             limits=tuple(data.get("limits", ())),
+            vibrations=bool(data.get("vibrations", False)),
         )
 
 
@@ -119,10 +124,23 @@ class Phase:
     lateral: tuple[float, float, float] = (0.0, 0.0, 0.0)  # |a|, |b|, a·b (Å, Å, Å²)
     slab_symmetric: bool | None = None  # z profile mirrors about its centre (None: not a slab)
     dipole_correction: bool = False
+    #: the cell's phonon DOS when the diagram uses vibrations and the run's workflow has one
+    phonons: PhononDos | None = None
+    #: a gas reference's molecular zero-point energy (its table starts from the molecule at 0 K)
+    zero_point_ev: float | None = None
 
-    def free_energy(self, temperature: float) -> float:
-        """G(T) of the cell. v1: E_DFT plus the user's constant; M6 adds F_vib here."""
-        return self.energy_ev + self.correction_ev
+    def free_energy(self, temperature: ArrayLike) -> NDArray[np.float64]:
+        """G(T) of the cell: E_DFT, the user's constant and, with phonons, the harmonic F_vib
+        (its zero-point energy included). pV is neglected, as usual for solids."""
+        t = np.asarray(temperature, float)
+        total = np.full(t.shape, self.energy_ev + self.correction_ev)
+        if self.phonons is not None:
+            from pwgui.core.qe.phonon import thermodynamics
+
+            unique, where = np.unique(t, return_inverse=True)
+            f_vib = thermodynamics(self.phonons, unique).free_energy
+            total = total + f_vib[where].reshape(t.shape)
+        return np.asarray(total, float)
 
     def norm(self, kind: Norm) -> float:
         if kind == "area":
@@ -217,9 +235,57 @@ def candidates(project: Project) -> list[Candidate]:
     return out
 
 
-def load_phase(project: Project, spec: PhaseSpec) -> Phase:
-    """Read a finished calculation as a phase. Raises :class:`ThermoError` if it is gone,
-    unfinished or has no energy."""
+def phonon_dos(project: Project, rec: Any) -> PhononDos | None:
+    """The phonon DOS of the calculation ``rec``: its workflow computed phonons on the structure
+    ``rec`` ended with. None without phonons; ThermoError when they have no free energy."""
+    from pwgui.core.qe.phonon import PhononError, thermodynamics
+    from pwgui.core.workflow.phonon_data import load_phonons, phonon_parents
+    from pwgui.errors import WorkflowError
+
+    if rec.workflow_id is None:
+        return None
+    workdir = project.get_workflow(rec.workflow_id).workdir
+    try:
+        if rec.step not in phonon_parents(workdir):
+            return None
+        dos = load_phonons(workdir).dos
+    except WorkflowError:
+        return None
+    if dos is not None:
+        try:
+            thermodynamics(dos, [0.0])
+        except PhononError as exc:
+            raise ThermoError(f"{rec.label}: {exc}", "thermo.unstable") from None
+    return dos
+
+
+def molecule_zero_point(project: Project, rec: Any) -> float | None:
+    """½ Σ ħω of the molecule ``rec`` ended with, from its workflow's vibrations step; None
+    without one. ThermoError when the molecule is not at a minimum."""
+    from pwgui.core.workflow.phonon_data import phonon_parents
+    from pwgui.core.workflow.vibration_data import load_vibrations
+    from pwgui.errors import WorkflowError
+
+    if rec.workflow_id is None:
+        return None
+    workdir = project.get_workflow(rec.workflow_id).workdir
+    try:
+        if rec.step not in phonon_parents(workdir):
+            return None
+        modes = load_vibrations(workdir).modes
+    except WorkflowError:
+        return None
+    if modes is not None and modes.imaginary:
+        raise ThermoError(f"{rec.label}: the molecule has imaginary modes.", "thermo.unstable")
+    return None if modes is None else modes.zero_point_ev
+
+
+def load_phase(
+    project: Project, spec: PhaseSpec, vibrations: bool = False, gas: bool = False
+) -> Phase:
+    """Read a finished calculation as a phase. ``vibrations`` adds its phonons, or for a ``gas``
+    reference the molecule's zero-point energy, if its workflow computed them.
+    Raises :class:`ThermoError` if it is gone, unfinished, has no energy or is unstable."""
     from pwgui.core.project.db import ProjectError
 
     try:
@@ -272,6 +338,8 @@ def load_phase(project: Project, spec: PhaseSpec) -> Phase:
         if slab
         else None,
         dipole_correction=bool(control.get("tefield") and control.get("dipfield")),
+        phonons=phonon_dos(project, rec) if vibrations and not gas else None,
+        zero_point_ev=molecule_zero_point(project, rec) if vibrations and gas else None,
     )
 
 
@@ -279,9 +347,9 @@ def build_system(project: Project, spec: PhaseDiagramSpec) -> System:
     """Resolve every run of ``spec``; runs that cannot be read are listed in ``missing``."""
     missing: list[tuple[str, str]] = []
 
-    def load(ps: PhaseSpec) -> Phase | None:
+    def load(ps: PhaseSpec, vibrations: bool = spec.vibrations, gas: bool = False) -> Phase | None:
         try:
-            return load_phase(project, ps)
+            return load_phase(project, ps, vibrations, gas)
         except ThermoError as exc:
             missing.append((ps.id, str(exc)))
             return None
@@ -289,7 +357,9 @@ def build_system(project: Project, spec: PhaseDiagramSpec) -> System:
     phases = [p for ps in spec.phases if (p := load(ps)) is not None]
     refs: dict[str, Phase] = {}
     for r in spec.reservoirs:
-        if r.reference and (p := load(PhaseSpec(r.reference))) is not None:
+        # a free reservoir counts from the static energy
+        wanted = spec.vibrations and r.kind != "free"
+        if r.reference and (p := load(PhaseSpec(r.reference), wanted, r.kind == "gas")) is not None:
             refs[r.species] = p
     limits = [p for lid in spec.limits if (p := load(PhaseSpec(lid))) is not None]
     return System(spec, tuple(phases), refs, tuple(limits), tuple(missing))

@@ -182,7 +182,9 @@ pwgui-gui            # or: python -m pwgui.gui
   These Values*; an E(V) fit; the C₍ᵢⱼ₎ matrix with moduli and stability). **Analysis → Wannier
   Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients** and
   **Hubbard U** read the matching property's results. **Analysis → Phase Diagram** builds an ab
-  initio thermodynamics diagram from finished runs (Reuter–Scheffler).
+  initio thermodynamics diagram from finished runs (Reuter–Scheffler), with the phonons' free
+  energy if you ask for it. **Analysis → Phonons** and **Molecular Vibrations** show dispersion,
+  DOS, thermodynamics and the infrared spectrum, and play each mode in the 3D view.
 - **Run on** in the setup dialog lists the clusters of **Preferences → Clusters**: the job is
   staged and submitted to Slurm over SSH, monitored with the same plots, and mirrored into the
   project. Closing the GUI is safe; reopening finds the job again. Background polling never opens

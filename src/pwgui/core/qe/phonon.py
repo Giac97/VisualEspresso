@@ -83,16 +83,16 @@ def cutoff_2d(calc: PwCalculation) -> bool:
     return str(calc.get("system", "assume_isolated", "none")).lower() == "2d"
 
 
-def unsupported(calc: PwCalculation) -> Issue | None:
-    """What excludes phonons whatever their settings (``phq_readin.f90``, or not built yet)."""
+def unsupported(calc: PwCalculation, molecule: bool = False) -> Issue | None:
+    """What excludes phonons whatever their settings (``phq_readin.f90``, or not built yet);
+    ``molecule``: the vibrations at Γ (core.qe.vibrations)."""
     system = calc.params().get("system", {})
     dft = str(system.get("input_dft", "") or "").lower()
-    if not any(calc.structure.pbc):
+    if not molecule and not any(calc.structure.pbc):
         return Issue(
             "error",
             "phonon.molecule",
-            "Phonon dispersions need a periodic structure; vibrations of molecules are not "
-            "supported yet.",
+            "Phonon dispersions need a periodic structure: for a molecule choose Vibrations.",
             "structure",
         )
     if system.get("noncolin") is True:
@@ -120,14 +120,14 @@ def unsupported(calc: PwCalculation) -> Issue | None:
     return None
 
 
-def phonon_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
+def phonon_issues(scf: PwCalculation, post: PostOptions, molecule: bool = False) -> list[Issue]:
     """ph.x's refusals of ``scf`` (QE 7.5 ``phq_readin.f90``) and settings to reconsider."""
     issues: list[Issue] = []
 
     def add(level: str, code: str, message: str, where: str) -> None:
         issues.append(Issue(level, code, message, where))  # type: ignore[arg-type]
 
-    blocked = unsupported(scf)
+    blocked = unsupported(scf, molecule)
     if blocked is not None:
         issues.append(blocked)
     system = scf.params().get("system", {})
@@ -147,7 +147,7 @@ def phonon_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "ph.x refuses occupations = 'from_input'.",
             "system.occupations",
         )
-    if isinstance(scf.kpoints, KGamma):
+    if isinstance(scf.kpoints, KGamma) and not molecule:
         add(
             "error",
             "phonon.gamma",
@@ -203,7 +203,7 @@ def phonon_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "occupations.",
             "system.occupations",
         )
-    elif sum(map(bool, scf.structure.pbc)) == 2 and not cutoff_2d(scf):
+    elif not molecule and sum(map(bool, scf.structure.pbc)) == 2 and not cutoff_2d(scf):
         add(
             "warning",
             "phonon.cutoff_2d",
@@ -250,7 +250,7 @@ def _prefix(scf: PwCalculation) -> str:
     return str(scf.get("control", "prefix", DEFAULT_PREFIX))
 
 
-def _namelist(
+def namelist_text(
     name: str, managed: Mapping[str, Any], values: Mapping[str, Any], extra: Mapping[str, Any]
 ) -> str:
     """One namelist: PWGui's managed variables, its other values, then the user's ``extra``."""
@@ -321,7 +321,9 @@ def ph_text(
     if recover:
         managed["recover"] = True
     title = f"Phonons on a {nq[0]}x{nq[1]}x{nq[2]} q-mesh\n"
-    return title + _namelist("INPUTPH", managed, {"tr2_ph": float(post.phonon_tr2)}, extra or {})
+    return title + namelist_text(
+        "INPUTPH", managed, {"tr2_ph": float(post.phonon_tr2)}, extra or {}
+    )
 
 
 @dataclass(frozen=True)
@@ -389,7 +391,7 @@ def q2r_text(
     }
     if cutoff_2d(scf):
         managed["loto_2d"] = True
-    return _namelist("INPUT", managed, {}, extra or {})
+    return namelist_text("INPUT", managed, {}, extra or {})
 
 
 def _matdyn_common(scf: PwCalculation, post: PostOptions, q2r_dir: str) -> dict[str, Any]:
@@ -453,7 +455,9 @@ def dispersion_text(
     }
     q = dispersion_points(path).q + 0.0  # no "-0.0"
     rows = [f"{a:.10f} {b:.10f} {c:.10f}" for a, b, c in q]
-    return _namelist("INPUT", managed, {}, extra or {}) + "\n".join([str(len(rows)), *rows]) + "\n"
+    return (
+        namelist_text("INPUT", managed, {}, extra or {}) + "\n".join([str(len(rows)), *rows]) + "\n"
+    )
 
 
 def dos_mesh(structure: Structure, post: PostOptions) -> tuple[int, int, int]:
@@ -475,7 +479,7 @@ def dos_text(
         "nk2": nk[1],
         "nk3": nk[2],
     }
-    return _namelist("INPUT", managed, {"deltae": float(post.phonon_dos_step_cm1)}, extra or {})
+    return namelist_text("INPUT", managed, {"deltae": float(post.phonon_dos_step_cm1)}, extra or {})
 
 
 # ====================================================================== results
@@ -523,6 +527,31 @@ def read_phonon_dos(path: Path) -> PhononDos:
     if data.ndim != 2 or data.shape[0] < 2 or data.shape[1] < 3:
         raise PhononError(f"{path}: no phonon DOS. Did matdyn.x finish?")
     return PhononDos(data[:, 0], data[:, 1], data[:, 2:])
+
+
+def read_displacements(path: Path, index: int) -> NDArray[np.complex128]:
+    """The displacements (modes, nat, 3) of the ``index``-th q-point in matdyn.x's ``flvec``
+    file. The file can be large: only that q-point is parsed."""
+    rows: list[list[float]] = []
+    modes, seen = 0, -1
+    try:
+        with path.open() as lines:
+            for line in lines:
+                text = line.strip()
+                if text.startswith("q ="):
+                    seen += 1
+                    if seen > index:
+                        break
+                elif seen == index and text.startswith("freq"):
+                    modes += 1
+                elif seen == index and text.startswith("("):
+                    rows.append([float(x) for x in text.strip("() ").split()])
+        if not modes or 3 * len(rows) != modes**2:  # 3 nat modes of nat rows
+            raise ValueError(f"no complete q-point {index + 1}")
+        values = np.array(rows, float).reshape(modes, -1, 6)
+    except (OSError, ValueError) as exc:
+        raise PhononError(f"{path}: cannot read the displacements ({exc}).") from None
+    return np.asarray(values[..., ::2] + 1j * values[..., 1::2], complex)
 
 
 @dataclass(frozen=True, eq=False)
