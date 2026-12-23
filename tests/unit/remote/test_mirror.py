@@ -5,6 +5,7 @@ whole run through the fakes (fake sbatch starts the batch script locally in the 
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shlex
 import sys
@@ -519,6 +520,9 @@ def test_remote_workflow_mirror_end_to_end(calc, tmp_path, fake_remote, fake_qe,
     assert check is not None
     assert check.steps == {"scf": "done", "nscf": "done", "dos": "done"}
     assert set(check.outcomes) >= {"scf", "dos"}
+    # its pseudopotentials are found in the mirror, wherever PWGui runs
+    kind = job.workflow().root.pseudos["Si"]
+    assert kind.path == local / "pseudo" / kind.filename
     assert (local / "steps" / "dos" / "dos.out").is_file()
     assert (local / "remote.json").is_file()
 
@@ -572,6 +576,75 @@ def test_a_stopped_remote_workflow_is_submitted_again(
     monkeypatch.setenv("FAKE_REMOTE_SACCT_OUT", "7002|COMPLETED|0:0|None")
     assert again.refresh().state == "done"
     assert (workdir / "steps" / "dos" / "dos.out").is_file()
+
+
+def test_a_stopped_remote_workflow_runs_again_with_other_settings(
+    calc, tmp_path, fake_remote, fake_qe, monkeypatch
+):
+    from pwgui.core.remote.jobs import retry_remote
+    from pwgui.core.workflow.recipes import plan_from_options
+    from pwgui.core.workflow.revise import rebuild, with_setting, workflow_options
+
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_OUT", "7001")
+    monkeypatch.setenv("FAKE_REMOTE_SACCT_OUT", "7001|FAILED|1:0|None")
+    monkeypatch.setenv("PWGUI_FAKE", "")
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "nscf")
+    monkeypatch.setenv("PATH", f"{fake_qe}{os.pathsep}{os.environ['PATH']}")
+    profile = make_profile(tmp_path)
+    install_real_runtime(profile)
+    conn = connection_for(profile, tmp_path)
+    workdir = tmp_path / "remote-wf"
+    first = submit_remote(
+        plan_workflow(calc, ["dos"], name="Si dos"),
+        profile,
+        RunSpec(nprocs=1),
+        connection=conn,
+        workdir=workdir,
+        digest=DIGEST,
+    )
+    remote = Path(first.remote_dir)
+    wait_for(lambda: read_job(remote).get("state") == "failed")
+    job = RemoteWorkflowJob(workdir, first, profile=profile, connection=conn)
+    assert job.refresh().final
+    scf_started = read_job(remote)["steps"]["scf"]["started"]
+    old = job.workflow()  # its pseudopotentials are in the mirror
+    options, notes = workflow_options(old)
+    assert notes == []
+    options = with_setting(options, "nscf_kspacing=0.2")
+    changed = plan_from_options(rebuild(old.root, options), options)
+
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_FAIL", "1")
+    before = read_job(workdir)
+    with pytest.raises(RemoteError):
+        retry_remote(job, changed, RunSpec(nprocs=1), digest=DIGEST)
+    assert read_job(workdir) == before  # refused by Slurm: the mirror is as it was
+    monkeypatch.delenv("FAKE_REMOTE_SBATCH_FAIL")
+
+    monkeypatch.delenv("PWGUI_FAKE_FAIL")
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_OUT", "7002")
+    other = dataclasses.replace(profile, time_limit="03:00:00")
+    again = retry_remote(job, changed, RunSpec(nprocs=1), profile=other, digest=DIGEST)
+    assert again.submission.job_id == "7002"
+    wait_for(lambda: read_job(remote).get("state") == "done")
+    assert "#SBATCH --time=03:00:00" in (remote / "job.sh").read_text()
+    record = read_job(remote)
+    assert record["steps"]["scf"]["started"] == scf_started
+    assert record["retries"][0]["changes"] == ["nscf_kspacing: default → 0.2"]
+    for place in (remote, workdir):
+        earlier = place / "steps" / "nscf" / "earlier" / "1"
+        assert {"pw.in", "pw.out"} <= {p.name for p in earlier.iterdir()}
+        kept = json.loads((place / "workflow.1.json").read_text())
+        assert "nscf_kspacing" not in kept["steps"][1]["options"]
+    assert not (workdir / "steps" / "nscf" / "pw.out").exists()  # no stale tail in the mirror
+    monkeypatch.setenv("FAKE_REMOTE_SACCT_OUT", "7002|COMPLETED|0:0|None")
+    assert again.refresh().state == "done"
+    assert (workdir / "steps" / "dos" / "dos.out").is_file()
+    elsewhere = dataclasses.replace(profile, host="other.example.org")
+    write_job(workdir, {**read_job(workdir), "state": "failed"})
+    options = with_setting(options, "nscf_kspacing=0.3")
+    changed = plan_from_options(rebuild(old.root, options), options)
+    with pytest.raises(RemoteError, match="files are on"):
+        retry_remote(again, changed, RunSpec(), profile=elsewhere, digest=DIGEST)
 
 
 def test_resuming_a_deleted_remote_directory_changes_nothing(

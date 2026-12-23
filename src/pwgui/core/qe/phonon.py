@@ -224,6 +224,13 @@ def phonon_issues(scf: PwCalculation, post: PostOptions, molecule: bool = False)
                 f"The phonon {label} must be positive, got {value:g}.",
                 f"phonon.{name}",
             )
+    if post.phonon_mixing is not None and not 0 < post.phonon_mixing <= 1:
+        add(
+            "error",
+            "phonon.mixing",
+            f"ph.x's mixing must be between 0 and 1, got {post.phonon_mixing:g}.",
+            "phonon.mixing",
+        )
     if post.phonon_asr not in SUM_RULES:
         add(
             "error",
@@ -321,9 +328,15 @@ def ph_text(
     if recover:
         managed["recover"] = True
     title = f"Phonons on a {nq[0]}x{nq[1]}x{nq[2]} q-mesh\n"
-    return title + namelist_text(
-        "INPUTPH", managed, {"tr2_ph": float(post.phonon_tr2)}, extra or {}
-    )
+    return title + namelist_text("INPUTPH", managed, scf_values(post), extra or {})
+
+
+def scf_values(post: PostOptions) -> dict[str, float]:
+    """The settings of ph.x's own self-consistency."""
+    values = {"tr2_ph": float(post.phonon_tr2)}
+    if post.phonon_mixing is not None:
+        values["alpha_mix(1)"] = float(post.phonon_mixing)
+    return values
 
 
 @dataclass(frozen=True)

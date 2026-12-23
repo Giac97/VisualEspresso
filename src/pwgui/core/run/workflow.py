@@ -67,6 +67,8 @@ from pwgui.errors import PwguiError, RemoteError, RunError, ValidationError
 
 WORKFLOW_FILE = "workflow.json"
 STEPS_DIR = "steps"
+#: in a step's directory: the inputs and outputs of attempts with other settings (core.run.retry)
+EARLIER_DIR = "earlier"
 StepState = Literal["pending", "running", "done", "failed", "cancelled", "timeout", "skipped"]
 #: files a copied outdir leaves out: wavefunctions and mixing history (decision D3)
 _NOT_COPIED = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*")
@@ -113,7 +115,7 @@ def clear_step(stepdir: Path) -> None:
         if path.is_symlink() or path.is_file():
             if path.suffix not in (".out", ".err"):
                 path.unlink()
-        else:
+        elif path.name != EARLIER_DIR:
             shutil.rmtree(path)  # does not follow links
 
 
@@ -201,6 +203,31 @@ def earlier_outputs(output: Path) -> list[Path]:
     return [path for _, path in sorted(found)]
 
 
+def reset_step(
+    job: WorkflowJob, name: str, entry: dict[str, Any], attempt: int
+) -> list[tuple[str, str]]:
+    """Make a step's ``entry`` pending again; return the outputs to rename first."""
+    if entry.get("started") is not None:
+        entry["resumed"] = True  # the supervisor clears what the failed attempt left
+    renames = []
+    stem = str(entry.get("program", "pw.x")).removesuffix(".x")
+    for suffix in (".out", ".err"):
+        if (job.step_dir(name) / f"{stem}{suffix}").exists():
+            base = f"{STEPS_DIR}/{name}/{stem}"
+            renames.append((f"{base}{suffix}", f"{base}.{attempt}{suffix}"))
+    for key in ("started", "finished", "returncode", "error"):
+        entry.pop(key, None)
+    entry["state"] = "pending"
+    return renames
+
+
+def reset_record(record: dict[str, Any], attempt: int) -> None:
+    """Make a job record one that has been submitted again."""
+    for key in _PROCESS_KEYS:
+        record.pop(key, None)
+    record.update(state="submitted", current=None, submitted=now(), resumes=attempt)
+
+
 def plan_resume(
     job: WorkflowJob, timeout_s: float | None = None
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
@@ -220,20 +247,8 @@ def plan_resume(
     attempt = int(record.get("resumes", 0)) + 1
     renames = []
     for name in unfinished:
-        entry = entries[name]
-        if entry.get("started") is not None:
-            entry["resumed"] = True  # the supervisor clears what the failed attempt left
-        stem = str(entry.get("program", "pw.x")).removesuffix(".x")
-        for suffix in (".out", ".err"):
-            if (job.step_dir(name) / f"{stem}{suffix}").exists():
-                base = f"{STEPS_DIR}/{name}/{stem}"
-                renames.append((f"{base}{suffix}", f"{base}.{attempt}{suffix}"))
-        for key in ("started", "finished", "returncode", "error"):
-            entry.pop(key, None)
-        entry["state"] = "pending"
-    for key in _PROCESS_KEYS:
-        record.pop(key, None)
-    record.update(state="submitted", current=None, submitted=now(), resumes=attempt)
+        renames += reset_step(job, name, entries[name], attempt)
+    reset_record(record, attempt)
     if timeout_s is not None:
         record["timeout_s"] = timeout_s
     return record, renames
@@ -306,7 +321,7 @@ class WorkflowJob(LocalJob):
         self._log_tails: dict[Path, OutputTail] = {}
 
     def workflow(self) -> Workflow:
-        return Workflow.from_dict(json.loads((self.workdir / WORKFLOW_FILE).read_text()))
+        return Workflow.load(self.workdir / WORKFLOW_FILE)
 
     def step_states(self) -> dict[str, str]:
         """Each step's state, in run order. Steps that had not finished when the workflow ended
@@ -530,6 +545,15 @@ def attach_workflow(workdir: Path) -> WorkflowJob | None:
 
 
 # ---------------------------------------------------------------------- supervisor side
+def _scf_unconverged(calc: PwCalculation | None, output: Path) -> bool:
+    """Whether pw.x ended without a converged density, which later steps must not read. It then
+    exits normally all the same. ``scf_must_converge = .false.`` accepts it."""
+    if calc is None or calc.get("electrons", "scf_must_converge", True) is False:
+        return False
+    text = output.read_text(errors="replace")
+    return text.rfind("convergence NOT achieved") > text.rfind("\n!")
+
+
 def supervise_workflow(
     workdir: Path, job: dict[str, Any], stopping: list[str], deadline: float | None
 ) -> int:
@@ -544,7 +568,7 @@ def supervise_workflow(
     job.update(state="running", started=now())
     write_job(workdir, job)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError, PwguiError) as exc:
         for entry in steps.values():
             entry["state"] = "skipped"
@@ -678,6 +702,11 @@ def supervise_workflow(
             state = stopped or final_state(
                 stepdir, returncode, step.output_name, step.program, step.done_marker
             )
+            if state == "done" and _scf_unconverged(
+                rendered.calculation, stepdir / step.output_name
+            ):
+                state = "failed"
+                entry["error"] = "The SCF did not converge."
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped
@@ -700,6 +729,7 @@ def supervise_workflow(
 
 
 __all__ = [
+    "EARLIER_DIR",
     "STEPS_DIR",
     "WORKFLOW_FILE",
     "StepInfo",
@@ -711,6 +741,8 @@ __all__ = [
     "copy_outdir",
     "earlier_outputs",
     "plan_resume",
+    "reset_record",
+    "reset_step",
     "resume_workflow",
     "step_spec",
     "submit_workflow",

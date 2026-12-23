@@ -369,7 +369,7 @@ def _read_study(workdir: Path) -> tuple[Workflow, Mapping[str, str], Mapping[str
     from pwgui.core.run.workflow import WORKFLOW_FILE, attach_workflow
 
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     job = attach_workflow(workdir)

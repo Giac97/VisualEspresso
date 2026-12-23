@@ -4,7 +4,6 @@ when shown. File I/O: off the GUI thread."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,7 +42,7 @@ def load_optics(workdir: str | Path, step: str | None = None) -> OpticsData:
 
     workdir = Path(workdir)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     found = [s for s in workflow.steps if s.kind == "eps" and step in (None, s.name)]

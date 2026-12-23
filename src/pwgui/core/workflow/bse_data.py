@@ -4,7 +4,6 @@ are bound against. File I/O: off the GUI thread."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,7 +51,7 @@ def load_bse(workdir: str | Path) -> BseData:
 
     workdir = Path(workdir)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     main = next((s for s in workflow.steps if s.kind == "bse"), None)

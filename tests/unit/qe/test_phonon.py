@@ -43,6 +43,7 @@ def codes(calc, post=None) -> set[str]:
 # ---------------------------------------------------------------------- setup
 def test_an_insulator_has_no_issues(lib) -> None:
     assert codes(si(lib)) == set()
+    assert codes(si(lib), PostOptions(phonon_mixing=0.3)) == set()
 
 
 @pytest.mark.parametrize(
@@ -112,6 +113,8 @@ def test_molecules_and_layers(lib) -> None:
         ({"phonon_dos_qspacing": -1.0}, "phonon.dos_qspacing"),
         ({"phonon_tr2": 0.0}, "phonon.tr2"),
         ({"phonon_asr": "one-dim"}, "phonon.asr"),
+        ({"phonon_mixing": 1.5}, "phonon.mixing"),
+        ({"phonon_mixing": 0.0}, "phonon.mixing"),
     ],
 )
 def test_phonon_settings(lib, change, code) -> None:
@@ -264,3 +267,8 @@ def test_charge_sum(tmp_path) -> None:
         + head.format("with") + " (asr)\n" + rows.format("1.20000", "-1.20000")
     )  # fmt: skip
     assert phonon.charge_sum(tmp_path) == pytest.approx(0.1)
+
+
+def test_mixing_is_written_only_when_set() -> None:
+    assert phonon.scf_values(PostOptions()) == {"tr2_ph": 1e-14}
+    assert phonon.scf_values(PostOptions(phonon_mixing=0.3))["alpha_mix(1)"] == 0.3

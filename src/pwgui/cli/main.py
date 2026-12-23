@@ -271,6 +271,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="phonons: spacing of ph.x's q-mesh in 1/Å incl. 2π (0.5)",
     )
     properties.add_argument(
+        "--phonon-mixing",
+        type=float,
+        metavar="BETA",
+        help="phonons: ph.x's mixing alpha_mix(1) (0.7); lower it when ph.x does not converge",
+    )
+    properties.add_argument(
         "--phonon-tr2",
         type=float,
         default=1e-14,
@@ -510,19 +516,53 @@ def build_parser() -> argparse.ArgumentParser:
         )
         jcmd.add_argument("--project", type=Path, help="project of the calculation")
 
-    wf = sub.add_parser("workflow", help="show, cancel or resume a workflow (`run --properties`)")
+    wf = sub.add_parser(
+        "workflow", help="show, cancel, resume or retry a workflow (`run --properties`)"
+    )
     wsub = wf.add_subparsers(dest="action", metavar="ACTION", required=True)
     for action, text in (
         ("show", "each step's state"),
         ("cancel", "stop a running workflow"),
         ("resume", "run the steps that did not finish (ph.x continues where it stopped)"),
+        (
+            "retry",
+            "run a stopped workflow with other settings, keeping the finished steps they leave "
+            "alone; prints what would run unless --yes",
+        ),
     ):
         w = wsub.add_parser(action, help=text)
         w.add_argument(
             "target", help="workflow directory, or with --project a workflow id (prefix)"
         )
         w.add_argument("--project", type=Path, help="project of the workflow")
-        if action == "resume":
+        if action == "retry":
+            w.add_argument(
+                "--fix",
+                action="store_true",
+                help="apply what the diagnosis of the failure suggests",
+            )
+            w.add_argument(
+                "--set",
+                dest="settings",
+                action="append",
+                default=[],
+                metavar="NS.VAR=VALUE",
+                help="a pw.x variable of the SCF, e.g. electrons.mixing_beta=0.3",
+            )
+            w.add_argument(
+                "--option",
+                dest="step_settings",
+                action="append",
+                default=[],
+                metavar="NAME=VALUE",
+                help="a setting of the later steps, e.g. gw_nbnd=200, phonon_mixing=0.3, "
+                "mobility_window_ev=0.4",
+            )
+            w.add_argument("--properties", metavar="LIST", help="compute these instead")
+            w.add_argument("--np", dest="nprocs", type=int, help="MPI processes")
+            w.add_argument("--nk", dest="npool", type=int, help="k-point pools")
+            w.add_argument("--yes", action="store_true", help="run it")
+        if action in ("resume", "retry"):
             w.add_argument("--timeout", type=float, help="new time limit in seconds")
             w.add_argument("--detach", action="store_true", help="start it and return at once")
             w.add_argument("-q", "--quiet", action="store_true", help="don't print step states")
@@ -1396,6 +1436,7 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         optics_kspacing=args.optics_kspacing,
         phonon_qspacing=args.phonon_qspacing,
         phonon_tr2=args.phonon_tr2,
+        phonon_mixing=args.phonon_mixing,
         phonon_asr=args.phonon_asr,
         transport_kspacing=args.transport_kspacing,
         gw_kspacing=args.gw_kspacing,
@@ -1845,9 +1886,12 @@ def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2)
 
 def _print_steps(job: WorkflowJob) -> None:
     from pwgui.core.qe.post_diagnose import diagnose_post
+    from pwgui.core.run.retry import retry_lines
 
     info = job.info()
     print(f"{info.get('name') or job.workdir.name}: workflow {job.status()}  ({job.workdir})")
+    for line in retry_lines(info):
+        print(f"  {line}")
     progress = job.progress_text()
     entries = info.get("steps", {})
     for name, state in job.step_states().items():
@@ -1892,7 +1936,16 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
         if job is None:
             print(f"error: no workflow in {workdir}.", file=sys.stderr)
             return 1
-        _connect_remote(job)
+        if args.action == "retry":
+            retried = _retry_workflow(args, job, project, workflow_id)
+            if retried is None:
+                return 0
+            job = retried
+            if args.detach:
+                return 0
+            _follow_workflow(job, quiet=args.quiet)
+        else:
+            _connect_remote(job)
         if args.action == "resume":
             kept = [n for n, s in job.step_states().items() if s == "done"]
             job = resume_workflow(workdir, Config.load(), args.timeout)
@@ -1920,10 +1973,61 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
             _record_workflow(project, workflow_id)
         if args.action != "cancel":
             _print_steps(job)
-        return int(args.action == "resume" and job.status() != "done")
+        return int(args.action in ("resume", "retry") and job.status() != "done")
     finally:
         if project is not None:
             project.close()
+
+
+def _retry_workflow(
+    args: argparse.Namespace, job: WorkflowJob, project: Project | None, workflow_id: str | None
+) -> WorkflowJob | None:
+    """Print what the changed workflow would keep and run, and with ``--yes`` run it."""
+    from pwgui.core.qe.pw_setup import apply_settings
+    from pwgui.core.run.local import spec_from_dict
+    from pwgui.core.run.retry import failures, retry_plan, retry_workflow
+    from pwgui.core.workflow.recipes import parse_properties, plan_from_options
+    from pwgui.core.workflow.revise import (
+        plan_lines,
+        rebuild,
+        suggested_fix,
+        with_setting,
+        workflow_options,
+    )
+
+    old = job.workflow()
+    options, notes = workflow_options(old)
+    spec = spec_from_dict(job.info())
+    found = failures(job)
+    for step, diagnosis in found:
+        print(f"{step}: {diagnosis.message} {diagnosis.suggestion}", file=sys.stderr)
+    if args.fix:
+        fix = suggested_fix([d for _, d in found], options, spec)
+        options, spec = fix.options, fix.spec
+        notes += fix.notes or ["No setting is known to help: choose one with --set or --option."]
+    for note in notes:
+        print(f"note: {note}", file=sys.stderr)
+    for text in args.step_settings:
+        options = with_setting(options, text)
+    if args.properties:
+        options = dataclasses.replace(options, properties=tuple(parse_properties(args.properties)))
+    given = {"nprocs": args.nprocs, "npool": args.npool, "timeout_s": args.timeout}
+    spec = dataclasses.replace(spec, **{k: v for k, v in given.items() if v is not None})
+    calc = apply_settings(rebuild(old.root, options), args.settings)
+    workflow = plan_from_options(calc, options, old.name)
+    plan = retry_plan(job, workflow, spec)
+    print("\n".join(plan_lines(plan)))
+    if not args.yes:
+        print("Nothing was started: add --yes to run it.", file=sys.stderr)
+        return None
+    _connect_remote(job)
+    retried = retry_workflow(job.workdir, workflow, Config.load(), spec)
+    if project is not None and workflow_id is not None:
+        project.record_retry(workflow_id, workflow, plan.record())
+        kept = [n for n in plan.kept if n not in plan.reread]
+        project.mark_workflow_submitted(workflow_id, spec, "running", keep=kept)
+    print(f"{job.workdir}: started")
+    return retried
 
 
 def _job_line(job: LocalJob, name: str = "") -> str:

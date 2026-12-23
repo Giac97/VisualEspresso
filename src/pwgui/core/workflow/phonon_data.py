@@ -93,7 +93,7 @@ def phonon_parents(workdir: str | Path) -> set[str]:
     from pwgui.core.run.workflow import WORKFLOW_FILE
 
     try:
-        workflow = Workflow.from_dict(json.loads((Path(workdir) / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(Path(workdir) / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     return {
@@ -137,7 +137,7 @@ def load_modes(workdir: str | Path, dispersion: Dispersion, index: int) -> QPoin
 
     workdir = Path(workdir)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
         step = _find(workflow, False)
         if step is None:
             raise WorkflowError(f"{workflow.name}: no phonon dispersion.")
@@ -166,7 +166,7 @@ def load_phonons(workdir: str | Path) -> PhononData:
 
     workdir = Path(workdir)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     bands, dos_step = _find(workflow, False), _find(workflow, True)

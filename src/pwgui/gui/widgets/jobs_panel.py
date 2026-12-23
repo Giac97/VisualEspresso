@@ -74,6 +74,7 @@ def elapsed_text(seconds: float | None) -> str:
 class JobsPanel(QWidget):
     monitor_requested = Signal(object)  # Job
     resume_requested = Signal(object)  # Job
+    retry_requested = Signal(object)  # Job
 
     def __init__(self, parent: QWidget | None = None, manager: JobManager | None = None) -> None:
         super().__init__(parent)
@@ -97,6 +98,10 @@ class JobsPanel(QWidget):
         self.resume_button = QPushButton("Resume", self)
         self.resume_button.setToolTip(
             "Run the steps that did not finish; ph.x continues where it stopped"
+        )
+        self.retry_button = QPushButton("Retry with Changes…", self)
+        self.retry_button.setToolTip(
+            "Change the settings of a stopped workflow; finished steps they leave alone are kept"
         )
         self.monitor_button = QPushButton("Monitor", self)
         self.monitor_button.setToolTip("Open the selected job's live monitor: plots and tables")
@@ -124,6 +129,7 @@ class JobsPanel(QWidget):
         buttons = QHBoxLayout()
         buttons.addWidget(self.stop_button)
         buttons.addWidget(self.resume_button)
+        buttons.addWidget(self.retry_button)
         buttons.addWidget(self.monitor_button)
         buttons.addWidget(self.open_button)
         buttons.addWidget(self.connect_button)
@@ -147,6 +153,7 @@ class JobsPanel(QWidget):
         self._timer.timeout.connect(self._tick)
         self.stop_button.clicked.connect(self.stop_selected)
         self.resume_button.clicked.connect(self.resume_selected)
+        self.retry_button.clicked.connect(self.retry_selected)
         self.open_button.clicked.connect(self.open_selected)
         self.monitor_button.clicked.connect(self.monitor_selected)
         self.connect_button.clicked.connect(lambda: self._cluster_action("connect"))
@@ -240,6 +247,7 @@ class JobsPanel(QWidget):
         job = self.selected_job()
         self.stop_button.setEnabled(job is not None and not job.finished)
         self.resume_button.setEnabled(job is not None and job.resumable)
+        self.retry_button.setEnabled(job is not None and job.resumable)
         self.monitor_button.setEnabled(job is not None and job.status != "queued")
         self.open_button.setEnabled(job is not None and job.workdir.exists())
         remote = job is not None and job.remote is not None
@@ -270,6 +278,11 @@ class JobsPanel(QWidget):
         job = self.selected_job()
         if job is not None and job.resumable:
             self.resume_requested.emit(job)
+
+    def retry_selected(self) -> None:
+        job = self.selected_job()
+        if job is not None and job.resumable:
+            self.retry_requested.emit(job)
 
     def monitor_selected(self) -> None:
         job = self.selected_job()

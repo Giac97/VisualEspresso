@@ -9,7 +9,6 @@ like the studies' fits, so nothing but hp.x's own files is needed. File I/O: off
 from __future__ import annotations
 
 import dataclasses
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,7 +58,7 @@ def load_hubbard(workdir: str | Path, step: str | None = None) -> HubbardData:
 
     workdir = Path(workdir)
     try:
-        workflow = Workflow.from_dict(json.loads((workdir / WORKFLOW_FILE).read_text()))
+        workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
     steps = [s for s in workflow.steps if s.kind == "hp" and step in (None, s.name)]

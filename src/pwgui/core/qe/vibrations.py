@@ -94,8 +94,7 @@ def ph_text(
     }
     if recover:
         managed["recover"] = True
-    values = {"tr2_ph": float(post.phonon_tr2)}
-    text = phonon.namelist_text("INPUTPH", managed, values, extra or {})
+    text = phonon.namelist_text("INPUTPH", managed, phonon.scf_values(post), extra or {})
     return "Vibrations at the zone centre\n" + text + "0.0 0.0 0.0\n"
 
 

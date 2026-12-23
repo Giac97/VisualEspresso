@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility) and WP10 (monitor) done, then WP11–WP15 and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor) and WP11 (retry) done, then WP12–WP15 and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -43,6 +43,7 @@ pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-co
 pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
 pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-carriers --mobility-temperatures --mobility-fine-kspacing
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
+pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -257,6 +258,14 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   record; steps in state `done` never run again. ph.x recovers from `_ph0/<prefix>.phsave`
   (`can_recover`), always without its `*.recover*` files. A resumed ph.x prints no q-point list:
   `PhOutParser` needs the earlier outputs (`earlier_outputs`) first.
+- **Retrying with other settings** (`core/run/retry.py`, `core/workflow/revise.py`, M6 WP11):
+  `plan_retry` alone decides which finished steps stay (same rendered input, same sources). A new
+  step option must be a `PostOptions` field of the same name (or be in `_RENAMED`/`_WIRING`), so
+  that `workflow_options` reads it back; the round-trip test covers every property. Steps that
+  start anew keep their earlier files in `earlier/<n>/`, never beside the new ones.
+- Load a job's workflow with `Workflow.load(path)`: cluster jobs have relative pseudopotential
+  paths.
+- pw.x exits 0 on an unconverged SCF: the supervisor fails that workflow step.
 - An unconverged ph.x leaves no `CRASH`: `diagnose_post` reads `ph.out`.
 - **Molecules** (`core/qe/vibrations.py`, WP3): property `vibrations` = SCF → `vib` (ph.x, one
   q = 0). ph.x refuses Γ-trick runs: `vibration_root` turns `KGamma` into a 1×1×1 mesh. Rigid

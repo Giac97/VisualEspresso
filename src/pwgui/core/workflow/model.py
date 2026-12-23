@@ -12,8 +12,10 @@ pseudopotential files' paths.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pwgui.core.qe.options import STUDY_KINDS, StudyKind
@@ -312,6 +314,15 @@ class Workflow:
         if self.study is not None:
             out["study"] = self.study.to_dict()
         return out
+
+    @classmethod
+    def load(cls, path: Path) -> Workflow:
+        """The workflow of a job directory's ``workflow.json``. A cluster job names its
+        pseudopotentials relative to that directory; they are found there."""
+        data = json.loads(path.read_text())
+        for info in data["root"]["pseudos"].values():
+            info["path"] = str(path.parent / info["path"])  # an absolute path stays as it is
+        return cls.from_dict(data)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Workflow:

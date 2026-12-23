@@ -234,6 +234,7 @@ class PostOptions:
     #: the interpolated mesh and frequency step of the DOS; the path is ``path_density``/``path``
     phonon_qspacing: float = 0.5  # Å⁻¹ incl. 2π
     phonon_tr2: float = 1e-14
+    phonon_mixing: float | None = None  # alpha_mix(1); None: ph.x's 0.7
     phonon_asr: Literal["crystal", "simple", "no"] = "crystal"
     phonon_dos_qspacing: float = 0.1  # Å⁻¹ incl. 2π
     phonon_dos_step_cm1: float = 1.0

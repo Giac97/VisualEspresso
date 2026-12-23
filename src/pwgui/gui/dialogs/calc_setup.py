@@ -113,14 +113,18 @@ from pwgui.core.qe.pseudos import (
     suggested_cutoffs,
 )
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX, HubbardSpec, PwCalculation, pseudos_by_kind
+from pwgui.core.qe.pw_out import Diagnosis
 from pwgui.core.qe.pw_rules import hubbard_manifold, is_managed
 from pwgui.core.qe.schema.model import ProgramSchema, Variable
 from pwgui.core.qe.schema.registry import load_schema
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue, has_errors
+from pwgui.core.remote.jobs import RemoteJob
 from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.remote.runtime import package_hash
-from pwgui.core.remote.slurm import batch_script, parse_slurm_time
-from pwgui.core.run.local import RunSpec
+from pwgui.core.remote.slurm import batch_script, format_slurm_time, parse_slurm_time
+from pwgui.core.run.local import RunSpec, spec_from_dict
+from pwgui.core.run.retry import retry_plan
+from pwgui.core.run.workflow import WorkflowJob
 from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.path import match_final
@@ -132,6 +136,13 @@ from pwgui.core.workflow.recipes import (
     unavailable_properties,
 )
 from pwgui.core.workflow.render import RenderedStep, render_all
+from pwgui.core.workflow.revise import (
+    RetryPlan,
+    plan_lines,
+    rebuild,
+    suggested_fix,
+    workflow_options,
+)
 from pwgui.errors import ConfigError, PwguiError, RemoteError, SchemaError, StructureError
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.theme import monospace_font
@@ -189,6 +200,7 @@ WANNIER_MODES = [
     ("projections", "Explicit projections (Wannier90 syntax)"),
 ]
 #: ph.x tr2_ph choices
+PH_MIXING = 0.7  # ph.x's own alpha_mix(1)
 PHONON_THRESHOLDS = (1e-12, 1e-14, 1e-16, 1e-18)
 SUM_RULE_TEXT = [
     ("crystal", "Crystal: optimized correction"),
@@ -371,6 +383,14 @@ class CalculationSetupDialog(QDialog):
         self.rendered: dict[str, RenderedStep] = {}
         self._step_previews: dict[str, QPlainTextEdit] = {}
         self._post = PostOptions()  # the options shown, with those that have no field
+        self._scan = ScanOptions()  # likewise (a scan's explicit values)
+        #: a stopped workflow that Run replaces (:meth:`set_retry`) and what it holds now
+        self._retry: tuple[WorkflowJob, Workflow] | None = None
+        self._retry_target = ""  # where its files are: the entry of "Run on"
+        self._time_limit_s: float | None = None  # of a local run; it has no field
+        #: what Run would keep and run again, as last worked out; None with ``retry_error``
+        self.retry_plan: RetryPlan | None = None
+        self.retry_error = ""
         self._script_tab: QPlainTextEdit | None = None  # the Slurm job.sh preview of a cluster
         self._package_digest: str | None = None
         self.elements = structure.elements
@@ -452,8 +472,16 @@ class CalculationSetupDialog(QDialog):
         self.origin.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.origin.hide()
 
+        #: which steps a retry keeps and runs again, kept up to date with the settings
+        self.retry_note = QLabel(self)
+        self.retry_note.setWordWrap(True)
+        self.retry_note.setAccessibleName("What the retry keeps and runs again")
+        self.retry_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.retry_note.hide()
+
         layout = QVBoxLayout(self)
         layout.addWidget(self.origin)
+        layout.addWidget(self.retry_note)
         layout.addWidget(splitter, 1)
         layout.addWidget(self.buttons)
 
@@ -1162,6 +1190,12 @@ class CalculationSetupDialog(QDialog):
             self.ph_tr2.addItem(f"{threshold:.0e}", threshold)
         self._select(self.ph_tr2, defaults.phonon_tr2)
         self._field(form, "Threshold tr2_ph", self.ph_tr2)
+        self.ph_mixing = _dspin(0.05, 1.0, PH_MIXING, 0.1, 2, self)
+        self.ph_mixing.setToolTip(
+            "alpha_mix(1): how much of each new potential ph.x takes. Lower it (0.3, or 0.1 for "
+            "metals) when ph.x does not converge."
+        )
+        self._field(form, "Mixing", self.ph_mixing)
         self.ph_asr = _combo(SUM_RULE_TEXT, self)
         self._field(form, "Acoustic sum rule", self.ph_asr)
         column.addLayout(form)
@@ -1870,7 +1904,8 @@ class CalculationSetupDialog(QDialog):
     def scan_options(self) -> ScanOptions:
         ticked = tuple(p for p, check in self.scan_checks.items() if check.isChecked())
         relax = self.study_relax.currentData()
-        return ScanOptions(
+        return dataclasses.replace(
+            self._scan,
             convergence=ticked,
             volume_range=round(self.eos_range.value() / 100, 6),
             volume_points=self.eos_points.value(),
@@ -1975,6 +2010,7 @@ class CalculationSetupDialog(QDialog):
             phonon_qspacing=self.ph_qspacing.value(),
             phonon_dos_qspacing=self.ph_dos_qspacing.value(),
             phonon_tr2=float(self.ph_tr2.currentData()),
+            phonon_mixing=None if self.ph_mixing.value() == PH_MIXING else self.ph_mixing.value(),
             phonon_asr=self.ph_asr.currentData(),
             gw_kspacing=self.gw_kspacing.value(),
             gw_nbnd=self.gw_nbnd.value() or None,
@@ -2140,7 +2176,7 @@ class CalculationSetupDialog(QDialog):
         """Show ``options``: the inverse of :meth:`options` (``set_options(options())`` keeps
         the dialog as it is). Pseudopotentials are set separately (:meth:`set_calculation`)."""
         self._select(self.calc_type, options.study or options.calculation)
-        scan = options.scan
+        scan = self._scan = options.scan
         for parameter, check in self.scan_checks.items():
             check.setChecked(parameter in scan.convergence)
         if options.study in EQUILIBRIUM_STUDIES:
@@ -2232,6 +2268,7 @@ class CalculationSetupDialog(QDialog):
         if self.ph_tr2.findData(post.phonon_tr2) < 0:
             self.ph_tr2.addItem(f"{post.phonon_tr2:g}", post.phonon_tr2)
         self._select(self.ph_tr2, post.phonon_tr2)
+        self.ph_mixing.setValue(post.phonon_mixing or PH_MIXING)
         self._select(self.ph_asr, post.phonon_asr)
         self.gw_kspacing.setValue(post.gw_kspacing)
         self.gw_nbnd.setValue(post.gw_nbnd or 0)
@@ -2315,11 +2352,16 @@ class CalculationSetupDialog(QDialog):
             self.add_hubbard_row(kind, manifold, float(u))
 
     def set_calculation(
-        self, calc: PwCalculation, source: str = "", notes: Sequence[str] = ()
+        self,
+        calc: PwCalculation,
+        source: str = "",
+        notes: Sequence[str] = (),
+        options: CalcOptions | None = None,
     ) -> list[str]:
         """Start from an existing calculation's settings: its pseudopotentials (by element)
         and :func:`~pwgui.core.qe.options.options_from` its parameters. The structure stays the
-        dialog's own (e.g. a relaxed one). Returns the notes shown above the sections."""
+        dialog's own (e.g. a relaxed one). ``options``: those that built ``calc``, with the
+        properties or study after it. Returns the notes shown above the sections."""
         kinds = calc.structure.kind_table()
         for kind, info in calc.pseudos.items():
             combo = self.pseudo_combos.get(kinds.get(kind, info.element))
@@ -2339,7 +2381,9 @@ class CalculationSetupDialog(QDialog):
                 combo.setItemData(combo.count() - 1, str(info.path), Qt.ItemDataRole.ToolTipRole)
                 index = combo.count() - 1
             combo.setCurrentIndex(index)  # counts as chosen by hand: a functional change keeps it
-        options, option_notes = options_from(calc)
+        option_notes: list[str] = []
+        if options is None:
+            options, option_notes = options_from(calc)
         self.set_options(options)
         shown = self.options()
         complete = with_leftovers(calc, shown)  # what the fields cannot show exactly
@@ -2352,7 +2396,70 @@ class CalculationSetupDialog(QDialog):
         self.origin.show()
         return all_notes
 
+    def set_retry(
+        self, job: WorkflowJob, workflow: Workflow, found: Sequence[tuple[str, Diagnosis]] = ()
+    ) -> None:
+        """Change the settings of a stopped workflow: Run then replaces it in its directory. The
+        dialog starts from its settings with what the diagnoses ``found`` suggest already filled
+        in, and says which steps are kept."""
+        spec = spec_from_dict(job.info())
+        options, notes = workflow_options(workflow)
+        fix = suggested_fix([d for _, d in found], options, spec)
+        self._retry = (job, workflow)
+        self.setWindowTitle(f"Retry with changes: {workflow.name}")
+        self.run_button.setText("Retry")
+        self.export_button.hide()
+        remote = job if isinstance(job, RemoteJob) else None
+        target = "local" if remote is None else f"cluster:{remote.profile.name}"
+        self._retry_target = target
+        self._select(self.target, target)
+        self.target.setEnabled(False)
+        self.target.setToolTip("The finished steps are there")
+        self.set_run_spec(fix.spec)
+        self.set_calculation(
+            rebuild(workflow.root, fix.options), workflow.name, notes, options=fix.options
+        )
+        lines = [f"{step} failed: {d.message}" for step, d in found]
+        lines += [f"Filled in: {note}" for note in fix.notes]
+        if found and not fix.notes:
+            lines += [d.suggestion for _, d in found]
+        lines += [f"Note: {note}" for note in notes]
+        self.origin.setText("\n".join(lines))
+        self.origin.setVisible(bool(lines))
+        self.refresh()
+
+    def _refresh_retry(self, workflow: Workflow | None) -> None:
+        """Work out what the retry keeps with the settings shown."""
+        if self._retry is None:
+            return
+        job, current = self._retry
+        self.retry_plan, self.retry_error = None, ""
+        if workflow is None:
+            self.retry_error = (
+                "The workflow has no steps left, or they cannot be planned: see Issues."
+            )
+        elif self.target.currentData() != self._retry_target:
+            self.retry_error = "The cluster with its files is not set up here."
+        else:
+            try:
+                self.retry_plan = retry_plan(job, workflow, self.run_spec(), current)
+            except PwguiError as exc:
+                self.retry_error = str(exc)
+        plan = self.retry_plan
+        if plan is not None and not plan.again:
+            self.retry_error = "Every step has finished with these settings: change one first."
+        self.retry_note.setText(
+            "\n".join(plan_lines(plan)) if plan is not None else f"Error: {self.retry_error}"
+        )
+        self.retry_note.setProperty("role", "" if plan is not None else "issue-error")
+        self.retry_note.style().unpolish(self.retry_note)
+        self.retry_note.style().polish(self.retry_note)
+        self.retry_note.show()
+
     def set_run_spec(self, spec: RunSpec) -> None:
+        self._time_limit_s = spec.timeout_s
+        if spec.timeout_s is not None and self._target_cluster_name() is not None:
+            self.time_limit.setText(format_slurm_time(spec.timeout_s))
         self.nprocs.setValue(spec.nprocs)
         self.npool.setValue(spec.npool or 1)
         self.threads.setValue(spec.omp_threads or 1)
@@ -2756,6 +2863,7 @@ class CalculationSetupDialog(QDialog):
             # what runs: e.g. hp.x's SCF lists the Hubbard atoms first
             self.preview.setPlainText(workflow.root.to_text(force=True))
         self._show_step_previews(workflow)
+        self._refresh_retry(workflow)
         return issues
 
     def _show_q_mesh(self) -> None:
@@ -2824,6 +2932,8 @@ class CalculationSetupDialog(QDialog):
 
     def _run_blocker(self) -> str | None:
         """Why Run is unavailable (None if it is available)."""
+        if self.retry_error:
+            return self.retry_error
         if self.target.currentData() == "export":
             return "Run on is set to export only."
         if self._target_cluster_name() is not None:
@@ -2905,6 +3015,8 @@ class CalculationSetupDialog(QDialog):
         self.run_button.setEnabled(blocker is None)
         steps = len(self.rendered)
         what = f"the {steps} steps" if steps else "pw.x"
+        if self.retry_plan is not None:
+            what = ", ".join(self.retry_plan.again)
         self.run_button.setToolTip(
             blocker
             or (
@@ -2918,7 +3030,7 @@ class CalculationSetupDialog(QDialog):
     def run_spec(self) -> RunSpec:
         nprocs = self.nprocs.value()
         npool = self.npool.value()
-        timeout: float | None = None
+        timeout = self._time_limit_s
         if self._target_cluster_name() is not None:
             try:
                 timeout = parse_slurm_time(self.time_limit.text())

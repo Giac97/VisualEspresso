@@ -687,6 +687,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     retrying a failed run with changed settings (WP11), EPW's Hall mobility, impurities, spin–orbit,
     slabs and superconductivity (WP12, WP13), Yambo's exciton analysis, spin and spin–orbit (WP14,
     WP15). Runs are never changed or retried without the user.
+50. **A retry replaces a stopped workflow in its directory** (2026-12-23, M6 WP11): finished steps whose
+    input and sources stay the same are kept, everything else runs again with its earlier inputs and
+    outputs put aside, and nothing starts before the user has seen both lists. A new directory
+    would have copied or repeated hours of finished work. An SCF that does not converge now fails its
+    workflow step, although pw.x exits normally.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

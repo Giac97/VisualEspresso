@@ -559,24 +559,82 @@ def resume_remote(
         (staged / job.submission.script).write_text(script, encoding="utf-8")
         for name in (JOB_FILE, job.submission.script):
             connection.put(staged / name, f"{remote}/{name}")
-    result = connection.run(
-        f"cd {shlex.quote(remote)} && {shlex.join(sbatch_command(job.submission.script))}",
-        timeout_s=SUBMIT_TIMEOUT_S,
-    ).check(f"sbatch on {job.profile.host}")
-    submitted = parse_sbatch(result.stdout)
+    submission = _submit_again(job, float(record["submitted"]))
     # Slurm has it: the mirror follows
     for old, new in renames:
         if (workdir / old).exists():
             os.replace(workdir / old, workdir / new)
     script_path.write_text(script, encoding="utf-8")
     write_job(workdir, record)
-    submission = dataclasses.replace(
+    write_remote(workdir, submission)
+    return RemoteWorkflowJob(workdir, submission, profile=job.profile, connection=connection)
+
+
+def _submit_again(job: RemoteWorkflowJob, submitted_at: float) -> RemoteSubmission:
+    """Hand a job's directory on the cluster to Slurm once more."""
+    remote = job.submission.remote_dir.rstrip("/")
+    result = job.connection.run(
+        f"cd {shlex.quote(remote)} && {shlex.join(sbatch_command(job.submission.script))}",
+        timeout_s=SUBMIT_TIMEOUT_S,
+    ).check(f"sbatch on {job.profile.host}")
+    submitted = parse_sbatch(result.stdout)
+    return dataclasses.replace(
         job.submission,
         job_id=submitted.job_id,
         cluster=submitted.cluster,
-        submitted=float(record["submitted"]),
+        submitted=submitted_at,
         complete=False,
     )
+
+
+def retry_remote(
+    job: RemoteWorkflowJob,
+    workflow: Workflow,
+    spec: RunSpec,
+    *,
+    profile: ClusterProfile | None = None,
+    nodes: int | None = None,
+    digest: str | None = None,
+) -> RemoteWorkflowJob:
+    """:func:`~pwgui.core.run.retry.retry_workflow` in a job's directory on the cluster, with a new
+    batch script (``profile``: the cluster's, perhaps with other Slurm settings). The connection
+    must be open."""
+    from pwgui.core.run.retry import archive_commands, prepare_retry, tidy
+
+    prepared = prepare_retry(job, workflow, spec)
+    profile = profile or job.profile
+    if profile.host != job.profile.host:
+        raise RemoteError(
+            f"The workflow's files are on {job.profile.host}: retry it there, or start a new "
+            "calculation."
+        )
+    connection, workdir = job.connection, job.workdir
+    package_digest = digest or package_hash()
+    _ensure_runtime(connection, profile, package_digest)
+    remote = job.submission.remote_dir.rstrip("/")
+    record = prepared.record
+    name = str(record.get("name") or prepared.workflow.name)
+    with tempfile.TemporaryDirectory(prefix="pwgui-retry-") as tmp:
+        staged = Path(tmp)
+        job_record, _ = _stage_workflow(
+            prepared.workflow, staged, profile, spec, name=name, force=False
+        )
+        for key in ("launcher", "serial_fallback", "host"):
+            record[key] = job_record[key]
+        write_job(staged, record)
+        script = batch_script(profile, spec, package_digest, remote, name=name, nodes=nodes)
+        (staged / job.submission.script).write_text(script, encoding="utf-8")
+        connection.run(
+            f"cd {shlex.quote(remote)} && test -f {JOB_FILE} && {{ rm -f {CANCEL_FILE}; "
+            f"{archive_commands(prepared)}; }}",
+            timeout_s=SUBMIT_TIMEOUT_S,
+        ).check(f"preparing {remote} on {profile.host} (was it deleted?)")
+        connection.put(f"{staged}/", f"{remote}/")
+        submission = _submit_again(job, float(record["submitted"]))
+        # Slurm has it: the mirror follows
+        tidy(workdir, prepared)
+        (workdir / CANCEL_FILE).unlink(missing_ok=True)
+        shutil.copytree(staged, workdir, dirs_exist_ok=True)
     write_remote(workdir, submission)
     return RemoteWorkflowJob(workdir, submission, profile=job.profile, connection=connection)
 

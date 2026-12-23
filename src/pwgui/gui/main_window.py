@@ -19,7 +19,7 @@ import functools
 import itertools
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -65,6 +65,7 @@ from pwgui.core.qe.family_files import FetchReport
 from pwgui.core.qe.options import CalcOptions
 from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_out import Diagnosis
 from pwgui.core.qe.pw_read import read_pw_input
 from pwgui.core.qe.pw_setup import continue_relaxation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
@@ -78,6 +79,7 @@ from pwgui.core.run.local import (
     check_job,
     spec_from_dict,
 )
+from pwgui.core.run.retry import failures
 from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, attach_workflow, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
@@ -97,6 +99,7 @@ from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.neb_data import NebData
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
 from pwgui.core.workflow.phonon_data import PhononData, load_phonons
+from pwgui.core.workflow.revise import RetryPlan
 from pwgui.core.workflow.studies import (
     ConvergenceData,
     ElasticData,
@@ -150,7 +153,7 @@ from pwgui.gui.documents.vibrations import VibrationDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
-from pwgui.gui.jobs import Job, JobManager, resume_job, workflow_view
+from pwgui.gui.jobs import Job, JobManager, resume_job, retry_job, workflow_view
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.widgets.jobs_panel import STATUS_TEXT as JOB_STATUS_TEXT
@@ -234,6 +237,7 @@ class MainWindow(QMainWindow):
         self.explorer.workflow_activated.connect(self.open_project_workflow)
         self.explorer.workflow_workdir_requested.connect(self.open_workflow_directory)
         self.explorer.workflow_resume_requested.connect(self.resume_project_workflow)
+        self.explorer.workflow_retry_requested.connect(self.retry_project_workflow)
         self.explorer.rename_requested.connect(self.rename_project_item)
         self.explorer.delete_requested.connect(self.delete_project_item)
         self.explorer.selection_changed.connect(self._on_project_selection)
@@ -247,6 +251,7 @@ class MainWindow(QMainWindow):
         self.jobs = JobsPanel(self, self.job_manager)
         self.jobs.monitor_requested.connect(self.open_monitor)
         self.jobs.resume_requested.connect(self.resume_job)
+        self.jobs.retry_requested.connect(self.retry_job)
         self.explorer_dock = self._dock(
             "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -2356,8 +2361,24 @@ class MainWindow(QMainWindow):
         if job.local is not None:
             self._resume_workflow(job.local, job.name, job.pbc, job.project_workflow)
 
+    def retry_job(self, job: Job) -> None:
+        """Change the settings of a stopped workflow of the Jobs panel and run it again."""
+        if job.local is not None:
+            self._retry_workflow(job.local, job.name, job.pbc, job.project_workflow)
+
     def resume_project_workflow(self, workflow_id: str) -> None:
         """Continue a stopped workflow of the open project."""
+        self._with_project_workflow(workflow_id, self._resume_workflow)
+
+    def retry_project_workflow(self, workflow_id: str) -> None:
+        """Change the settings of a stopped workflow of the open project and run it again."""
+        self._with_project_workflow(workflow_id, self._retry_workflow)
+
+    def _with_project_workflow(
+        self,
+        workflow_id: str,
+        action: Callable[[LocalJob, str, tuple[bool, bool, bool], tuple[Path, str] | None], None],
+    ) -> None:
         project = self.project
         wf = self._project_call(lambda p: p.get_workflow(workflow_id))
         if project is None or wf is None:
@@ -2371,7 +2392,7 @@ class MainWindow(QMainWindow):
         if local is None:
             self.statusBar().showMessage(f"{wf.label}: no run in {wf.workdir}", 15000)
             return
-        self._resume_workflow(local, wf.label, pbc, (project.root, workflow_id))
+        action(local, wf.label, pbc, (project.root, workflow_id))
 
     def _resume_workflow(
         self,
@@ -2386,30 +2407,90 @@ class MainWindow(QMainWindow):
         config = self.config
 
         def resumed(job: WorkflowJob) -> None:
-            self._resuming.discard(local.workdir)
-            spec = spec_from_dict(job.info())
-            known: set[str] = set()
-            if project_workflow is not None:
-                root, workflow_id = project_workflow
-                kept = {n for n, s in job.step_states().items() if s == "done"}
-                if self.project is not None and self.project.root == root:
-
-                    def mark(p: Project) -> set[str]:
-                        p.mark_workflow_submitted(workflow_id, spec, "running", keep=kept)
-                        return p.recorded_steps(workflow_id)
-
-                    known = self._project_call(mark) or set()
-            followed = self.job_manager.adopt_workflow(
-                job, name, pbc, project_workflow, spec, known
-            )
-            self.refresh_project()
-            self._show_job(followed, name)
+            kept = {n for n, s in job.step_states().items() if s == "done"}
+            self._follow_again(job, name, pbc, project_workflow, kept)
 
         def failed(exc: BaseException) -> None:
             self._resuming.discard(local.workdir)
             self._resume_failed(name, exc)
 
         run_in_background(lambda: resume_job(local, config), resumed, failed, self)
+
+    def _follow_again(
+        self,
+        job: WorkflowJob,
+        name: str,
+        pbc: tuple[bool, bool, bool],
+        project_workflow: tuple[Path, str] | None,
+        kept: Collection[str],
+        changed: tuple[Workflow, RetryPlan] | None = None,
+    ) -> None:
+        """Record and follow a workflow that runs again; ``kept`` steps keep their results."""
+        self._resuming.discard(job.workdir)
+        spec = spec_from_dict(job.info())
+        known: set[str] = set()
+        if project_workflow is not None:
+            root, workflow_id = project_workflow
+            if self.project is not None and self.project.root == root:
+
+                def mark(p: Project) -> set[str]:
+                    if changed is not None:
+                        p.record_retry(workflow_id, changed[0], changed[1].record())
+                    p.mark_workflow_submitted(workflow_id, spec, "running", keep=kept)
+                    return p.recorded_steps(workflow_id)
+
+                known = self._project_call(mark) or set()
+        followed = self.job_manager.adopt_workflow(job, name, pbc, project_workflow, spec, known)
+        self.refresh_project()
+        self._show_job(followed, name)
+
+    def _retry_workflow(
+        self,
+        local: LocalJob,
+        name: str,
+        pbc: tuple[bool, bool, bool],
+        project_workflow: tuple[Path, str] | None,
+    ) -> None:
+        """Read a stopped workflow and why it failed, then open its settings."""
+        if local.workdir in self._resuming or not isinstance(local, WorkflowJob):
+            return
+        self._resuming.add(local.workdir)
+        self.statusBar().showMessage(f"Reading {name}…")
+
+        def failed(exc: BaseException) -> None:
+            self._resuming.discard(local.workdir)
+            log.error("Cannot retry %s: %s", name, exc)
+            self.statusBar().showMessage(f"{name}: cannot retry: {exc}", 15000)
+
+        def loaded(result: tuple[Workflow, list[tuple[str, Diagnosis]]]) -> None:
+            self.statusBar().clearMessage()
+            workflow, found = result
+            dialog = CalculationSetupDialog(
+                workflow.root.structure,
+                self.config,
+                self,
+                qe_version=workflow.root.qe_version or self._qe_version_text(),
+                library=self.pseudo_library(),
+            )
+            dialog.set_retry(local, workflow, found)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            changed, plan = dialog.workflow_request, dialog.retry_plan
+            if not accepted or changed is None or plan is None or dialog.run_request is None:
+                self._resuming.discard(local.workdir)
+                return
+            _, spec = dialog.run_request
+            config, profile, nodes = self.config, dialog.run_cluster, dialog.run_nodes
+            kept = [n for n in plan.kept if n not in plan.reread]
+            run_in_background(
+                lambda: retry_job(local, changed, config, spec, profile, nodes),
+                lambda job: self._follow_again(
+                    job, name, pbc, project_workflow, kept, (changed, plan)
+                ),
+                failed,
+                self,
+            )
+
+        run_in_background(lambda: (local.workflow(), failures(local)), loaded, failed, self)
 
     def _resume_failed(self, name: str, exc: BaseException) -> None:
         log.error("Cannot resume %s: %s", name, exc)

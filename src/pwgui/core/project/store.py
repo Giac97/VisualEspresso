@@ -954,11 +954,12 @@ class Project:
         steps are queued until they start, except those to ``keep`` (finished before the
         workflow is resumed)."""
         now = _now()
+        job = {**(self.get_workflow(workflow_id).job or {}), "spec": spec_to_dict(spec)}
         with self._conn:
             cur = self._conn.execute(
                 "UPDATE workflows SET status = ?, submitted_at = COALESCE(submitted_at, ?), "
                 "finished_at = NULL, job_json = ? WHERE id = ?",
-                (status, now, json.dumps({"spec": spec_to_dict(spec)}), workflow_id),
+                (status, now, json.dumps(job), workflow_id),
             )
             if cur.rowcount == 0:
                 raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
@@ -968,6 +969,58 @@ class Project:
                 f" AND step NOT IN ({', '.join('?' * len(keep))})",
                 (now, workflow_id, *keep),
             )
+
+    def record_retry(self, workflow_id: str, workflow: Workflow, retry: Mapping[str, Any]) -> None:
+        """The workflow runs again with other settings (core.run.retry): its recipe and its steps
+        become those of ``workflow``, and ``retry`` (``RetryPlan.record()``) joins its history.
+        Steps it no longer has leave the project; their files stay."""
+        from pwgui.core.run.workflow import STEPS_DIR
+
+        record = self.get_workflow(workflow_id)
+        rows = {c.step: c for c in self.workflow_steps(workflow_id)}
+        ends = {
+            s.name: self.add_structure(Structure.from_dict(s.options["structure"]))
+            for s in workflow.steps
+            if s.kind == "final"
+        }
+        job = dict(record.job or {})
+        job["retries"] = [*job.get("retries", []), {"time": _now(), **retry}]
+        names = {s.name for s in workflow.steps}
+        with self._conn:
+            self._conn.execute(
+                "UPDATE workflows SET recipe_json = ?, job_json = ? WHERE id = ?",
+                (json.dumps(workflow.recipe()), json.dumps(job), workflow_id),
+            )
+            for name, row in rows.items():
+                if name not in names:
+                    self._conn.execute("DELETE FROM calculations WHERE id = ?", (row.id,))
+            for step in workflow.steps:
+                root = workflow.root
+                data = root.to_dict() if step.parent is None else {"step": step.to_dict()}
+                structure_id = ends.get(step.name, root.structure.id)
+                if step.name in rows:
+                    self._conn.execute(
+                        "UPDATE calculations SET input_json = ?, structure_id = ? WHERE id = ?",
+                        (json.dumps(data), structure_id, rows[step.name].id),
+                    )
+                    continue
+                self._conn.execute(
+                    "INSERT INTO calculations (id, structure_id, program, label, status, "
+                    "input_json, workdir, qe_version, created_at, workflow_id, step) "
+                    "VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(_uuid.uuid4()),
+                        structure_id,
+                        step.program,
+                        _step_label(record.label, step.name),
+                        json.dumps(data),
+                        str((record.workdir / STEPS_DIR / step.name).relative_to(self.root)),
+                        root.schema.qe_version,
+                        _now(),
+                        workflow_id,
+                        step.name,
+                    ),
+                )
 
     def set_workflow_status(self, workflow_id: str, status: CalcStatus) -> None:
         """Set a workflow's status; steps that had not finished share a final one."""

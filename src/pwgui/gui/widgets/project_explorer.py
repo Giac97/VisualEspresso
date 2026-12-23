@@ -147,6 +147,7 @@ class ProjectExplorer(QWidget):
     workflow_activated = Signal(str)
     workflow_workdir_requested = Signal(str)
     workflow_resume_requested = Signal(str)
+    workflow_retry_requested = Signal(str)
     #: Emitted with ("structure" | "calculation" | "workflow", id) for Rename… and Delete…
     rename_requested = Signal(str, str)
     delete_requested = Signal(str, str)
@@ -393,6 +394,10 @@ class ProjectExplorer(QWidget):
                 "Resume", lambda: self.workflow_resume_requested.emit(workflow_id)
             )
             resume.setToolTip("Run the steps that did not finish; ph.x continues where it stopped")
+            retry = menu.addAction(
+                "Retry with Changes…", lambda: self.workflow_retry_requested.emit(workflow_id)
+            )
+            retry.setToolTip("Change its settings; finished steps they leave alone are kept")
         menu.addSeparator()
         menu.addAction("Rename…", lambda: self.rename_requested.emit("workflow", workflow_id))
         self._delete_workflow_action(menu, workflow_id, "Delete…")

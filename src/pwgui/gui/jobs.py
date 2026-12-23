@@ -57,6 +57,7 @@ from pwgui.core.run.local import (
     collect,
     submit,
 )
+from pwgui.core.run.retry import retry_workflow
 from pwgui.core.run.workflow import (
     STEP_FINAL_STATES,
     StepInfo,
@@ -120,11 +121,28 @@ def _submit_to_cluster(
 def resume_job(local: LocalJob, config: Config) -> WorkflowJob:
     """Continue a stopped workflow (an explicit user action: a cluster login may open). Runs off
     the GUI thread."""
+    _log_in(local)
+    return resume_workflow(local.workdir, config)
+
+
+def retry_job(
+    local: LocalJob,
+    workflow: Workflow,
+    config: Config,
+    spec: RunSpec,
+    profile: ClusterProfile | None = None,
+    nodes: int | None = None,
+) -> WorkflowJob:
+    """Run a changed workflow in place of the stopped one (as :func:`resume_job`)."""
+    _log_in(local)
+    return retry_workflow(local.workdir, workflow, config, spec, profile=profile, nodes=nodes)
+
+
+def _log_in(local: LocalJob) -> None:
     if isinstance(local, RemoteJob):
         connection = Connection(local.profile, askpass=askpass_command())
         if not connection.alive():
             connection.connect()
-    return resume_workflow(local.workdir, config)
 
 
 @dataclass(eq=False)
@@ -986,6 +1004,7 @@ __all__ = [
     "JobManager",
     "JobStatus",
     "resume_job",
+    "retry_job",
     "step_header",
     "step_message",
     "work_directory",

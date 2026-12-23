@@ -739,6 +739,48 @@ def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path
     assert "no workflow in" in err
 
 
+def test_workflow_retry_shows_its_plan_and_runs_with_yes(
+    capsys, data_dir, monkeypatch, fake_qe, tmp_path
+) -> None:
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "nscf")
+    cif = str(data_dir / "structures" / "si-diamond.cif")
+    project = str(tmp_path / "p.pwgui")
+    code, _, err = run(capsys, "run", cif, "--project", project, "--properties", "bands,dos")
+    assert code == 1, err
+    monkeypatch.delenv("PWGUI_FAKE_FAIL")
+    from pwgui.core.project.store import Project
+
+    with Project.open(project) as p:
+        (record,) = p.list_workflows()
+    retry = ("workflow", "retry", record.id[:8], "--project", project)
+    code, out, err = run(capsys, *retry, "--fix", "--option", "nscf_kspacing=0.2")
+    assert code == 0, err
+    assert "nscf: pw.x stopped with an error" in err
+    assert "No setting is known to help" in err
+    assert "Nothing was started" in err
+    assert out.splitlines()[:3] == [
+        "Changed: nscf_kspacing: default → 0.2",
+        "Kept: scf, bands",
+        "Run again: nscf, dos",
+    ]
+    with Project.open(project) as p:
+        assert p.get_workflow(record.id).status == "failed"
+    code, out, err = run(capsys, *retry, "--set", "electrons.mixing_beta=0.3", "--yes", "--np", "2")
+    assert code == 0, err
+    assert "electrons.mixing_beta: default → 0.3; MPI processes: 1 → 2" in out
+    assert "Kept: none" in out
+    assert "workflow done" in out
+    with Project.open(project) as p:
+        assert p.get_workflow(record.id).status == "finished"
+    code, out, _ = run(capsys, "workflow", "show", record.id[:8], "--project", project)
+    assert "attempt 2: electrons.mixing_beta: default → 0.3" in out
+    code, _, err = run(capsys, *retry, "--option", "nonsense=1")
+    assert code != 0
+    assert "No setting is called" in err
+
+
 def test_export_properties_writes_workflow_deck(capsys, data_dir, monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     cif = data_dir / "structures" / "si-diamond.cif"

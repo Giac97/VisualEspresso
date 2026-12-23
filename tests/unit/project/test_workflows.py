@@ -2,6 +2,7 @@
 """Workflows in projects (M2 WP4): one calculation per step, recording from the job file,
 deletion as a unit, and migration 3."""
 
+import dataclasses
 import json
 import shutil
 import sqlite3
@@ -158,6 +159,50 @@ def test_failed_step_and_skipped_descendants(lib, cfg, tmp_path, monkeypatch) ->
         }
         assert "nscf" in steps["dos"].results["summary"]
         assert "Error in routine fake" in steps["nscf"].results["summary"]
+
+
+@posix
+def test_a_retry_with_other_settings_is_recorded(lib, cfg, tmp_path, monkeypatch) -> None:
+    from pwgui.core.run.retry import retry_plan, retry_workflow
+    from pwgui.core.run.workflow import attach_workflow
+    from pwgui.core.workflow.recipes import plan_from_options
+    from pwgui.core.workflow.revise import rebuild, with_setting, workflow_options
+
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "nscf")
+    with Project.create(tmp_path / "p") as p:
+        wf_id = run_in(p, plan_workflow(si_calc(lib), ["bands", "dos"], name="Si"), cfg)
+        p.sync_jobs()
+        monkeypatch.delenv("PWGUI_FAKE_FAIL")
+        ids = {c.step: c.id for c in p.workflow_steps(wf_id)}
+        job = attach_workflow(p.workflow_dir(wf_id))
+        old = job.workflow()
+        options = with_setting(workflow_options(old)[0], "nscf_kspacing=0.2")
+        options = dataclasses.replace(options, properties=("bands", "pdos"))
+        changed = plan_from_options(rebuild(old.root, options), options)
+        plan = retry_plan(job, changed)
+        retry_workflow(job.workdir, changed, cfg).wait(timeout_s=30)
+        p.record_retry(wf_id, changed, plan.record())
+        p.mark_workflow_submitted(wf_id, RunSpec(), "running", keep=plan.kept)
+        steps = {c.step: c for c in p.workflow_steps(wf_id)}
+        assert list(steps) == ["scf", "bands", "nscf", "pdos"]
+        assert {s: c.status for s, c in steps.items()} == {
+            "scf": "finished",
+            "bands": "finished",
+            "nscf": "queued",
+            "pdos": "queued",
+        }
+        assert {s: steps[s].id for s in ("scf", "bands", "nscf")} == {
+            s: ids[s] for s in ("scf", "bands", "nscf")
+        }
+        p.sync_jobs()
+        assert {c.status for c in p.workflow_steps(wf_id)} == {"finished"}
+        record = p.get_workflow(wf_id)
+        assert record.status == "finished"
+        (retry,) = record.job["retries"]
+        assert retry["changes"] == ["nscf_kspacing: default → 0.2"]
+        assert retry["removed"] == ["dos"]
+        loaded = p.load_workflow(wf_id, lib)
+        assert [s.to_dict() for s in loaded.steps] == [s.to_dict() for s in changed.steps]
 
 
 @posix

@@ -215,7 +215,7 @@ def plan_workflow(
     if "mobility" in wanted:
         steps += _coupling_nscf_steps(scf, calc, post)
     if wanted_phonons:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
-        ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_asr")
+        ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_mixing", "phonon_asr")
         band = {**ph, **_pick(post_options, "path_density", "path")}
         dos = {
             **ph,
@@ -230,9 +230,8 @@ def plan_workflow(
     if "mobility" in wanted:
         steps += _mobility_steps(calc, post)
     if "vibrations" in wanted:
-        steps.append(
-            Step("vib", "ph", scf, {**_pick(post_options, "phonon_tr2"), "vibrations": True})
-        )
+        scf_options = _pick(post_options, "phonon_tr2", "phonon_mixing")
+        steps.append(Step("vib", "ph", scf, {**scf_options, "vibrations": True}))
     return Workflow(label, calc, tuple(steps))
 
 
