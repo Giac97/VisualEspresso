@@ -178,6 +178,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "transport": "Seebeck coefficient, σ/τ and κe/τ against μ and T (BoltzTraP2, constant τ)",
     "phonons": "Phonon dispersion, DOS and harmonic free energy by DFPT (ph.x)",
     "vibrations": "Vibrations and infrared spectrum of a molecule by DFPT (ph.x, Γ only)",
+    "gw": "Quasiparticle gap and bands, G₀W₀ (Yambo, norm-conserving, insulators)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -1244,6 +1245,49 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.w90_form = form
+        gw_box = QGroupBox("Quasiparticle energies (GW)")
+        column = QVBoxLayout(gw_box)
+        self._property_check(column, "gw")
+        form = QFormLayout()
+        self.gw_kspacing = _dspin(0.05, 2.0, defaults.gw_kspacing, 0.05, 2, self)
+        self.gw_kspacing.setToolTip("Spacing of the k- and q-mesh (Å⁻¹, with 2π).")
+        self._field(form, "k-spacing (Å⁻¹)", self.gw_kspacing, "gw.kspacing")
+        self.gw_nbnd = _ispin(0, 100000, 0, self)
+        self.gw_nbnd.setSpecialValueText("Automatic")
+        self.gw_nbnd.setToolTip(
+            "Bands in the screening and the self-energy, empty ones included. Automatic: the "
+            "states up to about 80 eV for free electrons in this cell."
+        )
+        self._field(form, "Bands", self.gw_nbnd, "gw.nbnd")
+        self.gw_block = _dspin(0.5, 500.0, defaults.gw_block_ry, 1.0, 1, self)
+        self.gw_block.setToolTip("Cutoff of the dielectric matrix (Yambo's NGsBlkXp).")
+        self._field(form, "Dielectric matrix (Ry)", self.gw_block, "gw.block")
+        self.gw_valence = _ispin(1, 1000, defaults.gw_valence, self)
+        self._field(form, "Valence bands to correct", self.gw_valence, "gw.range")
+        self.gw_conduction = _ispin(1, 1000, defaults.gw_conduction, self)
+        self._field(form, "Conduction bands to correct", self.gw_conduction)
+        self.gw_terminator = QCheckBox("Terminator for the empty-band sums", self)
+        self.gw_terminator.setToolTip(
+            "Bruneval–Gonze: the missing empty states count as one level, so fewer bands do."
+        )
+        self.gw_terminator.setChecked(defaults.gw_terminator)
+        self._field(form, "", self.gw_terminator)
+        self.gw_check = QCheckBox("Check the convergence of the gap", self)
+        self.gw_check.setToolTip(
+            "Four more runs with 50 and 75 % of the bands and of the matrix's cutoff."
+        )
+        self.gw_check.setChecked(defaults.gw_check)
+        self._field(form, "", self.gw_check)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "One-shot G₀W₀ with a plasmon-pole model on an LDA or GGA calculation. The gap "
+                "depends on the k-mesh, the bands and the matrix together: converge all three "
+                "before you trust 0.1 eV. Yambo is a separate program with its own MPI library "
+                "(Preferences → Codes)."
+            )
+        )
+        self.gw_form = form
         return self._page(
             bands,
             dos,
@@ -1256,6 +1300,7 @@ class CalculationSetupDialog(QDialog):
             transport,
             phonons,
             tddfpt,
+            gw_box,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1729,7 +1774,7 @@ class CalculationSetupDialog(QDialog):
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
         for form, props in (
-            (self.bands_form, ("bands", "phonons")),  # they share the path
+            (self.bands_form, ("bands", "phonons", "gw")),  # they share the path
             (self.ph_form, ("phonons", "vibrations")),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
@@ -1738,6 +1783,7 @@ class CalculationSetupDialog(QDialog):
             (self.optics_form, ("optics",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
+            (self.gw_form, ("gw",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1868,6 +1914,13 @@ class CalculationSetupDialog(QDialog):
             phonon_dos_qspacing=self.ph_dos_qspacing.value(),
             phonon_tr2=float(self.ph_tr2.currentData()),
             phonon_asr=self.ph_asr.currentData(),
+            gw_kspacing=self.gw_kspacing.value(),
+            gw_nbnd=self.gw_nbnd.value() or None,
+            gw_block_ry=self.gw_block.value(),
+            gw_valence=self.gw_valence.value(),
+            gw_conduction=self.gw_conduction.value(),
+            gw_terminator=self.gw_terminator.isChecked(),
+            gw_check=self.gw_check.isChecked(),
             transport_kspacing=self.tr_kspacing.value(),
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
@@ -2109,6 +2162,13 @@ class CalculationSetupDialog(QDialog):
             self.ph_tr2.addItem(f"{post.phonon_tr2:g}", post.phonon_tr2)
         self._select(self.ph_tr2, post.phonon_tr2)
         self._select(self.ph_asr, post.phonon_asr)
+        self.gw_kspacing.setValue(post.gw_kspacing)
+        self.gw_nbnd.setValue(post.gw_nbnd or 0)
+        self.gw_block.setValue(post.gw_block_ry)
+        self.gw_valence.setValue(post.gw_valence)
+        self.gw_conduction.setValue(post.gw_conduction)
+        self.gw_terminator.setChecked(post.gw_terminator)
+        self.gw_check.setChecked(post.gw_check)
         self.tr_kspacing.setValue(post.transport_kspacing)
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)

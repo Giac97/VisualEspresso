@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) done, Environ, Yambo and EPW to come
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) and WP7 (Yambo GW) done, then Yambo BSE, EPW and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -39,12 +39,14 @@ pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzT
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
+pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
-                                   # `-m wannier90|bader|boltztrap2` select tests that need those codes (each skips without its program)
+                                   # `-m wannier90|bader|boltztrap2|yambo` select tests that need those codes (each skips without its program;
+                                   # Yambo's environment: PWGUI_TEST_YAMBO=<bin dir>)
 pwgui cluster connect NAME; PWGUI_TEST_CLUSTER=NAME PWGUI_TEST_PSEUDO_DIR=DIR pytest -m cluster   # M4 acceptance on a real Slurm cluster (interactive login, minutes to hours)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format
@@ -274,6 +276,20 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   high-spin.
 - GUI document `gui/documents/neb.py` (one of `STUDY_DOCUMENTS`; owns a 3D view: dispose it);
   tests read `profile_plot`, `error_plot`, `table` and `view`.
+
+## Quasiparticle energies (`core/qe/gw.py`, M6 WP7)
+- Property `gw` = SCF → `gwnscf` (irreducible mesh, `force_symmorphic`: p2y refuses fractional
+  translations) → `p2y` → `yinit` (yambo without an input: a GW run without the setup stops
+  silently) → `gw`, plus `gwbands` (pw.x path) and with `gw_check` `gwb50/75`, `gwg50/75`.
+- **p2y and yambo exit 0 on every error.** Success is in the newest log or report
+  (`Program` markers); `gw.error_message` reads the `[ERROR]` lines.
+- **Yambo has its own MPI library:** always `Config.launcher_for(program)`, never `cfg.mpirun`.
+  QE's launcher would start N serial copies that all "succeed".
+- Bands along the path = pw.x's bands + `interpolate_corrections`; never ypp's whole bands.
+- Yambo rounds the dielectric matrix to whole G-shells: compare `block_size`, not Ry.
+  `VXCRLvcs` stays at `ecutrho`. A resumed run writes `o-gw.qp_01`: `gw.newest`.
+- GUI document `gui/documents/gw.py` (no 3D view): tests read `band_plot`, `correction_plot`,
+  `gap_table`, `check_table`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

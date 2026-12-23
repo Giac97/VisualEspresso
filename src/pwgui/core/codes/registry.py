@@ -53,6 +53,9 @@ class Code:
     #: arguments that make the first executable print its version; None: QE's banner (the
     #: program reads an empty input); () : not probed (the version is not known yet)
     probe_args: tuple[str, ...] | None = None
+    #: built with an MPI library of its own: runs with ``codes.<name>.mpirun``, or the launcher
+    #: next to its programs (another MPI's launcher starts N independent copies)
+    own_mpi: bool = False
     version_pattern: str = ""  # regex whose group 1 is the version, in the probe's output
 
     @property
@@ -124,6 +127,19 @@ CODES: Mapping[str, Code] = {
             "BoltzTraP2 (the btp2 command), e.g. 'pip install BoltzTraP2'",
             probe_args=(),
         ),
+        Code(
+            "yambo",
+            "Yambo",
+            ("yambo", "p2y"),
+            "https://www.yambo-code.eu",
+            "GPL-2.0",
+            "D. Sangalli et al., J. Phys.: Condens. Matter 31, 325902 (2019)",
+            "Yambo 5.x (yambo, p2y), e.g. 'conda create -n yambo -c conda-forge yambo' (its own "
+            "environment)",
+            probe_args=("-version",),
+            own_mpi=True,
+            version_pattern=r"Ver\.\s*(\S+)",
+        ),
     )
 }
 
@@ -162,6 +178,25 @@ PROGRAMS: Mapping[str, Program] = {
             mpi=False,
             input_flag=None,
             done_marker="NUMBER OF ELECTRONS",
+            fail_files=(),
+        ),
+        # Yambo 5.3 (M6 WP7): p2y and yambo exit with 0 on errors and print nothing in parallel;
+        # success is the last section of their reports (a resumed run's report ends in _01)
+        Program(
+            "p2y",
+            "yambo",
+            mpi=False,
+            input_flag=None,
+            done_marker="P2Y completed",
+            log="l_p2y*",
+            fail_files=(),
+        ),
+        Program(
+            "yambo",
+            "yambo",
+            input_flag=None,
+            done_marker="Game Over",
+            log="r[-_]*",
             fail_files=(),
         ),
         Program(

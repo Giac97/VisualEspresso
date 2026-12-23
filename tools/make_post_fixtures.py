@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import io
+import platform
 import shutil
 import subprocess
 import sys
@@ -99,9 +100,14 @@ KEEP = (
     "pwgui.path",
     "pwgui.dat",
     "pwgui.int",
+    # Yambo (si-gw): the quasiparticle tables and the reports that mark success
+    "l_p2y",
+    "r_setup",
+    "r-gw_*",
+    "o-gw.qp",
 )
 #: steps whose XML is kept
-KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final")
+KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands")
 
 
 def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
@@ -292,6 +298,27 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["transport"], post, name="Si")
 
+    def si_gw() -> Workflow:
+        # Yambo G0W0 on a 3x3x3 mesh with the convergence check: too coarse in everything, but
+        # every file of a real run (needs --yambo)
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(
+            path_density=8.0,
+            gw_kspacing=0.7,
+            gw_nbnd=14,
+            gw_block_ry=3.0,
+            gw_rim_points=20000,
+            gw_check=True,
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_workflow(calc, ["gw"], post, name="Si")
+
     def si_phonons() -> Workflow:
         # DFPT on a 2x2x2 q-mesh: norm-conserving, small cutoff; frequencies within a few cm-1
         s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
@@ -353,6 +380,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "h3-neb": h3_neb,
         "h2o-vibrations": h2o_vibrations,
         "si-phonons": si_phonons,
+        "si-gw": si_gw,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
@@ -403,7 +431,10 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
             if step.name in KEEP_XML:
                 paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
             for path in sorted(paths):
-                kept[str(path.relative_to(deck))] = path.read_bytes()
+                data = path.read_bytes()
+                if step.kind in ("p2y", "yinit", "gw"):  # Yambo signs its files with the host
+                    data = data.replace(platform.node().split(".")[0].encode(), b"host")
+                kept[str(path.relative_to(deck))] = data
         return kept
 
 
@@ -425,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pseudo_dir", type=Path)
     parser.add_argument("--mpirun", help="MPI launcher; default: serial")
+    parser.add_argument("--yambo", type=Path, help="Yambo's bin directory (si-gw)")
     parser.add_argument("--np", type=int, default=2)
     parser.add_argument("--out", type=Path, default=ROOT / "tests" / "data" / "qe" / "post")
     parser.add_argument("--only", nargs="*", help="case names (default: all)")
@@ -435,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     lib = PseudoLibrary([args.pseudo_dir])
     lib.refresh()
-    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=args.mpirun)
+    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=args.mpirun, yambo_bin_dir=args.yambo)
     spec = RunSpec(nprocs=args.np if args.mpirun else 1)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, make in cases(lib).items():

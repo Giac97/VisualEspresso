@@ -17,6 +17,9 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
   (``wannier90.x -pp``) → ``pw2wan`` (``pw2wannier90.x``) → ``w90`` (``wannier90.x``): maximally
   localized Wannier functions from SCDM projections and the interpolated bands (M5 WP7,
   core.qe.wannier);
+- ``gw``: SCF → ``gwnscf`` (irreducible mesh, many empty bands) → ``p2y`` → ``yinit`` (Yambo's
+  setup) → ``gw`` (``yambo``, G0W0 quasiparticle energies), and ``gwbands``, the DFT bands along
+  the path that the interpolated corrections are added to (M6 WP7, core.qe.gw);
 - ``phonons``: SCF → ``ph.x`` on a q-mesh → ``q2r.x`` → ``matdyn.x`` twice, for the dispersion
   and the DOS (M6 WP1, core.qe.phonon). The root converges tightly (``phonon_root``).
 - ``vibrations`` (molecules): SCF → ``ph.x`` at Γ (M6 WP3, core.qe.vibrations).
@@ -25,16 +28,18 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 from __future__ import annotations
 
 import dataclasses
+import posixpath
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from pwgui.core.qe import wannier
+from pwgui.core.qe import gw, wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
+from pwgui.core.qe.kpath import kpath_issues
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.phonon import phonon_root
 from pwgui.core.qe.phonon import unsupported as phonons_unsupported
-from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.transport import (
     dft_directory,
     integrate_arguments,
@@ -199,6 +204,8 @@ def plan_workflow(
                 {"q_spacing": post.hp_q_spacing, "conv_thr_chi": post.hp_conv_thr_chi},
             )
         )
+    if "gw" in wanted:
+        steps += _gw_steps(scf, calc, post)
     if "phonons" in wanted:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
         ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_asr")
         band = {**ph, **_pick(post_options, "path_density", "path")}
@@ -230,6 +237,8 @@ def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "")
 
 def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
+    if step.kind in ("p2y", "yinit", "gw") or step.options.get("gw"):
+        return ("gw",)
     if step.kind == "bands":
         return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
     if step.kind in ("btp2i", "btp2t") or (step.kind == "nscf" and step.options.get("transport")):
@@ -304,6 +313,9 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
             + ", ".join(f"{k} is {t}" for k, t in sorted(ultrasoft.items()))
             + ". Choose ONCV or PseudoDojo files."
         )
+    blockers = [i for i in gw.gw_issues(calc, PostOptions()) if i.code in _GW_BLOCKERS]
+    if blockers:
+        out["gw"] = blockers[0].message
     if (blocked := phonons_unsupported(calc)) is not None:
         out["phonons"] = blocked.message
     if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
@@ -341,6 +353,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
     "phonons": ("pw.x", "ph.x", "q2r.x", "matdyn.x"),
     "vibrations": ("pw.x", "ph.x"),
+    "gw": ("pw.x", "p2y", "yambo"),
 }
 
 
@@ -384,6 +397,9 @@ ALIASES: Mapping[str, Property] = {
     "phonon": "phonons",
     "ph": "phonons",
     "dfpt": "phonons",
+    "g0w0": "gw",
+    "yambo": "gw",
+    "quasiparticle": "gw",
     "vibration": "vibrations",
     "vib": "vibrations",
     "ir": "vibrations",
@@ -441,6 +457,55 @@ def _bader_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]
     steps.append(
         Step("bader", "bader", "bader_valence", {**common, **extra, "arguments": list(arguments)})
     )
+    return steps
+
+
+#: what no GW setting can change (core.qe.gw.gw_issues)
+_GW_BLOCKERS = frozenset(
+    f"gw.{c}" for c in ("uspp", "spin", "functional", "hubbard", "metal", "periodic", "slab_axis")
+)
+
+
+def _gw_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """The nscf run, Yambo's preparation, the DFT bands along the path, the GW run and, if asked
+    for, the cheaper runs of the convergence check."""
+    options = {
+        f.name: getattr(post, f.name)
+        for f in dataclasses.fields(post)
+        if f.name.startswith("gw_") and getattr(post, f.name) is not None
+    }
+    options["gw"] = True
+    outdir = str(calc.get("control", "outdir", DEFAULT_OUTDIR))
+    prefix = str(calc.get("control", "prefix", DEFAULT_PREFIX))
+    save = posixpath.normpath(posixpath.join("..", "gwnscf", outdir, f"{prefix}.save"))
+    run = ["-I", "../p2y", "-F", "yambo.in", "-J", gw.JOB]
+    band_options = {"path_density": post.path_density, "path": post.path}
+    steps = [
+        Step("gwnscf", "nscf", scf, dict(options)),
+        Step("p2y", "p2y", "gwnscf", {**options, "arguments": ["-I", save]}),
+        Step("yinit", "yinit", "p2y", {**options, "arguments": ["-I", "../p2y"]}),
+    ]
+    if not kpath_issues(calc.structure):
+        steps.append(
+            Step("gwbands", "bands", scf, {**options, **_pick(band_options, *band_options)})
+        )
+    steps.append(Step("gw", "gw", "yinit", {**options, "arguments": run}))
+    if post.gw_check:
+        steps += [
+            Step(
+                point.name,
+                "gw",
+                "yinit",
+                {
+                    **options,
+                    "check": point.parameter,
+                    "check_bands": point.bands,
+                    "check_block_ry": point.block_ry,
+                    "arguments": run,
+                },
+            )
+            for point in gw.check_points(calc, post)
+        ]
     return steps
 
 

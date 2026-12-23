@@ -48,6 +48,7 @@ def runtime_config(job: Mapping[str, Any]) -> Config:
         wannier90_bin_dir=None,
         bader_bin_dir=None,
         boltztrap2_bin_dir=None,
+        yambo_mpirun=program,  # the cluster's launcher, whatever lies next to yambo there
     )
 
 

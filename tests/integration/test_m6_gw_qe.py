@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""G0W0 of Si with the real pw.x and Yambo (M6 WP7), on 2 ranks when a launcher is given.
+
+Needs ``Si.pz-vbc.UPF`` (tools/fetch_test_pseudos.py) in PWGUI_TEST_PSEUDO_DIR and Yambo:
+PWGUI_TEST_YAMBO is its bin directory (its own environment, with its own mpirun), else PATH.
+The settings are coarse; the numbers are pinned from the first run (QE 7.5, Yambo 5.3.0).
+"""
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from ase.build import bulk
+
+from pwgui.config import Config
+from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.pseudos import PseudoLibrary
+from pwgui.core.run.local import RunSpec
+from pwgui.core.run.workflow import check_workflow, submit_workflow
+from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.gw_data import load_gw
+from pwgui.core.workflow.recipes import plan_workflow
+
+pytestmark = [pytest.mark.qe, pytest.mark.yambo]
+SI = "Si.pz-vbc.UPF"
+
+
+@pytest.fixture
+def config() -> Config:
+    pw, pseudos = shutil.which("pw.x"), os.environ.get("PWGUI_TEST_PSEUDO_DIR")
+    own = os.environ.get("PWGUI_TEST_YAMBO")
+    cfg = Config(
+        qe_bin_dir=Path(pw).parent if pw else None,
+        mpirun=os.environ.get("PWGUI_TEST_MPIRUN"),
+        yambo_bin_dir=Path(own) if own else None,
+    )
+    if pw is None or not pseudos or not (Path(pseudos) / SI).is_file():
+        pytest.skip(f"needs pw.x and {SI} in PWGUI_TEST_PSEUDO_DIR")
+    if cfg.find_executable("yambo") is None or cfg.find_executable("p2y") is None:
+        pytest.skip("needs yambo and p2y (PWGUI_TEST_YAMBO)")
+    return cfg
+
+
+def test_silicon_gap(config, tmp_path) -> None:
+    lib = PseudoLibrary([Path(os.environ["PWGUI_TEST_PSEUDO_DIR"])])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.43), label="Si")
+    options = CalcOptions(
+        occupations="fixed",
+        kspacing=0.5,
+        overrides={"system": {"ecutwfc": 16.0, "ecutrho": 64.0}},
+    )
+    post = PostOptions(
+        path_density=5.0, gw_kspacing=0.7, gw_nbnd=14, gw_block_ry=3.0, gw_rim_points=20000
+    )
+    wf = plan_workflow(build_pw(s, {"Si": lib.get(SI)}, options), ["gw"], post)
+    ranks = 2 if config.mpirun else 1
+    job = submit_workflow(wf, tmp_path / "wf", config, RunSpec(nprocs=ranks))
+    assert job.wait(timeout_s=600) == "done", job.info()
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    assert check.outcomes["gw"].analysis is not None
+    data = load_gw(tmp_path / "wf")
+    assert not data.notes
+    assert data.bands is not None
+    # one run on N ranks, not N copies of a serial run (another MPI's launcher)
+    report = next((tmp_path / "wf" / "steps" / "gw").glob("r-gw*")).read_text()
+    assert f"MPI Cores           :  {ranks}" in report or ranks == 1
+    assert data.qp_gap.gap_ev - data.dft_gap.gap_ev > 0.3  # the gap opens
+    assert data.bands.qp_gap.direct_ev == pytest.approx(data.qp_gap.direct_ev, abs=0.02)
+    print(data.dft_gap, data.qp_gap, data.bands.qp_gap)

@@ -217,6 +217,7 @@ class PreferencesDialog(QDialog):
         column.addWidget(self.code_details)
         form = QFormLayout()
         self.code_dirs: dict[str, QLineEdit] = {}
+        self.code_launchers: dict[str, QLineEdit] = {}  # codes with an MPI library of their own
         for c in CODES.values():
             if c.name == "qe":
                 continue
@@ -226,6 +227,17 @@ class PreferencesDialog(QDialog):
             edit.editingFinished.connect(self.refresh_codes)
             self.code_dirs[c.name] = edit
             form.addRow(f"{c.title} directory", _path_row(edit, True, self))
+            if c.own_mpi:
+                launcher = QLineEdit(config.get(f"codes.{c.name}.mpirun"))
+                launcher.setPlaceholderText(f"Empty: the mpirun next to {c.executables[0]}")
+                launcher.setAccessibleName(f"{c.title} MPI launcher")
+                launcher.setToolTip(
+                    f"The mpirun of the MPI library {c.title} was built with. Another "
+                    "library's launcher starts independent copies of it."
+                )
+                launcher.editingFinished.connect(self.refresh_codes)
+                self.code_launchers[c.name] = launcher
+                form.addRow(f"{c.title} MPI launcher", _path_row(launcher, False, self))
         column.addLayout(form)
         row = QHBoxLayout()
         self.codes_check = QPushButton("Check Versions")
@@ -349,6 +361,8 @@ class PreferencesDialog(QDialog):
         cfg = cfg.with_value("run.max_parallel", str(self.max_parallel.value()))
         for name, edit in getattr(self, "code_dirs", {}).items():
             cfg = cfg.with_value(CODES[name].config_key, edit.text())
+        for name, edit in getattr(self, "code_launchers", {}).items():
+            cfg = cfg.with_value(f"codes.{name}.mpirun", edit.text())
         edited = self.clusters_page.profiles()
         for name in set(cfg.clusters) - set(edited):
             cfg = cfg.without_cluster(name)

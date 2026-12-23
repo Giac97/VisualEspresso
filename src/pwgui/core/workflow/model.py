@@ -53,6 +53,9 @@ StepKind = Literal[
     "ph",
     "q2r",
     "matdyn",
+    "p2y",
+    "yinit",
+    "gw",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -90,6 +93,11 @@ PROGRAMS: Mapping[StepKind, str] = {
     "ph": "ph.x",
     "q2r": "q2r.x",
     "matdyn": "matdyn.x",
+    # GW (M6 WP7): p2y converts an nscf run into Yambo's SAVE directory, yambo without an input
+    # completes it (its setup), then runs read it in place
+    "p2y": "p2y",
+    "yinit": "yambo",
+    "gw": "yambo",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
@@ -125,7 +133,7 @@ class Step:
             return ("-pp", WANNIER_SEEDNAME)
         if self.kind == "w90":
             return (WANNIER_SEEDNAME,)
-        if self.kind in ("bader", "btp2i", "btp2t"):
+        if self.kind in ("bader", "btp2i", "btp2t", "p2y", "yinit", "gw"):
             return tuple(str(a) for a in self.options.get("arguments", ()))
         return ()
 

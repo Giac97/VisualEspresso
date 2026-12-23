@@ -4,6 +4,7 @@
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -177,3 +178,51 @@ def test_success_follows_each_programs_convention(fake_qe, tmp_path) -> None:
     assert final_state(qe, 1, "dos.out", "dos.x") == "failed"
     (qe / "CRASH").write_text("error\n")
     assert final_state(qe, 0, "dos.out", "dos.x") == "failed"
+
+
+def test_a_code_with_its_own_mpi_gets_its_own_launcher(fake_qe, tmp_path) -> None:
+    """QE's launcher would start N independent copies of a Yambo built with another MPI."""
+    own = tmp_path / "yambo" / "bin"
+    for name in ("yambo", "p2y", "mpirun"):
+        executable(own / name)
+    qe = Config(qe_bin_dir=fake_qe, mpirun="/qe/mpirun", mpirun_args=("--bind-to", "none"))
+    cfg = replace(qe, yambo_bin_dir=own)
+    two = RunSpec(nprocs=2, npool=2)
+    assert build_command(cfg, "yambo", two, "yambo.in", ("-I", "../p2y")) == [
+        str(own / "mpirun"), "-np", "2", str(own / "yambo"), "-I", "../p2y",
+    ]  # fmt: skip
+    assert build_command(cfg, "p2y", two)[0] == str(own / "p2y")  # serial
+    assert build_command(cfg, "pw.x", two)[:3] == ["/qe/mpirun", "--bind-to", "none"]
+    # an explicit launcher wins; it gets QE's arguments only if it is QE's launcher
+    explicit = replace(cfg, yambo_mpirun="/other/mpirun")
+    assert explicit.launcher_for("yambo") == ("/other/mpirun",)
+    assert replace(cfg, yambo_mpirun="/qe/mpirun").launcher_for("yambo") == (
+        "/qe/mpirun", "--bind-to", "none",
+    )  # fmt: skip
+    # without a launcher of its own: QE's (e.g. both built with the system's MPI)
+    (own / "mpirun").unlink()
+    assert cfg.launcher_for("yambo") == cfg.launcher_for("pw.x")
+    assert replace(cfg, mpirun=None).launcher_for("yambo") is None
+
+
+def test_yambo_launcher_is_saved(isolated_config) -> None:
+    cfg = Config.load_file().with_value("codes.yambo.mpirun", "/opt/yambo/bin/mpirun")
+    cfg.save()
+    assert cfg.source.read_text().count("[codes.yambo]") == 1
+    assert Config.load_file().yambo_mpirun == "/opt/yambo/bin/mpirun"
+
+
+def test_yambo_version_and_success(fake_qe, tmp_path) -> None:
+    found = probe_version("yambo", fake_qe / "yambo")
+    assert found is not None
+    assert found.version == "5.3.0"
+    # exit status 0 says nothing: only the report of the newest run does
+    assert final_state(tmp_path, 0, "yambo.out", "yambo") == "failed"
+    (tmp_path / "r-gw_x").write_text("[10] Game Over & Game summary\n")
+    assert final_state(tmp_path, 0, "yambo.out", "yambo") == "done"
+    newer = tmp_path / "r-gw_x_01"
+    newer.write_text("[03] stopped here\n")
+    os.utime(tmp_path / "r-gw_x", (1, 1))
+    assert final_state(tmp_path, 0, "yambo.out", "yambo") == "failed"
+    (tmp_path / "l_p2y").write_text("[ERROR] Non-symmorphic\n")
+    assert final_state(tmp_path, 0, "p2y.out", "p2y") == "failed"

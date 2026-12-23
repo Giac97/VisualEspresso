@@ -140,10 +140,11 @@ def build_command(
         raise RunError(missing_message(cfg, exe))
     nprocs = spec.nprocs if rules.mpi else 1
     command: list[str] = []
-    if nprocs > 1 and cfg.mpirun:
-        command += [cfg.mpirun, *cfg.mpirun_args, cfg.mpirun_flag, str(nprocs)]
+    launcher = cfg.launcher_for(exe) if nprocs > 1 else None
+    if launcher is not None:
+        command += [*launcher, cfg.mpirun_flag, str(nprocs)]
     command.append(str(path))
-    if rules.pools and spec.npool and spec.npool > 1 and nprocs > 1 and cfg.mpirun:
+    if rules.pools and spec.npool and spec.npool > 1 and launcher is not None:
         command += ["-nk", str(spec.npool)]
     if rules.code == "qe":  # extra arguments are QE command-line options (-ndiag, …)
         command += spec.extra_args

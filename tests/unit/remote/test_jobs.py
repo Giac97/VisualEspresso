@@ -411,6 +411,7 @@ def test_runtime_config_and_command_resolution(tmp_path, fake_qe) -> None:
     assert cfg.wannier90_bin_dir is None
     assert cfg.bader_bin_dir is None
     assert cfg.boltztrap2_bin_dir is None
+    assert cfg.launcher_for("yambo") == cfg.launcher_for("pw.x")  # srun, whatever lies next to it
 
     spec = RunSpec(nprocs=4, npool=2, extra_args=("-ndiag", "2"))
     assert resolve_command(job, "pw.x", spec) == [

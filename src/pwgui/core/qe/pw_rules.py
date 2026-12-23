@@ -50,6 +50,19 @@ def hybrid_parent(input_dft: str) -> str | None:
     return HYBRID_PARENTS.get(input_dft.strip().upper())
 
 
+def functional_kind(name: str) -> str:
+    """``semilocal`` (LDA, GGA), ``hybrid``, ``meta-GGA`` or ``van der Waals`` (nonlocal
+    correlation) for an ``input_dft`` or a pseudopotential's functional."""
+    text = name.upper().replace("-", "").replace("_", "")
+    if is_hybrid(name):
+        return "hybrid"
+    if any(x in text for x in ("SCAN", "TPSS", "M06L", "TB09", "MGGA")):
+        return "meta-GGA"
+    if any(x in text for x in ("VDW", "RVV10", "VV10")):
+        return "van der Waals"
+    return "semilocal"
+
+
 def is_hybrid(input_dft: str) -> bool:
     """True for the hybrid functionals of :data:`HYBRID_PARENTS`."""
     return hybrid_parent(input_dft) is not None

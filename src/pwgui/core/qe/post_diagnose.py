@@ -95,6 +95,29 @@ def _neb_stop(run: RunResult) -> Diagnosis | None:
     return None
 
 
+def _yambo_error(run: RunResult) -> Diagnosis | None:
+    """p2y and yambo exit with 0 on errors and say why only in their logs."""
+    from pwgui.core.qe.gw import error_message
+
+    if run.stdout_path.name not in ("p2y.out", "yambo.out"):
+        return None
+    message = error_message(run.stdout_path.parent)
+    if message is None:
+        return None
+    if "symmorphic" in message:
+        return Diagnosis(
+            "gw.symmorphic",
+            f"p2y refuses the nscf run's symmetries ({message}).",
+            "Run the nscf calculation with force_symmorphic = .true. (PWGui sets it).",
+        )
+    return Diagnosis(
+        "gw.yambo",
+        f"Yambo stopped: {message}.",
+        "See the report (r-gw…) and the log (l-gw…, or LOG/) in the step's directory. Errors "
+        "about the parallel distribution need fewer MPI processes.",
+    )
+
+
 def diagnose_post(run: RunResult) -> list[Diagnosis]:
     """Diagnoses of a failed dos.x/projwfc.x/pp.x run (empty when nothing matches or it
     succeeded; its summary still carries the crash message)."""
@@ -105,6 +128,8 @@ def diagnose_post(run: RunResult) -> list[Diagnosis]:
         if needle in text:
             return [Diagnosis(code, f"{explanation} ({text.strip()})", suggestion)]
     if (stop := _neb_stop(run)) is not None:
+        return [stop]
+    if (stop := _yambo_error(run)) is not None:
         return [stop]
     if _phonon_not_converged(run):
         return [

@@ -150,6 +150,8 @@ def load_electronic(workdir: str | Path, name: str = "") -> ElectronicData:
         kind = _KINDS.get(step.kind)
         if kind is None or kind in found:
             continue
+        if step.options.get("gw") or step.options.get("wannier_compare"):
+            continue  # another property's bands, shown with it
         state = states.get(step.name, "pending")
         if state != "done":
             notes.append(f"Step {step.name} ({step.program}): {state.replace('_', ' ')}.")

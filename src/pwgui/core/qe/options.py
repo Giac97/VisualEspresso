@@ -75,6 +75,7 @@ Property = Literal[
     "transport",
     "phonons",
     "vibrations",
+    "gw",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -234,6 +235,17 @@ class PostOptions:
     phonon_asr: Literal["crystal", "simple", "no"] = "crystal"
     phonon_dos_qspacing: float = 0.1  # Å⁻¹ incl. 2π
     phonon_dos_step_cm1: float = 1.0
+    #: quasiparticle energies (core.qe.gw, Yambo G0W0): the nscf mesh and bands, the size of the
+    #: dielectric matrix, the bands to correct and the terminator of the empty-state sums
+    gw_kspacing: float = 0.4  # Å⁻¹ incl. 2π
+    gw_nbnd: int | None = None  # None: free-electron states up to gw.DEFAULT_BAND_ENERGY_EV
+    gw_block_ry: float = 6.0  # NGsBlkXp
+    gw_exchange_ry: float | None = None  # EXXRLvcs; None: half of ecutrho
+    gw_valence: int = 4  # corrected bands below and above the gap
+    gw_conduction: int = 4
+    gw_terminator: bool = True  # Bruneval-Gonze
+    gw_rim_points: int = 1_000_000  # RandQpts: random points of the Coulomb integration
+    gw_check: bool = False  # cheaper runs that show how converged the gap is
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 
@@ -665,6 +677,17 @@ def build_optics_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalcul
     system["nbnd"] = max(nbnd, int(system.get("nbnd", 0)))
     system["nosym"] = True
     system["noinv"] = True
+    return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
+
+
+def build_gw_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalculation:
+    """The pw.x ``nscf`` run behind Yambo: the irreducible points of ``kpoints``, ``nbnd`` bands
+    and no fractional translations (p2y refuses them)."""
+    params = _non_scf(scf, "nscf", kpoints, PostOptions(nbnd=nbnd))
+    system = params["system"]
+    system["force_symmorphic"] = True
+    if str(system.get("occupations", "")).startswith("tetrahedra"):
+        system["occupations"] = "fixed"  # GW runs are for insulators (gw.metal)
     return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
 
 

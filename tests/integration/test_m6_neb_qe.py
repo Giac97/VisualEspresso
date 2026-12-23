@@ -80,4 +80,5 @@ def test_h_takes_an_atom_from_h2(tmp_path) -> None:
     assert band.reaction_ev == pytest.approx(0.0, abs=0.02)
     assert 0.05 < band.forward_ev < 0.35  # PBE: about 0.15 eV
     x = band.positions[2][:, 0]
-    assert x[1] - x[0] == pytest.approx(x[2] - x[1], abs=0.03)
+    # stopped at 0.2 eV/Å on a flat antisymmetric stretch: runs differ by about 0.03 Å
+    assert x[1] - x[0] == pytest.approx(x[2] - x[1], abs=0.06)

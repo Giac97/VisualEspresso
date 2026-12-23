@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import neb, phonon, vibrations
+from pwgui.core.qe import gw, neb, phonon, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -31,6 +31,7 @@ from pwgui.core.qe.optics import read_epsilon
 from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX
+from pwgui.core.qe.results import read_pw_xml
 from pwgui.core.qe.tddfpt import read_spectrum
 from pwgui.core.qe.transport import read_transport
 from pwgui.core.qe.wannier import WannierError, read_band_dat, read_wout
@@ -159,6 +160,8 @@ def analyze_step(
         return _bader(stepdir, step, kinds)
     if step.kind == "btp2t":
         return _transport(stepdir, step, steps, entries)
+    if step.kind == "gw":
+        return _gw(stepdir, step, steps, entries)
     if step.kind == "matdyn" and step.options.get("dos"):
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
@@ -418,6 +421,48 @@ def _bader(stepdir: Path, step: Step, kinds: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _gw(
+    stepdir: Path, step: Step, steps: Path, entries: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Quasiparticle energies on the nscf run's irreducible points, and the gaps there."""
+    name = "gwnscf"
+    xml = step_xml(steps / name, entries.get(name))
+    bands = read_bands(xml)
+    structure = read_pw_xml(xml).structure
+    # Cartesian Å⁻¹ with 2π → crystal coordinates
+    kpoints = bands.kpoints @ np.asarray(structure.cell, float).T / (2 * np.pi)
+    occupied = round(bands.nelec / 2)
+    mesh = gw.read_mesh(xml)
+    table = gw.read_qp(stepdir)
+    qp = gw.arrange(table, kpoints, bands.energies_ev[0], occupied, mesh)
+    dft = gw.gap(qp.dft_ev, qp.bands, occupied)
+    corrected = gw.gap(qp.qp_ev, qp.bands, occupied)
+    summary: dict[str, Any] = {
+        "kind": "gw",
+        "gap_ev": corrected.gap_ev,
+        "direct_gap_ev": corrected.direct_ev,
+        "dft_gap_ev": dft.gap_ev,
+        "dft_direct_gap_ev": dft.direct_ev,
+    }
+    if step.options.get("check"):
+        summary["check"] = step.options["check"]
+    write_step_results(
+        stepdir,
+        "gw",
+        {
+            "kpoints": qp.kpoints,
+            "bands": qp.bands,
+            "dft_ev": qp.dft_ev,
+            "correction_ev": qp.correction_ev,
+            "z": np.where(np.isfinite(qp.z), qp.z, -1.0),
+            "occupied": occupied,
+            "mesh": list(mesh),
+            "block_size": table.block_size,
+        },
+    )
+    return summary
+
+
 def _transport(
     stepdir: Path, step: Step, steps: Path, entries: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, Any]:
@@ -650,6 +695,11 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "gw":
+        return (
+            f"GW gap {analysis['gap_ev']:.2f} eV (DFT {analysis['dft_gap_ev']:.2f}), direct "
+            f"{analysis['direct_gap_ev']:.2f} eV (DFT {analysis['dft_direct_gap_ev']:.2f})"
+        )
     if kind == "transport":
         first = analysis["neutral"][0]
         return (

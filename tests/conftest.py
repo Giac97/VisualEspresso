@@ -246,7 +246,9 @@ def fake_qe(tmp_path) -> Path:
 
     ``PWGUI_FAKE_STEPS=<dir>`` replays real workflow runs: every program prints the output of
     the step it runs as (``<dir>/<step>/<program>.out``, the step being its directory's name)
-    and copies that step's other files except inputs (the ``post_run`` fixtures' layout)."""
+    and copies that step's other files except inputs (the ``post_run`` fixtures' layout).
+
+    ``p2y`` and ``yambo`` (M6 WP7) exit with status 0 on every error, as the real ones do."""
     d = tmp_path / "fake-bin"
     d.mkdir()
     xml = DATA / "qe" / "xml" / "si-fixed.xml"
@@ -477,6 +479,41 @@ case "$1" in
     echo >> interpolation.condtens ;;
   *) exit 2 ;;
 esac
+""",
+    )
+    # Yambo (M6 WP7): p2y needs the nscf's XML and writes SAVE/; yambo without -F is the setup.
+    # As the real ones, they print nothing and exit with 0 even on errors (PWGUI_FAKE_FAIL).
+    _script(
+        d / "p2y",
+        f"""prog=p2y
+echo "args: $*" > args.txt
+if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then
+  echo "[ERROR] Non-symmorphic symmetry operations are not supported!" > l_p2y; exit 0; fi
+test -f "$2/data-file-schema.xml" || exit 0
+mkdir -p SAVE && echo fake > SAVE/ns.db1
+{replay_steps("p2y.out")}
+echo " <--->  == P2Y completed ==" > l_p2y
+""",
+    )
+    _script(
+        d / "yambo",
+        f"""prog=yambo
+if [ "$1" = -version ]; then
+  echo "This is yambo - MPI - Ver. 5.3.0 Revision 1 Hash 1"; exit 0; fi
+echo "args: $*" > args.txt
+test -f "$2/SAVE/ns.db1" || exit 0
+if [ "$3" != -F ]; then
+  echo fake > "$2/SAVE/ndb.kindx"
+  {replay_steps("yambo.out")}
+  echo " [06] Game Over & Game summary" > r_setup; exit 0
+fi
+test -f "$2/SAVE/ndb.kindx" || exit 0  # without the setup, the real one stops silently
+if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then
+  echo " report" > r-gw_fake
+  echo "[ERROR] Error in parallel wf distribution (Dipole ic)" > l-gw_fake; exit 0; fi
+{replay_steps("yambo.out")}
+echo " [10] Game Over & Game summary" > r-gw_fake
 """,
     )
     # bader (M5 WP9): ``bader <cube> [-ref <cube>] ...`` needs its cubes, writes ACF.dat and

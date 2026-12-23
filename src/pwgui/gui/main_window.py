@@ -89,6 +89,7 @@ from pwgui.core.thermo.references import missing_references, reference_calculati
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
+from pwgui.core.workflow.gw_data import GwData, load_gw
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.neb_data import NebData
@@ -124,6 +125,7 @@ from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
+from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.neb import NebDocument
@@ -523,6 +525,12 @@ class MainWindow(QMainWindow):
             tip="Phonon dispersion, DOS and harmonic free energy of the workflow selected in the "
             "project tree or monitored",
         )
+        self.act_gw_results = self._action(
+            "&Quasiparticle Bands (GW)",
+            self.show_gw,
+            tip="G₀W₀ gap, corrected bands and convergence (Yambo) of the workflow selected in "
+            "the project tree or monitored",
+        )
         self.act_vibration_results = self._action(
             "Molecular &Vibrations",
             self.show_vibrations,
@@ -619,6 +627,7 @@ class MainWindow(QMainWindow):
             ("&Transport (BoltzTraP2)…", ("transport",)),
             ("&Phonons (DFPT)…", ("phonons",)),
             ("&Molecular Vibrations (DFPT)…", ("vibrations",)),
+            ("&Quasiparticle Bands (GW)…", ("gw",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -671,6 +680,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_transport_results)
         analysis.addAction(self.act_phonon_results)
         analysis.addAction(self.act_vibration_results)
+        analysis.addAction(self.act_gw_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1191,6 +1201,47 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_phonons(workdir), shown, failed, self)
 
+    def gw_documents(self) -> list[GwDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), GwDocument)
+        ]
+
+    def show_gw(self) -> None:
+        """Analysis → Quasiparticle Bands: of the workflow selected in the project tree (or a
+        step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a GW step in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_gw(*target)
+
+    def open_gw(self, workdir: Path, name: str) -> None:
+        """The quasiparticle energies of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.gw_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: GwData) -> None:
+            if data.energies is None:
+                self.statusBar().showMessage(
+                    f"{name}: no quasiparticle energies yet ({data.error})", 15000
+                )
+                return
+            doc = GwDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"GW: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_gw(workdir), shown, failed, self)
+
     def vibration_documents(self) -> list[VibrationDocument]:
         return [
             w
@@ -1442,6 +1493,7 @@ class MainWindow(QMainWindow):
                 BaderDocument,
                 TransportDocument,
                 PhononDocument,
+                GwDocument,
             ),
         ):
             return current.workdir, current.data.name
@@ -2706,6 +2758,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "variant" and info.state == "done":
             self.open_study(job.workdir, job.name)
             return
+        if info is not None and info.state == "done" and (info.kind == "gw" or step == "gwbands"):
+            self.open_gw(job.workdir, job.name)
+            return
         if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
             self.open_electronic(job.workdir, job.name)
             return
@@ -2910,6 +2965,8 @@ class MainWindow(QMainWindow):
             transport.restyle()
         for phonons in self.phonon_documents():
             phonons.restyle()
+        for quasiparticles in self.gw_documents():
+            quasiparticles.restyle()
         for vibrations in self.vibration_documents():
             vibrations.restyle()
         for study in self.study_documents():

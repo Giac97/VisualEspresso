@@ -16,6 +16,10 @@ environment variable points to another file. Example::
     [codes.wannier90]
     bin_dir = "/opt/wannier90"              # other codes (core.codes); empty: QE's, then PATH
 
+    [codes.yambo]
+    bin_dir = "/opt/yambo/bin"
+    mpirun = ""                             # empty: the mpirun in bin_dir, else qe.mpirun
+
 Environment variables override file values for one session (never written back):
 ``PWGUI_QE_BIN_DIR``, ``PWGUI_MPIRUN`` and ``PWGUI_PSEUDO_DIRS`` (``os.pathsep``-separated).
 
@@ -38,7 +42,7 @@ from typing import Any
 
 import platformdirs
 
-from pwgui.core.codes.registry import CODES, CodeError, code_of
+from pwgui.core.codes.registry import CODES, Code, CodeError, code_of
 from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.errors import ConfigError
 
@@ -176,6 +180,24 @@ def _t_paths(v: Any, key: str) -> tuple[Path, ...]:
     return tuple(Path(p).expanduser() for p in _t_strs(v, key) if p.strip())
 
 
+def _code_keys(c: Code) -> list[_Key]:
+    """``[codes.<name>]``: together, since a TOML table can appear only once."""
+    keys = [
+        _Key(f"codes.{c.name}", "bin_dir", c.config_attr,
+             f"Directory with {c.title} ({', '.join(c.executables)}). Empty: QE's "
+             "directory, then PATH.",
+             _opt_path, lambda v: str(v or ""), _t_opt_path, lambda v: str(v or "")),
+    ]  # fmt: skip
+    if c.own_mpi:
+        keys.append(
+            _Key(f"codes.{c.name}", "mpirun", f"{c.name}_mpirun",
+                 f"MPI launcher of the MPI library {c.title} was built with. Empty: the mpirun "
+                 "next to its programs, else qe.mpirun.",
+                 _opt_str, lambda v: v or "", _t_opt_str, lambda v: v or "")
+        )  # fmt: skip
+    return keys
+
+
 KEYS: dict[str, _Key] = {
     k.section + "." + k.name: k
     for k in (
@@ -203,14 +225,7 @@ KEYS: dict[str, _Key] = {
              "Extra OPTIMADE databases for structure search: base URLs (space-separated on the "
              "command line), searched besides the built-in ones.",
              _urls, lambda v: " ".join(v), lambda v, k: _urls(" ".join(_t_strs(v, k))), list),
-        *(
-            _Key(f"codes.{c.name}", "bin_dir", c.config_attr,
-                 f"Directory with {c.title} ({', '.join(c.executables)}). Empty: QE's "
-                 "directory, then PATH.",
-                 _opt_path, lambda v: str(v or ""), _t_opt_path, lambda v: str(v or ""))
-            for c in CODES.values()
-            if c.name != "qe"
-        ),
+        *(key for c in CODES.values() if c.name != "qe" for key in _code_keys(c)),
     )
 }  # fmt: skip
 
@@ -231,6 +246,9 @@ class Config:
     wannier90_bin_dir: Path | None = None
     bader_bin_dir: Path | None = None
     boltztrap2_bin_dir: Path | None = None
+    yambo_bin_dir: Path | None = None
+    #: launchers of codes with an MPI library of their own (Code.own_mpi)
+    yambo_mpirun: str | None = None
     #: remote clusters, by name (M4); stored as ``[clusters.<name>]`` tables
     clusters: Mapping[str, ClusterProfile] = field(default_factory=dict)
     #: File the configuration was read from (None for defaults). Not part of equality.
@@ -398,6 +416,21 @@ class Config:
                 return found_in_qe
         found = shutil.which(name)
         return Path(found) if found else None
+
+    def launcher_for(self, executable: str) -> tuple[str, ...] | None:
+        """``(mpirun, *args)`` for a step's program; None: run it serially. A code with an MPI
+        library of its own (``Code.own_mpi``) uses ``codes.<name>.mpirun``, or the launcher in its
+        programs' directory: another library's launcher starts independent copies of it."""
+        code = code_of(executable)
+        if code.own_mpi:
+            own: str | None = getattr(self, f"{code.name}_mpirun")
+            found = self.find_executable(executable)
+            if own is None and found is not None and found.parent != self.qe_bin_dir:
+                sibling = _executable(found.parent / "mpirun")
+                own = str(sibling) if sibling is not None else None
+            if own is not None:
+                return (own, *self.mpirun_args) if own == self.mpirun else (own,)
+        return (self.mpirun, *self.mpirun_args) if self.mpirun else None
 
     def launcher(self) -> list[str] | None:
         """``[mpirun, *args]`` or None for serial runs. Raises if the launcher cannot be found."""

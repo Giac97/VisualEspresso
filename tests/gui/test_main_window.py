@@ -178,7 +178,7 @@ def test_preferences_codes_page(qtbot, isolated_config, fake_qe, monkeypatch, tm
     dialog = PreferencesDialog(GuiSettings(), Config.load_file())
     qtbot.addWidget(dialog)
     assert dialog.version_text("qe") == "Not found"
-    assert "0 of 13 found" in dialog.codes_table.item(0, 2).text()
+    assert "0 of 14 found" in dialog.codes_table.item(0, 2).text()
     (fake_qe / "btp2").unlink()
     dialog.bin_dir.setText(str(fake_qe))  # QE's directory also holds the fake Wannier90
     dialog.refresh_codes()

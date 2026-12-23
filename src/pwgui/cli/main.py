@@ -177,7 +177,42 @@ def build_parser() -> argparse.ArgumentParser:
         "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
         "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ), "
         "phonons (ph.x: dispersion, DOS, harmonic free energy), "
-        "vibrations (of a molecule: ph.x at Γ, infrared intensities)",
+        "vibrations (of a molecule: ph.x at Γ, infrared intensities), "
+        "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only)",
+    )
+    properties.add_argument(
+        "--gw-kspacing",
+        type=float,
+        default=0.4,
+        metavar="D",
+        help="gw: spacing of the k-mesh in 1/Å incl. 2π (0.4)",
+    )
+    properties.add_argument(
+        "--gw-bands",
+        type=int,
+        metavar="N",
+        help="gw: bands in the screening and the self-energy (free-electron states up to 80 eV)",
+    )
+    properties.add_argument(
+        "--gw-block",
+        type=float,
+        default=6.0,
+        metavar="RY",
+        help="gw: size of the dielectric matrix (6)",
+    )
+    properties.add_argument(
+        "--gw-range",
+        type=int,
+        nargs=2,
+        default=(4, 4),
+        metavar=("V", "C"),
+        help="gw: valence and conduction bands to correct (4 4)",
+    )
+    properties.add_argument(
+        "--gw-check",
+        action="store_true",
+        help="gw: also run with 50 and 75 %% of the bands and of the matrix size, to see how "
+        "converged the gap is",
     )
     properties.add_argument(
         "--phonon-qspacing",
@@ -1314,6 +1349,12 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         phonon_tr2=args.phonon_tr2,
         phonon_asr=args.phonon_asr,
         transport_kspacing=args.transport_kspacing,
+        gw_kspacing=args.gw_kspacing,
+        gw_nbnd=args.gw_bands,
+        gw_block_ry=args.gw_block,
+        gw_valence=args.gw_range[0],
+        gw_conduction=args.gw_range[1],
+        gw_check=args.gw_check,
         transport_temperatures=tuple(float(t) for t in args.transport_temperatures.split(",")),
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
         tddfpt_itermax=args.tddfpt_iterations,
@@ -1466,6 +1507,8 @@ def _run_workflow(
         _print_phonons(job.workdir)
     if any(s.options.get("vibrations") for s in workflow.steps):
         _print_vibrations(job.workdir)
+    if any(s.kind == "gw" for s in workflow.steps):
+        _print_gw(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1522,6 +1565,46 @@ def _print_phonons(workdir: Path) -> None:
             )
     elif data.thermo_note:
         print(f"note: {data.thermo_note}", file=sys.stderr)
+
+
+def _print_gw(workdir: Path) -> None:
+    from pwgui.core.workflow.gw_data import CONVERGED_EV, k_text, load_gw
+
+    data = load_gw(workdir)
+    qp = data.energies
+    if qp is None or data.dft_gap is None or data.qp_gap is None:
+        print(f"GW: {data.error}", file=sys.stderr)
+        return
+    mesh = "x".join(map(str, qp.mesh))
+    print(f"G0W0 (Yambo, {mesh} k-points, {data.nbnd} bands, {data.block_ry:g} Ry matrix)")
+    print("                     DFT (eV)   G0W0 (eV)")
+    rows = [("mesh", data.dft_gap, data.qp_gap)]
+    if data.bands is not None:
+        rows.append(("path", data.bands.dft_gap, data.bands.qp_gap))
+    for where, dft, corrected in rows:
+        print(f"  gap, {where:<13} {dft.gap_ev:9.3f}   {corrected.gap_ev:9.3f}")
+        print(f"  direct gap, {where:<6} {dft.direct_ev:9.3f}   {corrected.direct_ev:9.3f}")
+    print(
+        f"  on the mesh from {k_text(qp.kpoints[data.qp_gap.vbm_k])} to "
+        f"{k_text(qp.kpoints[data.qp_gap.cbm_k])}; along the path: DFT plus interpolated "
+        "corrections"
+    )
+    for check in data.checks:
+        print(
+            f"  check of {check.parameter:<5} {check.bands:5d} bands {check.block_ry:7g} Ry"
+            f" ({check.block_size} G)"
+            f"   gap {check.gap_ev:7.3f} eV"
+        )
+    for parameter, change in data.convergence().items():
+        if abs(change) > CONVERGED_EV:
+            what = "more bands" if parameter == "bands" else "a larger dielectric matrix"
+            print(
+                f"warning: the last increase of the {parameter} changed the gap by "
+                f"{1000 * change:+.0f} meV: use {what}.",
+                file=sys.stderr,
+            )
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _print_vibrations(workdir: Path) -> None:

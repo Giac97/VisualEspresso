@@ -16,7 +16,8 @@ ready-to-run input decks for use on other machines.
 > - a project store;
 > - convergence tests, equations of state, elastic constants, transition states (NEB) and phase
 >   diagrams;
-> - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges and BoltzTraP2 transport;
+> - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges, BoltzTraP2 transport and
+>   Yambo G₀W₀ gaps;
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -108,9 +109,11 @@ structure), each step in its own directory. More properties use other programs:
 | `eels` | loss function at a momentum q | `turbo_eels.x` | norm-conserving, insulators |
 | `bader` | Bader charges | `bader` | `conda install -c conda-forge bader`; PAW for the all-electron partition |
 | `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
+| `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators; `conda create -n yambo -c conda-forge yambo` |
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
-Preferences → Codes. A missing program disables only the properties that need it.
+Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or
+`codes.yambo.mpirun`. A missing program disables only the properties that need it.
 
 Studies (`--study`) run scans as variant steps of one workflow: `convergence` (cutoff and
 k-spacing), `eos` (E(V), Birch–Murnaghan fit) and `elastic` (C₍ᵢⱼ₎, moduli, stability). `neb` relaxes
@@ -185,7 +188,8 @@ pwgui-gui            # or: python -m pwgui.gui
 - **Calculation → Convergence Test / Equation of State / Elastic Constants** run the scans, and the
   Analysis menu shows each result (a convergence plot suggests cutoffs and k-spacing, with *Use
   These Values*; an E(V) fit; the C₍ᵢⱼ₎ matrix with moduli and stability). **Analysis → Wannier
-  Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients** and
+  Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients,
+  Quasiparticle Bands (GW)** and
   **Hubbard U** read the matching property's results. **Analysis → Phase Diagram** builds an ab
   initio thermodynamics diagram from finished runs (Reuter–Scheffler), with the phonons' free
   energy if you ask for it. **Analysis → Phonons** and **Molecular Vibrations** show dispersion,

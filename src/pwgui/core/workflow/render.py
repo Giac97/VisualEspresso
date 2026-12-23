@@ -19,13 +19,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, neb, optics, phonon, tddfpt, transport, vibrations, wannier
+from pwgui.core.qe import bader, gw, neb, optics, phonon, tddfpt, transport, vibrations, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import (
     RELAX_CALCULATIONS,
     NebOptions,
     PostOptions,
+    bands_with_empty,
     build_bands,
     build_nscf,
 )
@@ -46,6 +47,7 @@ KPATH_FILE = "kpath.json"
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
 PHONON_KINDS = frozenset({"ph", "q2r", "matdyn"})
+GW_KINDS = frozenset({"p2y", "yinit", "gw"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -143,11 +145,16 @@ class _Renderer:
                 post = _post(step.options)
                 path = kpath(parent.structure, post.path_density, post.path)
                 self._paths[name] = path
+                if step.options.get("gw"):  # as many bands as are corrected
+                    top = gw.band_range(parent, post)[1]
+                    post = dataclasses.replace(post, nbnd=max(top, bands_with_empty(parent)))
                 calc = build_bands(parent, path.to_klist(), post)
             elif step.kind == "nscf" and step.options.get("transport"):
                 calc = transport.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("optics"):
                 calc = optics.nscf_for(parent, _post(step.options))
+            elif step.kind == "nscf" and step.options.get("gw"):
+                calc = gw.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("wannier"):
                 setup, _ = wannier.wannier_setup(parent, _post(step.options))
                 if setup is None:
@@ -192,6 +199,8 @@ class _Renderer:
             rendered = self._render_tddfpt(step)
         elif step.kind in PHONON_KINDS:
             rendered = self._render_phonon(step)
+        elif step.kind in GW_KINDS:
+            rendered = self._render_gw(step)
         elif step.kind == "neb":
             rendered = self._render_neb(step)
         elif step.kind == "projwfc" and step.options.get("wannier"):
@@ -257,6 +266,11 @@ class _Renderer:
             issues += found
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)
+        if step.kind == "nscf" and step.options.get("gw") and step.parent is not None:
+            found = gw.gw_issues(self.calculation(step.parent), _post(step.options))
+            issues += found
+            if has_errors(found):
+                return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "nscf" and step.options.get("wannier") and step.parent is not None:
             _, found = wannier.wannier_setup(self.calculation(step.parent), _post(step.options))
             issues += found
@@ -317,6 +331,26 @@ class _Renderer:
         copies = ((step.parent or "", transport.BT2),) if step.kind == "btp2t" else ()
         text = "# btp2 " + " ".join(step.arguments) + "\n"
         return RenderedStep(step, text, tuple(issues), None, copy_files=copies)
+
+    def _render_gw(self, step: Step) -> RenderedStep:
+        """p2y and Yambo's setup take arguments only (their 'input' records the command); yambo
+        reads ``yambo.in`` and, in place, the SAVE directory of the ``p2y`` step."""
+        nscf = next((a for a in self.workflow.ancestors(step.name) if a.kind == "nscf"), None)
+        if nscf is None or nscf.parent is None:
+            raise WorkflowError(f"Step {step.name!r} needs an nscf step above it.")
+        scf = self.calculation(nscf.parent)
+        post = _post(step.options)
+        issues = gw.gw_issues(scf, post)
+        if has_errors(issues):
+            return RenderedStep(step, None, tuple(issues), None)
+        if step.kind != "gw":
+            text = f"# {step.program} " + " ".join(step.arguments) + "\n"
+        elif step.options.get("check"):
+            bands, block = int(step.options["check_bands"]), float(step.options["check_block_ry"])
+            text = gw.gw_text(scf, post, bands, block, edges_only=True)
+        else:
+            text = gw.gw_text(scf, post)
+        return RenderedStep(step, text, (), None)
 
     def _render_bader(self, step: Step) -> RenderedStep:
         """``bader <cube> [-ref <cube>]``: the cubes of the pp.x steps above are copied in. The

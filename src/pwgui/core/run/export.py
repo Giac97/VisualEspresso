@@ -235,9 +235,16 @@ def _program_var(program: str) -> str:
     return program.removesuffix(".x").upper()
 
 
+def _launcher_var(program: str) -> str:
+    from pwgui.core.codes.registry import program as program_rules
+
+    return f"{program_rules(program).code.upper()}_MPIRUN"
+
+
 def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
     """run.sh's program variables, with a check that each program is there, and the README's
     and Slurm script's views of them."""
+    from pwgui.core.codes.registry import CODES
     from pwgui.core.codes.registry import program as program_rules
 
     exe = cfg.find_executable("pw.x")
@@ -248,10 +255,20 @@ def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
     readme = [f"  BIN={bindir or '(empty: programs from PATH)'}"]
     for p in programs:
         found = cfg.find_executable(p)
-        own = found is not None and str(found.parent) != bindir
-        default = shlex.quote(str(found)) if own else f"${{BIN:+$BIN/}}{p}"
+        elsewhere = found is not None and str(found.parent) != bindir
+        default = shlex.quote(str(found)) if elsewhere else f"${{BIN:+$BIN/}}{p}"
         lines.append(f"{_program_var(p)}=${{{_program_var(p)}:-{default}}}")
-        readme.append(f"  {_program_var(p)}={found if own else f'$BIN/{p}'}")
+        readme.append(f"  {_program_var(p)}={found if elsewhere else f'$BIN/{p}'}")
+    own = {c.name for c in CODES.values() if c.own_mpi}
+    for p in programs:
+        code = program_rules(p).code
+        if program_rules(p).mpi and code in own:
+            # its own MPI library's launcher, unless MPIRUN says what this machine uses
+            launcher = cfg.launcher_for(p)
+            default = shlex.quote(launcher[0]) if launcher else "mpirun"
+            var = _launcher_var(p)
+            lines.append(f"{var}=${{{var}:-${{MPIRUN:-{default}}}}}")
+            readme.append(f"  {var}={launcher[0] if launcher else 'mpirun'}")
     names = ", ".join(_program_var(p) for p in programs)
     lines += [
         "for exe in " + " ".join(f'"${_program_var(p)}"' for p in programs) + "; do",
@@ -274,6 +291,7 @@ def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
 def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
     """The body of a workflow's run.sh: one block per step, in run order, each run as its
     program's convention says (core.codes.registry)."""
+    from pwgui.core.codes.registry import CODES
     from pwgui.core.codes.registry import program as program_rules
 
     q = shlex.quote
@@ -298,6 +316,8 @@ def _workflow_steps(workflow: Workflow, rendered: Mapping[str, Any]) -> str:
             *(q(a) for a in arguments),
         ]
         run = " ".join(fields)
+        if rules.mpi and CODES[rules.code].own_mpi:
+            run = f'MPIRUN="${_launcher_var(step.program)}" {run}'
         r = rendered[step.name]
         if r.copy_from is not None and r.calculation is not None:
             outdir = str(r.calculation.get("control", "outdir", DEFAULT_OUTDIR))

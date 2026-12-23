@@ -671,6 +671,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     calculation, then neb.x between their final structures. PWGui pairs the atoms and interpolates
     (IDPP). A run out of steps is resumed from neb.x's own path file. scipy, which ASE already
     needs, becomes a dependency of its own.
+46. **Yambo G₀W₀ as a property; Yambo starts with its own launcher** (2026-12-23): pw.x → p2y → yambo,
+    LDA/GGA insulators with norm-conserving files. Bands along the path are pw.x's plus the
+    interpolated corrections, not Yambo's interpolated bands. Codes built with another MPI library
+    than QE have `codes.<name>.mpirun`. Environ moves behind Yambo and EPW.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
