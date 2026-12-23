@@ -308,7 +308,31 @@ fi
 echo " {done}" > "$seed.wout"
 """,
         )
-    _script(d / "btp2", "exit 0\n")  # found by the code registry; runs come with WP10
+    # btp2 (M5 WP10): ``interpolate`` writes the .bt2, ``integrate`` the tensors (one row)
+    _script(
+        d / "btp2",
+        f"""prog=btp2
+if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "  error" >&2; exit 1; fi
+echo "args: $*" >> args.txt
+{replay_steps("btp2.out")}
+case "$1" in
+  interpolate) for last; do :; done
+    test -f "$last/data-file-schema.xml" || {{ echo "no XML in $last" >&2; exit 3; }}
+    echo fake > interpolation.bt2 ;;
+  integrate) test -f "$2" || {{ echo "no $2" >&2; exit 4; }}
+    printf '# Ef T N sigma S kappa\\n0.5 300 0.0' > interpolation.condtens
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27; do
+      printf ' 1.0' >> interpolation.condtens; done
+    echo >> interpolation.condtens
+    printf '0.6 300 0.0' >> interpolation.condtens
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27; do
+      printf ' 2.0' >> interpolation.condtens; done
+    echo >> interpolation.condtens ;;
+  *) exit 2 ;;
+esac
+""",
+    )
     # bader (M5 WP9): ``bader <cube> [-ref <cube>] ...`` needs its cubes, writes ACF.dat and
     # prints the line that marks success
     _script(

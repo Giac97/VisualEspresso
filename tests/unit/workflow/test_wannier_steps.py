@@ -510,3 +510,59 @@ def test_bader_run_and_analysis(lib, fake_qe, post_run, tmp_path, monkeypatch) -
     assert data.all_electron
     assert abs(data.grid_error) < 0.005 or data.coarse
     assert (job.step_dir("bader") / "args.txt").read_text().startswith("args: pwgui.plot17.cube")
+
+
+# ---------------------------------------------------------------- transport (M5 WP10)
+def test_transport_recipe_and_inputs(lib) -> None:
+    wf = plan_workflow(
+        nc_calc(lib), ["transport"], PostOptions(transport_temperatures=(300.0, 400.0))
+    )
+    assert [(s.name, s.kind, s.parent) for s in wf.steps] == [
+        ("scf", "pw", None),
+        ("tnscf", "nscf", "scf"),
+        ("btp2i", "btp2i", "tnscf"),
+        ("btp2t", "btp2t", "btp2i"),
+    ]
+    assert all(s.program == "btp2" for s in wf.steps[2:])
+    assert all(step_properties(s) == ("transport",) for s in wf.steps[1:])
+    assert wf.step("btp2i").arguments[-1] == "../tnscf/out/pwgui.save"
+    assert wf.step("btp2t").arguments == ("integrate", "interpolation.bt2", "300,400")
+    rendered = render_all(wf)
+    assert all(r.ok for r in rendered.values()), {n: r.issues for n, r in rendered.items()}
+    assert "nosym" not in str(rendered["tnscf"].text)
+    assert rendered["btp2t"].copy_files == (("btp2i", "interpolation.bt2"),)
+    assert rendered["btp2i"].copy_files == ()
+    assert parse_properties("boltztrap, btp2") == ["transport"]
+
+
+def test_transport_refuses_slabs_and_missing_temperatures(lib) -> None:
+    wf = plan_workflow(nc_calc(lib), ["transport"], PostOptions(transport_temperatures=()))
+    rendered = render_all(wf)
+    assert "transport.temperature" in {i.code for i in rendered["btp2t"].issues}
+    assert not rendered["btp2t"].ok
+
+
+@posix
+def test_transport_run_and_analysis(lib, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from pwgui.core.workflow.transport_data import load_transport
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-transport")))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"), boltztrap2_bin_dir=fake_qe)
+    wf = plan_workflow(nc_calc(lib), ["transport"], PostOptions())
+    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=1))
+    assert job.wait(timeout_s=60) == "done"
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    outcome = check.outcomes["btp2t"]
+    assert outcome.analysis_error is None
+    summary = outcome.analysis
+    assert summary is not None
+    assert summary["kind"] == "transport"
+    assert [n["temperature"] for n in summary["neutral"]] == [300.0, 600.0]
+    assert "µV/K" in analysis_summary(summary)
+    data = load_transport(tmp_path / "wf")
+    assert data.mu_ev is not None
+    assert data.seebeck is not None
+    assert data.seebeck.shape[0] == 2
+    assert data.power_factor() is not None
+    assert (job.step_dir("btp2i") / "args.txt").read_text().startswith("args: interpolate")

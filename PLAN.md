@@ -634,6 +634,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     pseudo-density exists and the result carries a warning. Dense grids are the user's
     ecutrho: the recipe warns and the analysis checks the electron count.
 
+39. **Transport (2026-12-23), M5 WP10.** BoltzTraP2 reads the nscf run's QE XML directly (its
+    own loader), so no conversion layer exists; the nscf keeps pw.x's symmetry. Coefficients stay
+    per relaxation time and are labelled so: PWGui does not offer a τ.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

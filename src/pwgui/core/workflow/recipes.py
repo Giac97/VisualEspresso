@@ -29,6 +29,12 @@ from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_elec
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.transport import (
+    dft_directory,
+    integrate_arguments,
+    interpolate_arguments,
+    nscf_for,
+)
 from pwgui.core.workflow.model import Step, StepKind, Workflow
 from pwgui.errors import WorkflowError
 
@@ -130,6 +136,8 @@ def plan_workflow(
         steps.append(Step("wbands", "bands", scf, {**options, "wannier_compare": True}))
     if "bader" in wanted:
         steps += _bader_steps(scf, calc, post)
+    if "transport" in wanted:
+        steps += _transport_steps(scf, calc, post)
     if "optics" in wanted:
         options = _pick(
             post_options,
@@ -192,6 +200,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind == "bands":
         return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
+    if step.kind in ("btp2i", "btp2t") or (step.kind == "nscf" and step.options.get("transport")):
+        return ("transport",)
     if step.kind == "bader" or step.name in ("bader_valence", "bader_total"):
         return ("bader",)
     if step.kind == "eps":
@@ -286,6 +296,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
     "optics": ("pw.x", "epsilon.x"),
     "bader": ("pw.x", "pp.x", "bader"),
+    "transport": ("pw.x", "btp2"),
     "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
 }
@@ -322,6 +333,9 @@ ALIASES: Mapping[str, Property] = {
     "dielectric": "optics",
     "tddft": "tddfpt",
     "charges": "bader",
+    "boltztrap": "transport",
+    "boltztrap2": "transport",
+    "btp2": "transport",
     "absorption": "tddfpt",
     "lanczos": "tddfpt",
     "turbo_eels": "eels",
@@ -379,6 +393,40 @@ def _bader_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]
         Step("bader", "bader", "bader_valence", {**common, **extra, "arguments": list(arguments)})
     )
     return steps
+
+
+def _transport_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """A dense irreducible nscf run, ``btp2 interpolate`` and ``btp2 integrate``."""
+    options = {
+        "transport_kspacing": post.transport_kspacing,
+        "transport_multiplier": post.transport_multiplier,
+        "transport_window_ev": post.transport_window_ev,
+        "transport_temperatures": list(post.transport_temperatures),
+        **_pick(
+            {
+                "transport_nbnd": post.transport_nbnd,
+                "transport_scissor_ev": post.transport_scissor_ev,
+            },
+            "transport_nbnd",
+            "transport_scissor_ev",
+        ),
+    }
+    directory = dft_directory(nscf_for(calc, post), "tnscf")
+    return [
+        Step("tnscf", "nscf", scf, {"transport": True, **options}),
+        Step(
+            "btp2i",
+            "btp2i",
+            "tnscf",
+            {**options, "arguments": list(interpolate_arguments(directory, post))},
+        ),
+        Step(
+            "btp2t",
+            "btp2t",
+            "btp2i",
+            {**options, "dft_step": "tnscf", "arguments": list(integrate_arguments(post))},
+        ),
+    ]
 
 
 def _pick(values: Mapping[str, Any], *names: str) -> dict[str, Any]:

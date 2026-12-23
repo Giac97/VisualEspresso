@@ -147,6 +147,7 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
         "Molecular Absorption (TDDFPT)",
         "Electron Energy Loss (TDDFPT)",
         "Bader Charges",
+        "Transport (BoltzTraP2)",
     }
     window.workflow_actions["DOS / PDOS"].trigger()
     window.workflow_actions["Band Structure"].trigger()

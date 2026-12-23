@@ -81,12 +81,15 @@ KEEP = (
     "*.plot_chi.dat",
     "*.plot_eps.dat",
     "*.plot_S.dat",
+    # BoltzTraP2 (si-transport): the interpolation and the coefficients
+    "*.bt2",
+    "interpolation.condtens",
     # bader (na2o-bader)
     "ACF.dat",
     "*_band.labelinfo.dat",
 )
 #: steps whose XML is kept
-KEEP_XML = ("scf", "bands", "wbands")
+KEEP_XML = ("scf", "bands", "wbands", "tnscf")
 
 
 def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
@@ -260,7 +263,25 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Na": lib.get(SODIUM), "O": lib.get(OXYGEN)}, options)
         return plan_workflow(calc, ["bader"], name="Na2O")
 
+    def si_transport() -> Workflow:
+        # BoltzTraP2 on Si: a coarse irreducible mesh and a narrow window keep the files small
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(
+            transport_kspacing=0.45,
+            transport_window_ev=2.0,
+            transport_temperatures=(300.0, 600.0),
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_workflow(calc, ["transport"], post, name="Si")
+
     return {
+        "si-transport": si_transport,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
         "si-eels": si_eels,
@@ -303,6 +324,8 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
         for step in workflow.steps:
             stepdir = deck / "steps" / step.name
             paths = {p for pattern in KEEP for p in stepdir.glob(pattern)}
+            if step.kind == "btp2t":  # its interpolation is the previous step's file
+                paths = {p for p in paths if p.suffix != ".bt2"}
             if step.kind == "bader":  # the cubes it copied in are the pp.x steps' own files
                 paths = {p for p in paths if p.suffix != ".cube"}
             if step.name in KEEP_XML:

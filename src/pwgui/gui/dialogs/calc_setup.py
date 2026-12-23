@@ -163,6 +163,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "tddfpt": "Absorption of a molecule by TDDFT linear response (turbo_lanczos.x, Γ only)",
     "eels": "Electron energy loss of a solid at a momentum q (turbo_eels.x, norm-conserving)",
     "bader": "Bader charges per atom (bader program; PAW gives the all-electron partition)",
+    "transport": "Seebeck coefficient, σ/τ and κe/τ against μ and T (BoltzTraP2, constant τ)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -478,6 +479,17 @@ class CalculationSetupDialog(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return scroll
+
+    def _temperatures(self) -> tuple[float, ...]:
+        """The temperatures typed (K); entries that are not numbers are ignored (an empty list
+        becomes a ``transport.temperature`` issue)."""
+        values: list[float] = []
+        for part in self.tr_temperatures.text().replace(";", ",").split(","):
+            try:
+                values.append(float(part))
+            except ValueError:
+                continue
+        return tuple(values)
 
     @staticmethod
     def _note(text: str) -> QLabel:
@@ -1014,6 +1026,30 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.optics_form = form
+        transport = QGroupBox("Transport (BoltzTraP2)")
+        column = QVBoxLayout(transport)
+        self._property_check(column, "transport")
+        form = QFormLayout()
+        self.tr_kspacing = _dspin(0.05, 2.0, defaults.transport_kspacing, 0.05, 2, self)
+        self.tr_kspacing.setToolTip("Spacing of the dense nscf mesh (Å⁻¹, with 2π).")
+        self._field(form, "k-spacing (Å⁻¹)", self.tr_kspacing)
+        self.tr_multiplier = _dspin(1.0, 100.0, defaults.transport_multiplier, 1.0, 1, self)
+        self._field(form, "Interpolation factor", self.tr_multiplier)
+        self.tr_window = _dspin(0.5, 30.0, defaults.transport_window_ev, 0.5, 1, self)
+        self._field(form, "Window around E_F (eV)", self.tr_window)
+        self.tr_temperatures = QLineEdit(
+            ", ".join(f"{t:g}" for t in defaults.transport_temperatures), self
+        )
+        self._field(form, "Temperatures (K)", self.tr_temperatures)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Runs an nscf calculation on a dense mesh with empty bands. Results are per "
+                "relaxation time (σ/τ, κe/τ): BoltzTraP2 does not compute τ. BoltzTraP2 is a "
+                "separate program (conda install -c conda-forge boltztrap2)."
+            )
+        )
+        self.tr_form = form
         bader = QGroupBox("Bader charges")
         column = QVBoxLayout(bader)
         self._property_check(column, "bader")
@@ -1099,6 +1135,7 @@ class CalculationSetupDialog(QDialog):
             wannier,
             optics,
             bader,
+            transport,
             tddfpt,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
@@ -1570,6 +1607,7 @@ class CalculationSetupDialog(QDialog):
             (self.w90_form, ("wannier",)),
             (self.optics_form, ("optics",)),
             (self.td_form, ("tddfpt", "eels")),
+            (self.tr_form, ("transport",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1632,6 +1670,10 @@ class CalculationSetupDialog(QDialog):
             optics_nw=self.optics_nw.value(),
             optics_smear_ev=self.optics_smear.value(),
             optics_nbnd=self.optics_nbnd.value() or None,
+            transport_kspacing=self.tr_kspacing.value(),
+            transport_multiplier=self.tr_multiplier.value(),
+            transport_window_ev=self.tr_window.value(),
+            transport_temperatures=self._temperatures(),
             tddfpt_itermax=self.td_itermax.value(),
             tddfpt_wmax_ev=self.td_wmax.value(),
             tddfpt_step_ev=self.td_step.value(),
@@ -1851,6 +1893,10 @@ class CalculationSetupDialog(QDialog):
         self.optics_nw.setValue(post.optics_nw)
         self.optics_smear.setValue(post.optics_smear_ev)
         self.optics_nbnd.setValue(post.optics_nbnd or 0)
+        self.tr_kspacing.setValue(post.transport_kspacing)
+        self.tr_multiplier.setValue(post.transport_multiplier)
+        self.tr_window.setValue(post.transport_window_ev)
+        self.tr_temperatures.setText(", ".join(f"{t:g}" for t in post.transport_temperatures))
         self.td_itermax.setValue(post.tddfpt_itermax)
         self.td_wmax.setValue(post.tddfpt_wmax_ev)
         self.td_step.setValue(post.tddfpt_step_ev)

@@ -72,6 +72,7 @@ Property = Literal[
     "tddfpt",
     "eels",
     "bader",
+    "transport",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -213,6 +214,14 @@ class PostOptions:
     #: Bader charges (core.qe.bader): the partition algorithm and whether low density is vacuum
     bader_method: Literal["neargrid", "ongrid", "weight"] = "neargrid"
     bader_vacuum: Literal["auto", "off"] = "auto"
+    #: BoltzTraP2 transport (core.qe.transport): the dense nscf mesh, the interpolation and the
+    #: temperatures (K)
+    transport_kspacing: float = 0.25
+    transport_nbnd: int | None = None  # None: occupied bands plus empty ones, as for the DOS
+    transport_multiplier: float = 5.0  # interpolated k-points per DFT point
+    transport_window_ev: float = 4.0  # bands within ± this of E_F are interpolated
+    transport_temperatures: tuple[float, ...] = (300.0, 500.0, 700.0)
+    transport_scissor_ev: float | None = None  # open the gap to this value (eV)
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

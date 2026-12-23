@@ -33,6 +33,7 @@ pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (h
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
+pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzTraP2: S, σ/τ, κe/τ
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
@@ -235,6 +236,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   near the nuclei). The `bader` step copies those cubes and its success is `NUMBER OF ELECTRONS`
   in stdout; results come from `ACF.dat`. PAW cubes need ecutrho ≈ 16× ecutwfc: check the
   integrated electron count against the valence count (`BaderData.coarse`).
+
+## Transport (`core/qe/transport.py`, M5 WP10)
+- Property `transport` = SCF → `tnscf` (nscf on a dense **irreducible** mesh: BoltzTraP2 checks the
+  k-set against its own symmetry, so never `nosym`; smearing so the XML has a Fermi level) →
+  `btp2i` (`btp2 interpolate`, reads `../tnscf/out/<prefix>.save`) → `btp2t` (`btp2 integrate`
+  with a temperature *list*). Results are per relaxation time (σ/τ, κe/τ); `N` is positive for
+  holes. `btp2` is its own environment: `codes.boltztrap2.bin_dir`.
 
 ## Phase diagrams (`core/thermo/, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a

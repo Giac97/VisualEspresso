@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, optics, tddfpt, wannier
+from pwgui.core.qe import bader, optics, tddfpt, transport, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -131,6 +131,8 @@ class _Renderer:
                 path = kpath(parent.structure, post.path_density, post.path)
                 self._paths[name] = path
                 calc = build_bands(parent, path.to_klist(), post)
+            elif step.kind == "nscf" and step.options.get("transport"):
+                calc = transport.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("optics"):
                 calc = optics.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("wannier"):
@@ -171,6 +173,8 @@ class _Renderer:
             rendered = self._render_epsilon(step)
         elif step.kind == "bader":
             rendered = self._render_bader(step)
+        elif step.kind in ("btp2i", "btp2t"):
+            rendered = self._render_btp2(step)
         elif step.kind in TDDFPT_KINDS:
             rendered = self._render_tddfpt(step)
         else:
@@ -248,6 +252,19 @@ class _Renderer:
             issues.append(Issue("error", "optics.managed", str(exc), "optics"))
             return RenderedStep(step, None, tuple(issues), None)
         return RenderedStep(step, text, tuple(issues), None)
+
+    def _render_btp2(self, step: Step) -> RenderedStep:
+        """``btp2 interpolate`` reads the nscf's XML in place; ``btp2 integrate`` gets the
+        interpolation copied in. The 'input' only records the command."""
+        scf_step = next(
+            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+        )
+        if scf_step is None:
+            raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
+        issues = transport.transport_issues(self.calculation(scf_step.name), _post(step.options))
+        copies = ((step.parent or "", transport.BT2),) if step.kind == "btp2t" else ()
+        text = "# btp2 " + " ".join(step.arguments) + "\n"
+        return RenderedStep(step, text, tuple(issues), None, copy_files=copies)
 
     def _render_bader(self, step: Step) -> RenderedStep:
         """``bader <cube> [-ref <cube>]``: the cubes of the pp.x steps above are copied in. The

@@ -395,7 +395,7 @@ def test_properties_missing_programs(fake_qe, tmp_path) -> None:
     missing = properties_missing_programs(Config(qe_bin_dir=partial))
     assert set(missing) == {
         "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u",
-        "wannier", "optics", "tddfpt", "eels", "bader",
+        "wannier", "optics", "tddfpt", "eels", "bader", "transport",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

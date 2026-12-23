@@ -185,3 +185,32 @@ def test_bader_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> None
     qtbot.addWidget(window)
     window.open_bader(tmp_path / "wf", "w")
     qtbot.waitUntil(lambda: bool(window.bader_documents()), timeout=10000)
+
+
+def test_transport_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from pwgui.core.workflow.transport_data import load_transport
+    from pwgui.gui.documents.transport import TransportDocument
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-transport")))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    calc = build_pw(s, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")}, CalcOptions(occupations="fixed"))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"), boltztrap2_bin_dir=fake_qe)
+    job = submit_workflow(plan_workflow(calc, ["transport"]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    check_workflow(tmp_path / "wf")
+    doc = TransportDocument(load_transport(tmp_path / "wf"), tmp_path / "wf")
+    qtbot.addWidget(doc)
+    assert "relaxation-time" in doc.summary.text()
+    assert set(doc.plot.curves()) == {"300 K", "600 K"}
+    for i in range(doc.quantity.count()):
+        doc.quantity.setCurrentIndex(i)
+        assert len(doc.plot.curves()) == 2
+    doc.direction.setCurrentIndex(doc.direction.findData("2"))
+    assert doc.table.rowCount() == 2
+    assert doc.table.item(0, 0).text() == "300"
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_transport(tmp_path / "wf", "w")
+    qtbot.waitUntil(lambda: bool(window.transport_documents()), timeout=10000)

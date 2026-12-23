@@ -31,6 +31,7 @@ from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX
 from pwgui.core.qe.tddfpt import read_spectrum
+from pwgui.core.qe.transport import read_transport
 from pwgui.core.qe.wannier import WannierError, read_band_dat, read_wout
 from pwgui.core.structure.model import element_of_kind
 from pwgui.core.workflow.model import Step
@@ -153,6 +154,8 @@ def analyze_step(
         return _tddfpt(stepdir, step)
     if step.kind == "bader":
         return _bader(stepdir, step, kinds)
+    if step.kind == "btp2t":
+        return _transport(stepdir, step, steps, entries)
     return None
 
 
@@ -297,6 +300,46 @@ def _bader(stepdir: Path, step: Step, kinds: Sequence[str]) -> dict[str, Any]:
         "electron_error": error,
         "coarse": abs(error) > ELECTRON_TOLERANCE,
     }
+
+
+def _transport(
+    stepdir: Path, step: Step, steps: Path, entries: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    result = read_transport(stepdir)
+    fermi = None
+    dft = step.options.get("dft_step")
+    if dft:
+        xml = step_xml(steps / str(dft), entries.get(str(dft)))
+        fermi = read_fermi(xml) if xml.is_file() else None
+    if fermi is None:
+        raise StepAnalysisError("The nscf run's XML has no Fermi energy: cannot reference μ.")
+    mu = result.mu_ev(fermi)
+    write_step_results(
+        stepdir,
+        "transport",
+        {
+            "temperatures": result.temperatures,
+            "mu_ev": mu,
+            "n": result.n,
+            "sigma": result.sigma,
+            "seebeck": result.seebeck,
+            "kappa": result.kappa,
+            "fermi_ev": fermi,
+        },
+    )
+    at_neutral = []
+    for t, temperature in enumerate(result.temperatures):
+        i = result.neutral_index(t)
+        at_neutral.append(
+            {
+                "temperature": float(temperature),
+                "mu_ev": float(mu[i]),
+                "seebeck_uv_k": float(result.seebeck[t, i].mean() * 1e6),
+                "sigma_tau": float(result.sigma[t, i].mean()),
+                "kappa_tau": float(result.kappa[t, i].mean()),
+            }
+        )
+    return {"kind": "transport", "neutral": at_neutral}
 
 
 def _one(stepdir: Path, pattern: str, what: str) -> Path:
@@ -491,6 +534,12 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "transport":
+        first = analysis["neutral"][0]
+        return (
+            f"S = {first['seebeck_uv_k']:+.1f} µV/K and σ/τ = {first['sigma_tau']:.2e} at "
+            f"neutrality, {first['temperature']:g} K"
+        )
     if kind == "bader":
         by_kind: dict[str, list[float]] = {}
         for label, q in zip(analysis["kinds"], analysis["net"], strict=True):

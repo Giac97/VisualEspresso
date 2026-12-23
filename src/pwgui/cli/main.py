@@ -175,7 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
         "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections), "
         "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
         "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
-        "bader (Bader charges per atom)",
+        "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ)",
     )
     properties.add_argument(
         "--optics-kspacing",
@@ -189,6 +189,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--optics-smear", type=float, default=0.1, metavar="EV", help="optics: broadening (0.1)"
+    )
+    properties.add_argument(
+        "--transport-temperatures",
+        default="300,500,700",
+        metavar="T,T,…",
+        help="transport: temperatures in K (300,500,700)",
+    )
+    properties.add_argument(
+        "--transport-kspacing",
+        type=float,
+        default=0.25,
+        metavar="D",
+        help="transport: k-spacing of the dense nscf mesh in 1/Å incl. 2π (0.25)",
     )
     properties.add_argument(
         "--eels-q",
@@ -1231,6 +1244,8 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
         optics_kspacing=args.optics_kspacing,
+        transport_kspacing=args.transport_kspacing,
+        transport_temperatures=tuple(float(t) for t in args.transport_temperatures.split(",")),
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
         tddfpt_itermax=args.tddfpt_iterations,
         tddfpt_wmax_ev=args.tddfpt_wmax,
