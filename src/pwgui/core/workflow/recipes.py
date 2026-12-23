@@ -25,6 +25,7 @@ import dataclasses
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from pwgui.core.qe import wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
@@ -123,12 +124,17 @@ def plan_workflow(
             wannier_kspacing=post.wannier_kspacing,
             wannier_mu_ev=post.wannier_mu_ev,
             wannier_sigma_ev=post.wannier_sigma_ev,
+            wannier_fit=post.wannier_fit,
             wannier_projections=list(post.wannier_projections),
             wannier_win=dict(post.wannier_win),
         )
         if post.wannier_num_wann is not None:
             options["wannier_num_wann"] = post.wannier_num_wann
         steps.append(Step("wnscf", "nscf", scf, options))
+        if post.wannier_fit and wannier.resolved_mode(calc, post) == "erfc":
+            # projectability of every band on the atomic functions: the erfc weight is fitted to
+            # it (WannierSetup.fit); it runs before the Wannier90 steps need the numbers
+            steps.append(Step("wproj", "projwfc", "wnscf", {"wannier": True}))
         steps.append(Step("w90pp", "w90pp", "wnscf", dict(options)))
         steps.append(Step("pw2wan", "pw2wan", "w90pp", dict(options)))
         steps.append(Step("w90", "w90", "pw2wan", dict(options)))
@@ -221,7 +227,7 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     if step.kind == "dos":
         return ("dos",)
     if step.kind == "projwfc":
-        return ("pdos",)
+        return ("wannier",) if step.options.get("wannier") else ("pdos",)
     if step.kind == "pp":
         return tuple(p for p, (name, _) in PP_PROPERTIES.items() if name == step.name)
     if step.kind == "hp":
@@ -293,7 +299,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "elf": ("pp.x",),
     "work_function": ("pp.x",),
     "hubbard_u": ("pw.x", "hp.x"),
-    "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
+    "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x", "projwfc.x"),  # projwfc.x: erfc fit
     "optics": ("pw.x", "epsilon.x"),
     "bader": ("pw.x", "pp.x", "bader"),
     "transport": ("pw.x", "btp2"),

@@ -240,6 +240,11 @@ def build_parser() -> argparse.ArgumentParser:
         "pseudopotentials' atomic wavefunctions for entangled bands)",
     )
     properties.add_argument(
+        "--wannier-no-fit",
+        action="store_true",
+        help="wannier erfc: skip the projectability fit (projwfc.x) and use mu = E_F, sigma = 2 eV",
+    )
+    properties.add_argument(
         "--wannier-kspacing",
         type=float,
         default=0.4,
@@ -1256,6 +1261,7 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         else args.wannier_mode,
         wannier_num_wann=args.wannier_num_wann,
         wannier_kspacing=args.wannier_kspacing,
+        wannier_fit=not args.wannier_no_fit,
         wannier_projections=projections,
     )
     return plan_workflow(calc, parse_properties(args.properties), post, name=name)

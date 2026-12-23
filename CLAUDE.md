@@ -202,8 +202,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `Step.arguments`; `wannier90.x -pp` logs no "All done", so `Step.done_marker` is
   `pwgui.nnkp written`. Steps copy their predecessors' files (`RenderedStep.copy_files`).
 - SCDM projections (no orbital choice): `isolated` (occupied bands, insulators) or `erfc`
-  (entangled; μ = E_F + offset, read by the supervisor after the SCF, so those steps are
-  `provisional` and a deck refuses them), or explicit `projections` (Expert). The number of
+  (entangled), or explicit `projections` (Expert). `erfc` fits μ, σ and `dis_froz_max` to the
+  bands' projectability (`wproj`: projwfc.x on the `wnscf` run, `wannier.fit_scdm`, the
+  `|psi|^2` of its stdout; the frozen window ends where the fit falls to 0.9). The Wannier steps
+  read the fit from `wproj`'s output, so they are `provisional` until it ran and a deck refuses
+  them. `wannier_fit=False` (`--wannier-no-fit`) uses μ = E_F + offset and σ instead. The number of
   functions comes from `PP_CHI` (Σ(2l+1)), else it is a required setting.
   Spin-polarized and noncollinear runs are refused (`wannier.spin`). Wannier90's k-list must be in
   its own order (first index slowest), identical in the nscf input and the `.win`.

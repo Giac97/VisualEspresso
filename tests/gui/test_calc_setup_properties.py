@@ -12,7 +12,7 @@ from ase.build import bulk, fcc111
 from PySide6.QtGui import QGuiApplication
 
 from pwgui.config import Config
-from pwgui.core.qe.options import CalcOptions
+from pwgui.core.qe.options import CalcOptions, PostOptions
 from pwgui.core.qe.pw_input import HubbardSpec
 from pwgui.core.structure.model import Structure
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
@@ -339,6 +339,20 @@ def test_wannier_property(dialog) -> None:
     dialog.set_options(dataclasses.replace(dialog.options(), properties=("wannier",), post=post))
     assert dialog.w90_projections.text() == "Si:sp3; Si:s"
     assert dialog.w90_num_wann.value() == 4
+
+
+def test_wannier_entangled_fit_is_a_step_and_a_checkbox(dialog) -> None:
+    dialog._select(dialog.occupations, "smearing")
+    tick(dialog, "wannier")
+    dialog.w90_num_wann.setValue(8)
+    dialog.refresh()
+    assert tabs(dialog) == ["scf", "wnscf", "wproj", "w90pp", "pw2wan", "w90", "wbands"]
+    dialog.w90_fit.setChecked(False)
+    dialog.refresh()
+    assert "wproj" not in tabs(dialog)
+    assert not dialog.options().post.wannier_fit
+    dialog.set_options(dataclasses.replace(dialog.options(), post=PostOptions()))
+    assert dialog.w90_fit.isChecked()
 
 
 def test_wannier_needs_an_unpolarized_calculation(dialog) -> None:

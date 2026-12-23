@@ -44,6 +44,7 @@ def test_from_structure_to_wannier_bands(qtbot, fake_qe, post_run, tmp_path, mon
     def setup(dialog: CalculationSetupDialog) -> int:
         assert dialog.calc_type.currentData() == "scf"
         dialog.property_checks["wannier"].setChecked(True)
+        dialog.w90_mode.setCurrentIndex(dialog.w90_mode.findData("isolated"))  # the replayed run
         dialog.w90_num_wann.setValue(4)  # the synthetic test pseudopotentials list no PP_CHI
         issues = [dialog.issues.item(i).text() for i in range(dialog.issues.count())]
         assert dialog.run_button.isEnabled(), issues

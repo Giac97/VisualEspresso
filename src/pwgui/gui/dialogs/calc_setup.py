@@ -1109,6 +1109,13 @@ class CalculationSetupDialog(QDialog):
             "the mesh is not reduced)."
         )
         self._field(form, "k-spacing (Å⁻¹)", self.w90_kspacing)
+        self.w90_fit = QCheckBox("Fit centre, width and frozen window to the projectability", self)
+        self.w90_fit.setChecked(defaults.wannier_fit)
+        self.w90_fit.setToolTip(
+            "Entangled bands: a projwfc.x run on the nscf mesh gives how atomic each band is, "
+            "and an erfc is fitted to it (Vitale et al.). Untick to give the centre and width."
+        )
+        form.addRow(self.w90_fit)
         self.w90_mu = _dspin(-20.0, 20.0, defaults.wannier_mu_ev, 0.5, 2, self)
         self._field(form, "erfc centre above E_F (eV)", self.w90_mu)
         self.w90_sigma = _dspin(0.1, 20.0, defaults.wannier_sigma_ev, 0.5, 2, self)
@@ -1122,7 +1129,8 @@ class CalculationSetupDialog(QDialog):
                 "The calculation must be spin-unpolarized. PWGui runs an nscf calculation on "
                 "the full mesh, wannier90.x -pp, pw2wannier90.x and wannier90.x, with SCDM "
                 "projections (no orbitals to choose). The centre and width of the erfc weight "
-                "are starting values: check the spreads and the interpolated bands."
+                "are fitted to the projectability (or the values above): check the spreads and "
+                "the interpolated bands."
             )
         )
         self.w90_form = form
@@ -1682,6 +1690,7 @@ class CalculationSetupDialog(QDialog):
             wannier_mode=self.w90_mode.currentData(),
             wannier_num_wann=self.w90_num_wann.value() or None,
             wannier_kspacing=self.w90_kspacing.value(),
+            wannier_fit=self.w90_fit.isChecked(),
             wannier_mu_ev=self.w90_mu.value(),
             wannier_sigma_ev=self.w90_sigma.value(),
             wannier_projections=tuple(
@@ -1906,6 +1915,7 @@ class CalculationSetupDialog(QDialog):
         self._select(self.w90_mode, post.wannier_mode)
         self.w90_num_wann.setValue(post.wannier_num_wann or 0)
         self.w90_kspacing.setValue(post.wannier_kspacing)
+        self.w90_fit.setChecked(post.wannier_fit)
         self.w90_mu.setValue(post.wannier_mu_ev)
         self.w90_sigma.setValue(post.wannier_sigma_ev)
         self.w90_projections.setText("; ".join(post.wannier_projections))

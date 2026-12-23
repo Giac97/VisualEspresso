@@ -637,6 +637,12 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 39. **Transport (2026-12-23), M5 WP10.** BoltzTraP2 reads the nscf run's QE XML directly (its
     own loader), so no conversion layer exists; the nscf keeps pw.x's symmetry. Coefficients stay
     per relaxation time and are labelled so: PWGui does not offer a τ.
+40a. **Projectability fit (2026-12-23), closes the open part of 36.** `erfc` runs add a `wproj`
+    step (projwfc.x on the nscf mesh); an erfc ½erfc((E−μ)/σ) is least-squares fitted to the
+    bands' projectabilities, and μ, σ and `dis_froz_max` (the energy where the fit is 0.9) go
+    into pw2wannier90.x and the `.win`. On Si (8 functions) the fit freezes six bands to
+    7.3 eV; the deviation there is 0.30 eV max, 0.027 eV rms (4×4×4-ish mesh), against 0.08 eV
+    when only the valence bands are frozen. `--wannier-no-fit` keeps the old starting values.
 40. **Environ moves to M6 (2026-12-23), M5 WP11, by D9.** The dev machine's pw.x has no Environ,
     so no `environ.in` writer can be checked against a real run. The menu keeps a disabled
     "Implicit Solvation (Environ)" action. M5 closes with WP1–WP10 and WP12.

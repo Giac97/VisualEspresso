@@ -17,8 +17,9 @@ You need:
 Open silicon (**File → Open Example → Si (diamond)**) and **Calculation → New pw.x
 Calculation…**. On the **Properties** page tick **Wannier functions**. The modes are:
 - **isolated** (SCDM, occupied bands): an insulator's valence bands, 4 functions for silicon;
-- **erfc** (SCDM, entangled): the valence and the lower conduction bands, with μ and σ set from
-  the Fermi energy (silicon: 8 functions, `num_wann` 8);
+- **erfc** (SCDM, entangled): the valence and the lower conduction bands. An extra step, `wproj`
+  (projwfc.x), measures how atomic each band is, and PWGui fits μ, σ and the frozen window to
+  that (untick the fit in the dialog, or `--wannier-no-fit`, to give them). Silicon: 8 functions;
 - **projections** (Expert): your own projections block.
 
 The steps are the SCF, a non-SCF run on the full uniform mesh without symmetry (`wnscf`),
@@ -38,8 +39,9 @@ it (a run on the machine does not).
 - the interpolated bands against the DFT bands from the `wbands` step, and the maximum and rms
   deviation inside the frozen window.
 
-On a 4×4×4 mesh the maximum deviation in the frozen window is about 0.08 eV (rms 0.02 eV). It
-falls as the mesh gets denser; use the deviation to decide when the mesh is enough.
+In the entangled run the fit freezes six bands (up to 7.3 eV), and their deviation is about 0.3 eV
+at most (rms 0.03 eV) on a 0.35 Å⁻¹ mesh; freezing only the four valence bands gives 0.08 eV.
+Use the deviation to compare meshes, and remember it is measured over the frozen bands only.
 
 ## What to remember
 

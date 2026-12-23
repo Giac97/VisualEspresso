@@ -191,6 +191,9 @@ class PostOptions:
     wannier_kspacing: float = 0.4  # Å⁻¹ incl. 2π: the full uniform mesh of the nscf run
     wannier_mu_ev: float = 0.0  # erfc: scdm_mu above the Fermi energy (eV)
     wannier_sigma_ev: float = 2.0  # erfc: scdm_sigma (eV)
+    #: erfc: take the centre, width and frozen window from the projectability fit (projwfc.x
+    #: on the nscf run, Vitale et al.) instead of ``wannier_mu_ev`` and ``wannier_sigma_ev``
+    wannier_fit: bool = True
     wannier_projections: tuple[str, ...] = ()
     #: optical spectra (core.qe.optics, epsilon.x); energies in eV
     optics_kspacing: float = 0.25  # Å⁻¹ incl. 2π: the full uniform mesh of the nscf run

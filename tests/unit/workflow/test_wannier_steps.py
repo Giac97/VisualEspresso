@@ -139,8 +139,9 @@ def test_erfc_waits_for_the_fermi_energy(lib) -> None:
     wf = plan_workflow(
         si_calc(lib, occupations="smearing"),
         ["wannier"],
-        PostOptions(wannier_num_wann=8, wannier_kspacing=0.6),
+        PostOptions(wannier_num_wann=8, wannier_kspacing=0.6, wannier_fit=False),
     )
+    assert "wproj" not in [s.name for s in wf.steps]
     rendered = render_all(wf)
     assert [n for n, r in rendered.items() if r.provisional] == [
         "w90pp",
@@ -566,3 +567,85 @@ def test_transport_run_and_analysis(lib, fake_qe, post_run, tmp_path, monkeypatc
     assert data.seebeck.shape[0] == 2
     assert data.power_factor() is not None
     assert (job.step_dir("btp2i") / "args.txt").read_text().startswith("args: interpolate")
+
+
+def synthetic_projwfc(path: Path, mu: float = 8.0, sigma: float = 1.5) -> None:
+    """A projwfc.x output whose projectabilities follow an erfc exactly."""
+    import math
+
+    lines = [" k = 0.0 0.0 0.0"]
+    for i in range(40):
+        e = -6.0 + 0.6 * i
+        lines += [
+            f"==== e({i + 1:4d}) = {e:10.5f} eV ==== ",
+            "     psi = 1.000*[#   1]",
+            f"    |psi|^2 = {0.5 * math.erfc((e - mu) / sigma):.3f}",
+        ]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_the_projectability_fit_finds_the_erfc(tmp_path) -> None:
+    from pwgui.core.qe.wannier import fit_scdm, read_projectability
+
+    synthetic_projwfc(tmp_path / "projwfc.out")
+    fit = fit_scdm(*read_projectability(tmp_path / "projwfc.out"))
+    assert fit.mu_ev == pytest.approx(8.0, abs=0.05)
+    assert fit.sigma_ev == pytest.approx(1.5, abs=0.05)
+    assert fit.froz_ev == pytest.approx(8.0 - 0.906 * 1.5, abs=0.05)
+    assert fit.states == 40
+
+
+def test_a_flat_projectability_has_no_edge(tmp_path) -> None:
+    import numpy as np
+
+    from pwgui.core.qe.wannier import WannierError, fit_scdm
+
+    with pytest.raises(WannierError, match="no edge"):
+        fit_scdm(np.linspace(-5, 15, 40), np.full(40, 0.99))
+
+
+def test_projectability_of_a_real_projwfc_output(post_run) -> None:
+    from pwgui.core.qe.wannier import read_projectability
+
+    e, p = read_projectability(post_run("si") / "pdos" / "projwfc.out")
+    assert e.shape == p.shape
+    assert len(e) > 100
+    assert p.min() < 0.1  # conduction states
+    assert p.max() > 0.99
+    assert p[0] == pytest.approx(0.996)  # the first state of the first k-point
+    with pytest.raises(Exception, match="projectabilit"):
+        read_projectability(post_run("si") / "dos" / "dos.out")
+
+
+def test_erfc_with_the_fit_adds_a_projwfc_step_and_waits_for_it(lib, tmp_path) -> None:
+    wf = plan_workflow(
+        si_calc(lib, occupations="smearing"),
+        ["wannier"],
+        PostOptions(wannier_num_wann=8, wannier_kspacing=0.6),
+    )
+    assert [s.name for s in wf.steps] == [
+        "scf",
+        "wnscf",
+        "wproj",
+        "w90pp",
+        "pw2wan",
+        "w90",
+        "wbands",
+    ]
+    assert [n for n, r in render_all(wf).items() if r.provisional][:3] == ["w90pp", "pw2wan", "w90"]
+    (tmp_path / "wproj").mkdir()
+    synthetic_projwfc(tmp_path / "wproj" / "projwfc.out")
+    done = render_step(wf, "pw2wan", steps_dir=tmp_path)
+    assert not done.provisional
+    import re
+
+    def value(text: str, key: str) -> float:
+        match = re.search(rf"{key} = ([-\d.]+)", text)
+        assert match is not None, text
+        return float(match[1])
+
+    assert value(str(done.text), "scdm_mu") == pytest.approx(8.0, abs=0.05)
+    assert value(str(done.text), "scdm_sigma") == pytest.approx(1.5, abs=0.05)
+    froz = value(str(render_step(wf, "w90", steps_dir=tmp_path).text), "dis_froz_max")
+    assert froz == pytest.approx(8.0 - 0.906 * 1.5, abs=0.05)
+    assert step_properties(wf.step("wproj")) == ("wannier",)

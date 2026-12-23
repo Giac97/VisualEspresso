@@ -85,7 +85,7 @@ def test_si_wannier_bands_follow_dft(tmp_path) -> None:
     need("wannier90.x", "pw2wannier90.x")
     s, pseudos, options = silicon()
     calc = build_pw(s, pseudos, options)
-    post = PostOptions(wannier_mode="erfc", wannier_num_wann=8, wannier_kspacing=0.5)
+    post = PostOptions(wannier_mode="erfc", wannier_num_wann=8, wannier_kspacing=0.35)
     check = run(plan_workflow(calc, ["wannier"], post), tmp_path)
     assert check.outcomes["w90"].analysis_error is None
     data = load_wannier(tmp_path / "wf")
@@ -93,7 +93,12 @@ def test_si_wannier_bands_follow_dft(tmp_path) -> None:
     assert len(data.spreads) == 8
     assert data.deviation is not None, data.deviation_error
     print("wannier deviation", data.deviation, "spreads", data.spreads)
-    assert data.deviation.max_ev < 0.15  # 0.08 eV at this mesh; rms 0.02 eV
+    # The projectability fit freezes 6 bands (to 7.3 eV: the valence bands and the lowest
+    # conduction states that are still atomic): max 0.30 eV, rms 0.027 eV on this mesh, 0.28 and
+    # 0.020 at 0.25 Å⁻¹. Freezing only the valence bands (dis_froz_max at the VBM) gives 0.08 eV.
+    assert data.deviation.bands == 6
+    assert data.deviation.max_ev < 0.4
+    assert data.deviation.rms_ev < 0.05
 
 
 @pytest.mark.parametrize("what", ["epsilon", "eels"])

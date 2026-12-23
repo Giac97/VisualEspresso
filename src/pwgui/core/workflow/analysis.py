@@ -140,6 +140,8 @@ def analyze_step(
         return _bands(stepdir, entries.get(step.name))
     if step.kind == "dos":
         return _dos(stepdir)
+    if step.kind == "projwfc" and step.options.get("wannier"):
+        return None  # only feeds the SCDM fit
     if step.kind == "projwfc":
         return _pdos(stepdir, step, kinds, steps, entries)
     if step.kind == "pp":

@@ -177,6 +177,12 @@ class _Renderer:
             rendered = self._render_btp2(step)
         elif step.kind in TDDFPT_KINDS:
             rendered = self._render_tddfpt(step)
+        elif step.kind == "projwfc" and step.options.get("wannier"):
+            try:
+                rendered = self._render_post(step)
+            except WorkflowError as exc:  # the nscf above it cannot be set up: it says why
+                issue = Issue("error", "wannier.invalid", str(exc), "wannier")
+                rendered = RenderedStep(step, None, (issue,), None)
         else:
             rendered = self._render_pw(step) if step.program == "pw.x" else self._render_post(step)
         chain = [step, *self.workflow.ancestors(name)]
@@ -318,6 +324,22 @@ class _Renderer:
                 return self.fermi[ancestor.name]
         return None
 
+    def _scdm_fit(self) -> tuple[wannier.ScdmFit | None, Issue | None]:
+        """The projectability fit of the ``wproj`` step's output: None while it has not run."""
+        proj = next(
+            (s for s in self.workflow.steps if s.kind == "projwfc" and s.options.get("wannier")),
+            None,
+        )
+        if proj is None or self.steps_dir is None:
+            return None, None
+        out = self.steps_dir / proj.name / proj.output_name
+        if not out.is_file():
+            return None, None
+        try:
+            return wannier.fit_scdm(*wannier.read_projectability(out)), None
+        except wannier.WannierError as exc:
+            return None, Issue("error", "wannier.fit", str(exc), "wannier")
+
     def _render_wannier(self, step: Step) -> RenderedStep:
         """``wannier90.x -pp``/``wannier90.x`` (the ``.win`` file) or pw2wannier90.x."""
         nscf_step = self._wannier_nscf(step)
@@ -330,6 +352,16 @@ class _Renderer:
         nscf = self.calculation(nscf_step.name)
         fermi = self._scf_fermi(step)
         waiting = setup.mode == "erfc" and fermi is None
+        if setup.fit:
+            fit, fit_issue = self._scdm_fit()
+            if fit_issue is not None:
+                return RenderedStep(step, None, (*issues, fit_issue), None)
+            waiting = fit is None
+            if fit is not None:  # absolute energies: no Fermi energy to add
+                setup = dataclasses.replace(
+                    setup, mu_offset_ev=fit.mu_ev, sigma_ev=fit.sigma_ev, froz_ev=fit.froz_ev
+                )
+                fermi = 0.0
         if step.kind == "pw2wan":
             where = posixpath.normpath(
                 posixpath.join(

@@ -67,6 +67,8 @@ class WannierSetup:
     sigma_ev: float = 2.0
     projections: tuple[str, ...] = ()
     win: Mapping[str, Any] = field(default_factory=dict)
+    fit: bool = False  # erfc: μ, σ and the frozen window come from the projectability fit
+    froz_ev: float | None = None  # absolute ``dis_froz_max`` once fitted
 
     @property
     def kpoints(self) -> NDArray[np.float64]:
@@ -212,6 +214,7 @@ def wannier_setup(scf: PwCalculation, post: PostOptions) -> tuple[WannierSetup |
         post.wannier_sigma_ev,
         tuple(post.wannier_projections),
         dict(post.wannier_win),
+        fit=mode == "erfc" and post.wannier_fit,
     )
     return setup, issues
 
@@ -247,6 +250,88 @@ def compare_nscf(
     return build_bands_at(scf, KList(points, np.ones(len(points)), "crystal"), setup.num_bands)
 
 
+# ============================================================== projectability fit
+_PSI2 = re.compile(r"^\s*\|psi\|\^2\s*=\s*([-\d.]+)")
+_EIG = re.compile(r"^={4}\s*e\(\s*\d+\)\s*=\s*([-\d.]+)\s*eV")
+#: erfc(x) = 2 p at the projectability p that freezes a band (0.9: x = erfcinv(1.8))
+FROZEN_PROJECTABILITY = 0.9
+_ERFCINV_1_8 = -0.9061938024368232
+
+
+@dataclass(frozen=True)
+class ScdmFit:
+    """The erfc weight ½·erfc((E − μ)/σ) fitted to the bands' projectability (eV)."""
+
+    mu_ev: float
+    sigma_ev: float
+    froz_ev: float  # bands up to here project at least FROZEN_PROJECTABILITY on the wavefunctions
+    states: int
+    rms: float  # of the fit
+
+
+def read_projectability(path: Path) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Eigenvalues (eV) and projectabilities |⟨ψ|Σφ⟩|² of every state in projwfc.x's output."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError as exc:
+        raise WannierError(f"{path}: cannot read it ({exc.strerror or exc}).") from None
+    energies: list[float] = []
+    values: list[float] = []
+    last: float | None = None
+    for line in lines:
+        if m := _EIG.match(line):
+            last = float(m[1])
+        elif (m := _PSI2.match(line)) and last is not None:
+            energies.append(last)
+            values.append(float(m[1]))
+            last = None
+    if not energies:
+        raise WannierError(f"{path}: no projectabilities ('|psi|^2 = …'); did projwfc.x finish?")
+    return np.array(energies), np.array(values)
+
+
+def fit_scdm(energies: NDArray[np.float64], projectability: NDArray[np.float64]) -> ScdmFit:
+    """Least-squares fit of p(E) = ½ erfc((E − μ)/σ) to the projectabilities (Vitale et al.:
+    SCDM weights follow where the bands are made of the atomic functions). The frozen window
+    ends where the fit drops to ``FROZEN_PROJECTABILITY``. Raises WannierError when the
+    projectability never falls (no conduction states to separate) or never rises."""
+    e = np.asarray(energies, float)
+    p = np.clip(np.asarray(projectability, float), 0.0, 1.0)
+    if e.size < 3:
+        raise WannierError("Too few states to fit the projectability.")
+    erfc = np.vectorize(math.erfc)
+
+    def cost(mu: float, sigma: float) -> float:
+        return float(np.mean((0.5 * erfc((e - mu) / sigma) - p) ** 2))
+
+    span = float(e.max() - e.min())
+    best = (math.inf, float(np.median(e)), 1.0)
+    for mu in np.linspace(e.min(), e.max(), 121):
+        for sigma in (0.25, 0.5, 1.0, 2.0, 4.0, 8.0):
+            c = cost(float(mu), sigma)
+            if c < best[0]:
+                best = (c, float(mu), sigma)
+    _, mu, sigma = best
+    step_mu, step_sigma = span / 120, sigma / 2
+    for _ in range(60):  # shrinking pattern search
+        improved = False
+        for dm, ds in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            m2, s2 = mu + dm * step_mu, sigma + ds * step_sigma
+            if s2 > 0.02 and cost(m2, s2) < best[0]:
+                best = (cost(m2, s2), m2, s2)
+                mu, sigma = m2, s2
+                improved = True
+        if not improved:
+            step_mu, step_sigma = step_mu / 2, step_sigma / 2
+    if sigma > span or not (e.min() < mu < e.max()):
+        raise WannierError(
+            "The projectability has no edge to fit: the bands are all (or none) made of the "
+            "pseudopotentials' atomic wavefunctions. Set the erfc centre and width yourself."
+        )
+    froz = mu + sigma * _ERFCINV_1_8
+    return ScdmFit(round(mu, 6), round(sigma, 6), round(froz, 6), int(e.size), math.sqrt(best[0]))
+
+
 def pw2wannier_parameters(setup: WannierSetup, fermi_ev: float | None) -> dict[str, Any]:
     """The ``&INPUTPP`` variables beyond those PWGui manages (seed name, prefix, outdir)."""
     if setup.mode == "projections":
@@ -278,7 +363,7 @@ def win_text(
         keys["auto_projections"] = True
     if setup.mode == "erfc":
         mu = (fermi_ev or 0.0) + setup.mu_offset_ev
-        keys["dis_froz_max"] = round(mu, 6)
+        keys["dis_froz_max"] = round(setup.froz_ev if setup.froz_ev is not None else mu, 6)
         keys["dis_num_iter"] = 500
     if path is not None:
         keys["bands_num_points"] = max(1, int(path.counts[0][0]))
@@ -423,16 +508,19 @@ __all__ = [
     "BAND_KPOINTS",
     "CONVERGED_DELTA",
     "DEFAULT_NUM_ITER",
+    "ScdmFit",
     "WannierError",
     "WannierResult",
     "WannierSetup",
     "chi_count",
     "compare_nscf",
+    "fit_scdm",
     "mesh_points",
     "nscf_for",
     "pw2wannier_parameters",
     "read_band_dat",
     "read_band_kpoints",
+    "read_projectability",
     "read_wout",
     "resolved_mode",
     "wannier_setup",
