@@ -62,6 +62,8 @@ StepKind = Literal[
     "excitons",
     "epw",
     "mob",
+    "a2f",
+    "eliashberg",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -113,6 +115,10 @@ PROGRAMS: Mapping[StepKind, str] = {
     # steps' files (core.workflow.render.RenderedStep.links)
     "epw": "epw.x",
     "mob": "epw.x",
+    # superconductivity (M6 WP13): the Eliashberg function from the epw step's coupling, then the
+    # Eliashberg equations (option ``solve``: "tc" or "gap")
+    "a2f": "epw.x",
+    "eliashberg": "epw.x",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the

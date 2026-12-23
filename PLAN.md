@@ -695,6 +695,12 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 51. **Slab mobilities move the layer to z = 0** (2026-12-23, M6 WP12), where Wannier90 can localize its
     functions, and need the 2D Coulomb cutoff, set by the user. EPW runs with spin–orbit coupling but
     not with magnetism. Impurities are ionized dopants at a density the user gives.
+52. **Superconductivity is a property of its own** (2026-12-23, M6 WP13), on the coupling steps of the
+    mobility: α²F and λ, T<sub>c</sub> (Allen–Dynes and the linearized isotropic equation), then the
+    gap. μ* is the user's setting, applied after α²F, so another one costs seconds. Equations that
+    have no T<sub>c</sub> to find are skipped and the workflow still counts as done. EPW runs with
+    ultrasoft or PAW files need `ecutrho` = 4 × `ecutwfc`: with two grids its coupling is wrong
+    without an error, so PWGui refuses them, for mobilities too.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

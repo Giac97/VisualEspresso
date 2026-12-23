@@ -430,6 +430,13 @@ if [ "$PWGUI_FAKE_FAIL" = epw.x ]; then
   echo "     Error in routine fake (1):" > CRASH; exit 1
 fi
 needed="pwgui.ukk crystal.fmt epwdata.fmt vmedata.fmt dmedata.fmt wigner.fmt"
+if grep -q "eliashberg = .true." "$2" && grep -q "elph = .false." "$2"; then
+  # the Eliashberg equations (WP13) read the a2f step's files alone
+  needed="crystal.fmt pwgui.a2f"
+  if grep -q "laniso = .true." "$2"; then needed="crystal.fmt selecq.fmt out/pwgui.ephmat/npool"; fi
+  for f in $needed; do test -f "$f" || {{ echo "no $f" >&2; exit 6; }}; done
+  {replay_steps("epw.out")}
+fi
 outdir=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$2")
 test -d "$outdir/pwgui.save" || {{ echo "no data in $outdir" >&2; exit 4; }}
 if grep -q "wannierize = .true." "$2"; then
@@ -444,6 +451,11 @@ else
   done
   if [ -e restart_0.fmt ]; then echo "stale restart file" >&2; exit 7; fi
   echo fake > restart_0.fmt
+  if grep -q "ephwrite = .true." "$2"; then
+    mkdir -p "$outdir/pwgui.ephmat"
+    echo fake > "$outdir/pwgui.ephmat/npool"
+    echo fake > selecq.fmt
+  fi
 fi
 {replay_steps("epw.out")}
 echo "     Total program execution"

@@ -17,7 +17,8 @@ ready-to-run input decks for use on other machines.
 > - convergence tests, equations of state, elastic constants, transition states (NEB) and phase
 >   diagrams;
 > - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges, BoltzTraP2 transport and
->   Yambo G₀W₀ gaps and absorption with excitons (BSE), and phonon-limited mobilities (EPW);
+>   Yambo G₀W₀ gaps and absorption with excitons (BSE), phonon-limited mobilities and
+>   superconductivity (EPW);
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -112,6 +113,7 @@ structure), each step in its own directory. More properties use other programs:
 | `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators; `conda create -n yambo -c conda-forge yambo` |
 | `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
 | `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |
+| `superconductivity` | coupling λ, α²F, T<sub>c</sub>, isotropic or anisotropic gap | `ph.x`, `epw.x` | nonmagnetic metals; μ* is a setting; PAW and ultrasoft files need `ecutrho` = 4 × `ecutwfc`; compare meshes |
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
 Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or
@@ -191,7 +193,7 @@ pwgui-gui            # or: python -m pwgui.gui
   Analysis menu shows each result (a convergence plot suggests cutoffs and k-spacing, with *Use
   These Values*; an E(V) fit; the C₍ᵢⱼ₎ matrix with moduli and stability). **Analysis → Wannier
   Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients,
-  Quasiparticle Bands (GW), Absorption with Excitons (BSE), Carrier Mobility (EPW)** and
+  Quasiparticle Bands (GW), Absorption with Excitons (BSE), Carrier Mobility (EPW), Superconductivity (EPW)** and
   **Hubbard U** read the matching property's results. **Analysis → Phase Diagram** builds an ab
   initio thermodynamics diagram from finished runs (Reuter–Scheffler), with the phonons' free
   energy if you ask for it. **Analysis → Phonons** and **Molecular Vibrations** show dispersion,

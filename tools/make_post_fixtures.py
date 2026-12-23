@@ -59,6 +59,7 @@ OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 #: norm-conserving ONCV (SG15-style, from the pseudo-dojo/ONCV set) for epsilon.x
 SI_NC = "Si_ONCV_PBE-1.2.upf"
 SI_LDA = "Si.pz-vbc.UPF"
+ALUMINIUM = "Al.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN_NC = "O.pbe-dojo04-standard.upf"
 HYDROGEN = "H.pbe-dojo04-standard.upf"
 CARBON = "C_ONCV_PBE-1.2.upf"
@@ -113,6 +114,9 @@ KEEP = (
     # EPW (si-mobility): the Wannier Hamiltonian gives the band edges
     "pwgui.dyn0",
     "pwgui_hr.dat",
+    # Eliashberg equations (al-supercond): alpha2F, the gap's distribution
+    "pwgui.a2f",
+    "pwgui.imag_aniso_gap0_*",
 )
 #: steps whose XML is kept
 KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands")
@@ -364,6 +368,28 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_LDA)}, options)
         return plan_workflow(calc, ["mobility"], post, name="Si")
 
+    def al_supercond() -> Workflow:
+        # EPW on 3x3x3 q, 6x6x6 k, 18x18x18 and 9x9x9 fine points: far too coarse. EPW needs
+        # ecutrho = 4 ecutwfc with PAW files
+        s = Structure.from_ase(bulk("Al", "fcc", a=4.05), label="Al")
+        post = PostOptions(
+            phonon_qspacing=1.1,
+            wannier_kspacing=0.55,
+            phonon_dos_qspacing=0.3,
+            phonon_dos_step_cm1=4.0,
+            path_density=5,
+            supercond_gap="anisotropic",
+            supercond_temperatures=(1.5, 2.5),
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="smearing",
+            kspacing=0.25,
+            overrides={"system": {"ecutwfc": 30.0, "ecutrho": 120.0}},
+        )
+        calc = build_pw(s, {"Al": lib.get(ALUMINIUM)}, options)
+        return plan_workflow(calc, ["superconductivity"], post, name="Al")
+
     def h2o_vibrations() -> Workflow:
         # ph.x at Γ on water relaxed at these settings; 40 Ry leaves rigid motions of 100 cm-1
         d, z = 0.7618589582, 0.6068657984  # Å: half H-H distance, height of H over O
@@ -411,6 +437,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "h2o-vibrations": h2o_vibrations,
         "si-phonons": si_phonons,
         "si-mobility": si_mobility,
+        "al-supercond": al_supercond,
         "si-gw": si_gw,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,

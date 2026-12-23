@@ -34,7 +34,7 @@ class MobilityData:
     error: str = ""
 
 
-def _value(path: Path, key: str) -> float | None:
+def input_value(path: Path, key: str) -> float | None:
     """A number PWGui wrote into an EPW input."""
     try:
         found = re.search(rf"^\s*{key}\s*=\s*(\S+)", path.read_text(), re.M)
@@ -147,7 +147,7 @@ def _impurity_notes(
     ]
 
 
-def _wannier_unconverged(epw_dir: Path) -> bool:
+def wannier_unconverged(epw_dir: Path) -> bool:
     for path in epw_dir.glob("*.wout"):
         try:
             return not read_wout(path).converged
@@ -207,7 +207,7 @@ def load_mobility(workdir: str | Path) -> MobilityData:
         )
         found.append(result)
         inp = stepdir / step.input_name
-        sizes = [_value(inp, f"nkf{i}") for i in (1, 2, 3)]
+        sizes = [input_value(inp, f"nkf{i}") for i in (1, 2, 3)]
         if None not in sizes:
             mesh = tuple(int(n or 0) for n in sizes)  # type: ignore[assignment]
         if not result.converged:
@@ -235,8 +235,8 @@ def load_mobility(workdir: str | Path) -> MobilityData:
                     f"The Hall factor of the {result.carrier} ({', '.join(bad)}) should be near 1: "
                     "the fine mesh does not sample the carriers. Use a smaller fine mesh spacing."
                 )
-        impurities = max(impurities, _value(inp, "ii_n") or 0.0)
-        edge, window = _value(inp, "fermi_energy"), _value(inp, "fsthick")
+        impurities = max(impurities, input_value(inp, "ii_n") or 0.0)
+        edge, window = input_value(inp, "fermi_energy"), input_value(inp, "fsthick")
         if edge is not None and window is not None:
             sign = -1.0 if result.carrier == "holes" else 1.0
             inside = sign * (result.fermi_ev - edge)
@@ -247,7 +247,7 @@ def load_mobility(workdir: str | Path) -> MobilityData:
                     f"{result.carrier}: the energy window ({window:g} eV) cuts off carriers, use "
                     f"at least {need:.2f} eV."
                 )
-        frozen = _value(steps / "epw" / step.input_name, "dis_froz_max")
+        frozen = input_value(steps / "epw" / step.input_name, "dis_froz_max")
         if edge is None or window is None or frozen is None or result.carrier == "holes":
             continue
         if edge + window > frozen:
@@ -265,7 +265,7 @@ def load_mobility(workdir: str | Path) -> MobilityData:
             f"The Born charges add up to {charge:.2f} e per atom instead of 0: ph.x's potentials "
             "are wrong at small q, and so is the coupling. Use a denser k-mesh for the SCF.",
         )
-    if found and _wannier_unconverged(steps / "epw"):
+    if found and wannier_unconverged(steps / "epw"):
         notes.insert(
             0,
             "The Wannier functions did not converge: do not use these mobilities. Set another "
@@ -295,4 +295,10 @@ def mobility_csv(data: MobilityData) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["MobilityData", "load_mobility", "mobility_csv"]
+__all__ = [
+    "MobilityData",
+    "input_value",
+    "load_mobility",
+    "mobility_csv",
+    "wannier_unconverged",
+]

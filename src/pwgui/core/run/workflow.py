@@ -215,7 +215,7 @@ def reset_step(
         if (job.step_dir(name) / f"{stem}{suffix}").exists():
             base = f"{STEPS_DIR}/{name}/{stem}"
             renames.append((f"{base}{suffix}", f"{base}.{attempt}{suffix}"))
-    for key in ("started", "finished", "returncode", "error"):
+    for key in ("started", "finished", "returncode", "error", "unneeded"):
         entry.pop(key, None)
     entry["state"] = "pending"
     return renames
@@ -242,7 +242,7 @@ def plan_resume(
     record = json.loads(json.dumps(job.info()))
     entries: dict[str, dict[str, Any]] = record.get("steps", {})
     unfinished = [n for n in record.get("order", []) if entries[n].get("state") != "done"]
-    if not unfinished:
+    if all(entries[n].get("unneeded") for n in unfinished):
         raise RunError(f"Every step of the workflow in {job.workdir} has finished.")
     attempt = int(record.get("resumes", 0)) + 1
     renames = []
@@ -616,6 +616,11 @@ def supervise_workflow(
         if stop is not None:
             entry["state"] = stop
             continue
+        sources = [step.parent, *step.needs] if step.parent is not None else [*step.needs]
+        unneeded = next((e for n in sources if (e := steps.get(n, {})).get("unneeded")), None)
+        if unneeded is not None:
+            entry.update(state="skipped", unneeded=True, error=unneeded.get("error"))
+            continue
         if step.parent is not None and steps[step.parent]["state"] != "done":
             entry["state"] = "skipped"
             entry["error"] = f"Not run: step {step.parent!r} did not finish."
@@ -640,6 +645,12 @@ def supervise_workflow(
             if not rendered.ok or rendered.text is None:
                 problems = [i.message for i in rendered.issues if i.level == "error"]
                 raise RunError("; ".join(problems) or "no input could be written")
+            if rendered.unneeded:
+                entry.update(
+                    state="skipped", unneeded=True, finished=now(), error=rendered.unneeded
+                )
+                write_job(workdir, job)
+                continue
             if rendered.copy_from is not None and rendered.calculation is not None:
                 # the step keeps its parent's outdir (relative to each step's directory)
                 outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
@@ -713,7 +724,7 @@ def supervise_workflow(
         if state == "done":
             remember(step, rendered.calculation)
         write_job(workdir, job)
-    states = {e["state"] for e in steps.values()}
+    states = {"done" if e.get("unneeded") else e["state"] for e in steps.values()}
     overall: JobState
     if stop == "cancelled":
         overall = "cancelled"

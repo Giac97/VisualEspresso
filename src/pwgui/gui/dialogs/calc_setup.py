@@ -194,6 +194,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "gw": "Quasiparticle gap and bands, G₀W₀ (Yambo, norm-conserving, insulators)",
     "bse": "Optical absorption with excitons, BSE on G₀W₀ (Yambo; adds the GW steps)",
     "mobility": "Electron and hole mobility limited by phonons (EPW; adds the phonon steps)",
+    "superconductivity": "Coupling λ, Tc and gap of a metal (EPW; adds the phonon steps)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -560,6 +561,11 @@ class CalculationSetupDialog(QDialog):
             return parse_temperatures(edit.text())
         except ValueError:
             return ()
+
+    def _gap_temperatures(self) -> tuple[float, ...]:
+        """Empty means automatic, so an entry that is no number becomes 0 K, an issue."""
+        text = self.sc_temperatures.text()
+        return self._temperatures(self.sc_temperatures) or ((0.0,) if text.strip() else ())
 
     @staticmethod
     def _density(edit: QLineEdit) -> float:
@@ -1414,6 +1420,49 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.mob_form = form
+        supercond_box = QGroupBox("Superconductivity (EPW)")
+        column = QVBoxLayout(supercond_box)
+        self._property_check(column, "superconductivity")
+        form = QFormLayout()
+        self.sc_muc = _dspin(0.0, 0.9, defaults.supercond_muc, 0.01, 3, self)
+        self.sc_muc.setToolTip(
+            "The electrons' repulsion, which no step computes: usually 0.10 to 0.16. Tc depends "
+            "strongly on it; the results show Tc for any other value."
+        )
+        self._field(form, "Coulomb pseudopotential μ*", self.sc_muc, "supercond.muc")
+        self.sc_gap = QComboBox(self)
+        self.sc_gap.addItem("Isotropic Eliashberg equations", "isotropic")
+        self.sc_gap.addItem("Anisotropic Eliashberg equations (slow)", "anisotropic")
+        self.sc_gap.addItem("No gap, only Tc", "none")
+        self._field(form, "Gap", self.sc_gap, "supercond.gap")
+        self.sc_temperatures = QLineEdit(format_temperatures(defaults.supercond_temperatures), self)
+        self.sc_temperatures.setPlaceholderText("Automatic: up to Tc")
+        self.sc_temperatures.setToolTip(
+            "Of the gap: a list (2, 4) or a range with its step (1:8:1). Empty: chosen from Tc."
+        )
+        self._field(form, "Temperatures (K)", self.sc_temperatures, "supercond.t")
+        self.sc_fine_k = _dspin(0.01, 1.0, defaults.supercond_fine_kspacing, 0.01, 3, self)
+        self.sc_fine_q = _dspin(0.01, 1.0, defaults.supercond_fine_qspacing, 0.01, 3, self)
+        for field in (self.sc_fine_k, self.sc_fine_q):
+            field.setToolTip(
+                "Spacing of the interpolated mesh (Å⁻¹, with 2π). λ converges slowly with both; "
+                "the k-mesh becomes a multiple of the q-mesh."
+            )
+        self._field(form, "Fine k-spacing (Å⁻¹)", self.sc_fine_k, "supercond.fine")
+        self._field(form, "Fine q-spacing (Å⁻¹)", self.sc_fine_q, "supercond.fine_q")
+        self.sc_smearing = _dspin(0.005, 1.0, defaults.supercond_smearing_ev, 0.01, 3, self)
+        self._field(form, "Electron smearing (eV)", self.sc_smearing, "supercond.smearing")
+        self.sc_window = _dspin(0.05, 5.0, defaults.supercond_window_ev, 0.05, 2, self)
+        self._field(form, "Fermi window (eV)", self.sc_window, "supercond.window")
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "For nonmagnetic metals: the Eliashberg function on the fine meshes, Tc from it "
+                "(Allen–Dynes) and from the linearized equation, then the gap. Uses the phonons' "
+                "q-mesh and the Wannier functions' k-mesh set above. Takes hours."
+            )
+        )
+        self.sc_form = form
         return self._page(
             bands,
             dos,
@@ -1429,6 +1478,7 @@ class CalculationSetupDialog(QDialog):
             gw_box,
             bse_box,
             mobility_box,
+            supercond_box,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1902,18 +1952,24 @@ class CalculationSetupDialog(QDialog):
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
         for form, props in (
-            (self.bands_form, ("bands", "phonons", "gw", "bse", "mobility")),  # they share the path
-            (self.ph_form, ("phonons", "vibrations", "mobility")),
+            # they share the path
+            (
+                self.bands_form,
+                ("bands", "phonons", "gw", "bse", "mobility", "superconductivity"),
+            ),
+            (self.ph_form, ("phonons", "vibrations", "mobility", "superconductivity")),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
-            (self.w90_form, ("wannier", "mobility")),  # both build Wannier functions
+            # all build Wannier functions
+            (self.w90_form, ("wannier", "mobility", "superconductivity")),
             (self.optics_form, ("optics",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
             (self.gw_form, ("gw", "bse")),  # the BSE runs on the GW step
             (self.bse_form, ("bse",)),
             (self.mob_form, ("mobility",)),
+            (self.sc_form, ("superconductivity",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1923,7 +1979,9 @@ class CalculationSetupDialog(QDialog):
                     if widget is not None:
                         widget.setEnabled(used)
         for field in self._phonon_only:  # the molecule has no q-mesh and its own sum rule
-            field.setEnabled(checks["phonons"].isChecked() or checks["mobility"].isChecked())
+            field.setEnabled(
+                any(checks[p].isChecked() for p in ("phonons", "mobility", "superconductivity"))
+            )
         if not any(c.isChecked() for c in checks.values()) and self.study() is None:
             self.calc_type_note.hide()
 
@@ -2062,6 +2120,13 @@ class CalculationSetupDialog(QDialog):
             mobility_hall=self.mob_hall.currentData(),
             mobility_impurities_cm3=self._density(self.mob_impurities),
             mobility_impurity_charge=self.mob_charge.value(),
+            supercond_muc=self.sc_muc.value(),
+            supercond_gap=self.sc_gap.currentData(),
+            supercond_temperatures=self._gap_temperatures(),
+            supercond_fine_kspacing=self.sc_fine_k.value(),
+            supercond_fine_qspacing=self.sc_fine_q.value(),
+            supercond_smearing_ev=self.sc_smearing.value(),
+            supercond_window_ev=self.sc_window.value(),
             bse_valence=self.bse_valence.value(),
             bse_conduction=self.bse_conduction.value(),
             bse_solver=self.bse_solver.currentData(),
@@ -2325,6 +2390,13 @@ class CalculationSetupDialog(QDialog):
         self._select(self.mob_hall, post.mobility_hall)
         self.mob_impurities.setText(f"{post.mobility_impurities_cm3:.10g}")
         self.mob_charge.setValue(post.mobility_impurity_charge)
+        self.sc_muc.setValue(post.supercond_muc)
+        self._select(self.sc_gap, post.supercond_gap)
+        self.sc_temperatures.setText(format_temperatures(post.supercond_temperatures))
+        self.sc_fine_k.setValue(post.supercond_fine_kspacing)
+        self.sc_fine_q.setValue(post.supercond_fine_qspacing)
+        self.sc_smearing.setValue(post.supercond_smearing_ev)
+        self.sc_window.setValue(post.supercond_window_ev)
         self.bse_valence.setValue(post.bse_valence)
         self.bse_conduction.setValue(post.bse_conduction)
         self._select(self.bse_solver, post.bse_solver)

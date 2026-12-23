@@ -41,6 +41,13 @@ _RULES: tuple[tuple[str, str, str, str], ...] = (
         "energy window; then resume the workflow.",
     ),
     (
+        "initial guess for gap edge should be > 0",  # EPW's McMillan estimate is 0 (or NaN)
+        "supercond.no_attraction",
+        "The electron-phonon coupling is too weak for any superconductivity, even with a small μ*.",
+        "Check the interpolated bands and the density of states at the Fermi level; a metal such "
+        "as Cu or Na has no phonon-mediated superconductivity to find.",
+    ),
+    (
         "Wrong plot_num",
         "post.plot_num",
         "pp.x does not know the quantity asked for (plot_num).",
@@ -134,6 +141,20 @@ def _yambo_error(run: RunResult) -> Diagnosis | None:
     )
 
 
+def _epw_nan(run: RunResult) -> Diagnosis | None:
+    """EPW writes a coupling of NaN and reports success."""
+    from pwgui.core.run.jobfile import has_nan
+
+    if run.stdout_path.name != "epw.out" or not has_nan(run.stdout_path.parent, "epw.x"):
+        return None
+    return Diagnosis(
+        "epw.nan",
+        "EPW finished, but its electron-phonon coupling is not a number (NaN).",
+        "With ultrasoft or PAW pseudopotentials, use ecutrho = 4 × ecutwfc or norm-conserving "
+        "files; else check the potentials' files of the ph.x step.",
+    )
+
+
 def diagnose_post(run: RunResult) -> list[Diagnosis]:
     """Diagnoses of a failed dos.x/projwfc.x/pp.x run (empty when nothing matches or it
     succeeded; its summary still carries the crash message)."""
@@ -146,6 +167,8 @@ def diagnose_post(run: RunResult) -> list[Diagnosis]:
     if (stop := _neb_stop(run)) is not None:
         return [stop]
     if (stop := _yambo_error(run)) is not None:
+        return [stop]
+    if (stop := _epw_nan(run)) is not None:
         return [stop]
     if _phonon_not_converged(run):
         return [

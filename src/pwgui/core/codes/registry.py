@@ -181,6 +181,7 @@ PROGRAMS: Mapping[str, Program] = {
             pool_per_rank=True,
             done_marker="Total program execution",
             live_logs=("*.wout",),  # Wannier90 inside EPW: minutes without a line on stdout
+            nan_files=("decay.epmate", "decay.epmatp"),  # the coupling; EPW goes on with NaN
         ),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(  # btp2 interpolate / integrate: no MPI, success is its exit status

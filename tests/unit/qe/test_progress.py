@@ -254,3 +254,24 @@ def test_time_left_text(seconds, text) -> None:
 )
 def test_line_level(line, level) -> None:
     assert line_level(line) == level
+
+
+def test_epw_eliashberg(post_run) -> None:
+    steps = post_run("al-supercond")
+    for name, text in (
+        ("a2f", "&inputepw\n  eliashberg = .true.\n/\n"),
+        ("gap", "&inputepw\n  eliashberg = .true.\n  wscut = 0.4\n  nstemp = 2\n/\n"),
+    ):
+        (steps / name / "epw.in").write_text(text)
+    seen = follow(step_parser("epw.x", steps / "a2f"), steps / "a2f" / "epw.out")
+    assert any(p.text.startswith("Eliashberg function, fine q-point") for p in seen)
+    last = follow(step_parser("epw.x", steps / "tc"), steps / "tc" / "epw.out")[-1]
+    assert last.text.startswith("linearized Eliashberg equation: eigenvalue 0.")
+    assert len(last.series[0].x) == 16
+    seen = follow(step_parser("epw.x", steps / "gap"), steps / "gap" / "epw.out")
+    assert any("at 1.5 K, iteration 5: gap" in p.text for p in seen)
+    assert "(2 of 2 temperatures)" in seen[-1].text
+    assert seen[-1].fraction is None  # each temperature takes longer than the one before
+    iterations, gaps = seen[-1].series
+    assert iterations.name == "gap"
+    assert gaps.x == (1.5, 2.5)

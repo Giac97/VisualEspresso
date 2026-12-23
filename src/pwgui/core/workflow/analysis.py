@@ -12,6 +12,7 @@ File I/O: call it off the GUI thread (``check_workflow`` does).
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import json
 import xml.etree.ElementTree as ET
@@ -21,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import bse, epw, gw, neb, phonon, vibrations
+from pwgui.core.qe import bse, epw, gw, neb, phonon, supercond, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -168,6 +169,10 @@ def analyze_step(
         return _excitons(stepdir)
     if step.kind == "mob":
         return _mobility(stepdir, step)
+    if step.kind == "a2f":
+        return _a2f(stepdir, step)
+    if step.kind == "eliashberg":
+        return _eliashberg(stepdir, step)
     if step.kind == "matdyn" and step.options.get("dos"):
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
@@ -436,6 +441,69 @@ def _mobility(stepdir: Path, step: Step) -> dict[str, Any]:
         "temperatures": [float(t) for t in found.temperatures],
         "mobility": [float(m) for m in found.average],
         "converged": found.converged,
+    }
+
+
+def _a2f(stepdir: Path, step: Step) -> dict[str, Any]:
+    found = supercond.read_a2f(_single(stepdir, "*.a2f", "epw.x"))
+    fermi, dos = supercond.read_fermi_level(stepdir / step.output_name)
+    write_step_results(
+        stepdir,
+        "a2f",
+        {
+            "energies_mev": found.energies_mev,
+            "a2f": found.a2f,
+            "cumulative": found.cumulative,
+            "summed_lambda": found.summed_lambda,
+            "electron_smearing_ev": found.electron_smearing_ev,
+            "fermi_ev": fermi,
+            "dos": dos,
+        },
+    )
+    muc = float(step.options.get("supercond_muc", 0.1))
+    estimate = supercond.tc_estimates(found, muc)
+    return {
+        "kind": "a2f",
+        "lambda": found.coupling,
+        "omega_log_mev": estimate.omega_log_mev,
+        "muc": muc,
+        "tc_k": estimate.allen_dynes,
+    }
+
+
+def _eliashberg(stepdir: Path, step: Step) -> dict[str, Any]:
+    path = stepdir / step.output_name
+    if step.options.get("solve") == "tc":
+        found = supercond.read_eigenvalues(path)
+        arrays = {"temperatures": found.temperatures, "eigenvalues": found.values}
+        write_step_results(stepdir, "eliashberg_tc", arrays)
+        return {"kind": "eliashberg_tc", "tc_k": found.tc}
+    gaps = supercond.read_gaps(path)
+    files = supercond.distribution_files(stepdir)
+    distributions: list[tuple[float, list[float], list[float]]] = []
+    for gap in gaps:
+        near = min(files, key=lambda t: abs(t - gap.temperature), default=None)
+        if near is not None and abs(near - gap.temperature) < 0.006:  # two decimals in the name
+            x, y = supercond.read_distribution(files[near])
+            distributions.append((gap.temperature, x.tolist(), y.tolist()))
+    mode = str(step.options.get("supercond_gap", "isotropic"))
+    write_step_results(
+        stepdir,
+        "gap",
+        {
+            "mode": mode,
+            "gaps": [dataclasses.asdict(g) for g in gaps],
+            "distributions": distributions,
+        },
+    )
+    first = gaps[0]
+    return {
+        "kind": "gap",
+        "mode": mode,
+        "temperature": first.temperature,
+        "lowest_mev": first.lowest,
+        "highest_mev": first.highest,
+        "converged": first.converged,
     }
 
 
@@ -775,6 +843,19 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
         name = "Hole" if analysis["carrier"] == "holes" else "Electron"
         text = f"{name} mobility {analysis['mobility'][0]:.4g} cm²/Vs"
         text += f" at {analysis['temperatures'][0]:g} K"
+        return text if analysis["converged"] else f"{text} (not converged)"
+    if kind == "a2f":
+        text = f"λ = {analysis['lambda']:.2f}, "
+        if not analysis["tc_k"]:
+            return text + f"no superconductivity with μ* = {analysis['muc']:g}"
+        return text + f"Tc about {analysis['tc_k']:.3g} K (Allen–Dynes, μ* = {analysis['muc']:g})"
+    if kind == "eliashberg_tc":
+        tc = analysis["tc_k"]
+        return f"Tc {tc:.3g} K (isotropic)" if tc else "Tc outside the temperatures tried"
+    if kind == "gap":
+        low, high = analysis["lowest_mev"], analysis["highest_mev"]
+        gap = f"{low:.3g}" if high - low < 1e-6 else f"{low:.3g} to {high:.3g}"
+        text = f"Gap {gap} meV at {analysis['temperature']:g} K"
         return text if analysis["converged"] else f"{text} (not converged)"
     if kind == "excitons":
         text = f"Lowest exciton {analysis['lowest_ev']:.2f} eV"

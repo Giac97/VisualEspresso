@@ -195,7 +195,8 @@ class WannierParser(StepParser):
 
 class EpwParser(StepParser):
     """epw.x: the Wannier functions (its ``.wout``), the coupling at each coarse q-point, the
-    fine q-points and the iterations of the Boltzmann equation."""
+    fine q-points, the iterations of the Boltzmann equation, and those of the Eliashberg equations
+    (the gap at each temperature)."""
 
     _KPOINT = re.compile(r"^\s*(\d+) of\s+(\d+) on ionode")
     _STAGE = re.compile(r"^\s*(AMN|MMN)\b(?! calculated)")
@@ -208,8 +209,25 @@ class EpwParser(StepParser):
     _MORE = re.compile(r"^\s+(-?\d\.\d+E[+-]\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$")
     _CHANGE = re.compile(r"^\s+(\S+)\s+Max error")
 
-    def __init__(self, coarse_q: int | None = None) -> None:
+    _GAP_TEMPERATURE = re.compile(r"^\s*temp\(\s*(\d+)\)\s*=\s*(\S+) K")
+    _GAP_ROW = re.compile(r"^\s+(\d+)\s+\S+E[+-]\d+\s+\S+E[+-]\d+\s+(-?\d\.\d+E[+-]\d+)")
+    _EIGENVALUE_HEAD = re.compile(r"^\s*\(K\)\s+eigenvalue")
+    _EIGENVALUE = re.compile(r"^\s+(\d+\.\d+)\s+(\d+\.\d+)\s+\d+\s+\d+\.\d+\s+\d+\s*$")
+
+    def __init__(
+        self,
+        coarse_q: int | None = None,
+        temperatures: int | None = None,
+        fine: str = "scattering",
+    ) -> None:
+        """``temperatures``: of the Eliashberg equations. ``fine``: what the fine q-points give."""
         self._coarse_q = coarse_q
+        self._temperatures = temperatures
+        self._fine = fine
+        self._gap_at: tuple[int, float] | None = None
+        self._gap: dict[int, float] = {}
+        self._gaps: dict[float, float] = {}
+        self._eigenvalues: dict[float, float] | None = None
         self._wannier = WannierParser()
         self._now = StepProgress()
         self._stage = ""
@@ -224,6 +242,18 @@ class EpwParser(StepParser):
         if "<--" in line:
             self._wannier.feed(line)
             self._now = self._wannier.progress()
+        elif m := self._GAP_TEMPERATURE.match(line):
+            self._gap_at, self._gap = (int(m[1]), _float(m[2])), {}
+        elif self._gap_at is not None:
+            if m := self._GAP_ROW.match(line):
+                self._gap[int(m[1])] = _float(m[2])
+            elif "Convergence was reached in nsiter" in line and self._gap:
+                self._gaps[self._gap_at[1]] = self._gap[max(self._gap)]
+        elif self._EIGENVALUE_HEAD.match(line):
+            self._eigenvalues = {}
+        elif self._eigenvalues is not None:
+            if m := self._EIGENVALUE.match(line):
+                self._eigenvalues[_float(m[1])] = _float(m[2])
         elif m := self._STAGE.match(line):
             self._stage = "projections" if m[1] == "AMN" else "overlaps"
         elif self._stage and (m := self._KPOINT.match(line)):
@@ -238,11 +268,11 @@ class EpwParser(StepParser):
             )
         elif m := self._FINE_START.match(line):
             points = "q-point" if m[1] == "1" else "q-points"
-            self._now = StepProgress(f"scattering, {m[1]} fine {points}", "scattering", 0.0)
+            self._now = StepProgress(f"{self._fine}, {m[1]} fine {points}", self._fine, 0.0)
         elif m := self._FINE.match(line):
             q, total = int(m[1]), int(m[2])
             self._now = StepProgress(
-                f"scattering, fine q-point {q} of {total}", "scattering", q / total
+                f"{self._fine}, fine q-point {q} of {total}", self._fine, q / total
             )
         elif self._SERTA.match(line):
             self._iteration = 0
@@ -269,7 +299,42 @@ class EpwParser(StepParser):
         elif m := self._CHANGE.match(line):
             self._change[iteration] = _float(m[1])
 
+    def _gap_progress(self) -> StepProgress:
+        assert self._gap_at is not None
+        number, temperature = self._gap_at
+        total = self._temperatures
+        series = []
+        if self._gap:
+            title, label = f"Gap at {temperature:.4g} K", "Gap (meV)"
+            series.append(Series("gap", title, "Iteration", label, *_columns(self._gap)))
+        if self._gaps:
+            ts = sorted(self._gaps)
+            values = tuple(self._gaps[t] for t in ts)
+            series.append(
+                Series("gaps", "Gap against temperature", "Temperature (K)", "Gap (meV)",
+                       tuple(ts), values)
+            )  # fmt: skip
+        text = f"Eliashberg equations at {temperature:.4g} K"
+        if self._gap:
+            last = max(self._gap)
+            text += f", iteration {last}: gap {self._gap[last]:.4g} meV"
+        # each temperature needs more iterations than the one below: no share of the step
+        text += f" ({number} of {total} temperatures)" if total else ""
+        return StepProgress(text, series=tuple(series))
+
     def progress(self) -> StepProgress:
+        if self._gap_at is not None:
+            return self._gap_progress()
+        if self._eigenvalues:
+            ts = tuple(sorted(self._eigenvalues))
+            values = tuple(self._eigenvalues[t] for t in ts)
+            return StepProgress(
+                f"linearized Eliashberg equation: eigenvalue {values[-1]:.4g} at {ts[-1]:.4g} K",
+                series=(
+                    Series("eigenvalues", "Largest eigenvalue (1 at Tc)", "Temperature (K)",
+                           "Eigenvalue", ts, values),
+                ),
+            )  # fmt: skip
         if not self._mobility:
             # the spread stays in view while the coupling is computed
             spread = self._wannier.progress().series
@@ -410,6 +475,11 @@ def step_parser(program: str, step_dir: Path | None = None) -> StepParser | None
         total = 1
         for n in mesh:
             total *= int(n or 0)
+        temperatures = _input_value(step_dir, "epw.in", "nstemp")
+        solver = _input_value(step_dir, "epw.in", "wscut") is not None
+        if _has_flag(step_dir, "epw.in", "eliashberg"):
+            count = int(temperatures) if temperatures and solver else None
+            return EpwParser(total or None, count, "Eliashberg function")
         return EpwParser(total or None)
     if program in ("yambo", "ypp", "p2y"):
         return YamboParser()
@@ -520,6 +590,16 @@ def _yambo_seconds(text: str) -> float | None:
     parts = re.findall(r"(\d+)([dhms])", text)
     scale = {"d": 86400, "h": 3600, "m": 60, "s": 1}
     return float(sum(int(n) * scale[unit] for n, unit in parts)) if parts else None
+
+
+def _has_flag(step_dir: Path | None, name: str, variable: str) -> bool:
+    if step_dir is None:
+        return False
+    try:
+        text = (step_dir / name).read_text(errors="replace")
+    except OSError:
+        return False
+    return re.search(rf"^\s*{variable}\s*=\s*\.true\.", text, re.MULTILINE) is not None
 
 
 def _input_value(step_dir: Path | None, name: str, variable: str) -> float | None:

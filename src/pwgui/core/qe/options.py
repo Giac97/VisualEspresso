@@ -78,6 +78,7 @@ Property = Literal[
     "gw",
     "bse",
     "mobility",
+    "superconductivity",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -266,6 +267,14 @@ class PostOptions:
     mobility_hall: str = ""  # Cartesian direction of the magnetic field: "x", "y", "z"
     mobility_impurities_cm3: float = 0.0  # ionized impurities that scatter the carriers
     mobility_impurity_charge: float = 1.0  # their charge (e)
+    #: superconductivity (core.qe.supercond) on the same coarse meshes
+    supercond_muc: float = 0.1  # μ*, the Coulomb pseudopotential
+    supercond_gap: str = "isotropic"  # Eliashberg equations: or "anisotropic", "none"
+    supercond_temperatures: tuple[float, ...] = ()  # of the gap (K); empty: chosen below Tc
+    supercond_fine_kspacing: float = 0.15  # Å⁻¹ incl. 2π: interpolated meshes
+    supercond_fine_qspacing: float = 0.3
+    supercond_smearing_ev: float = 0.1  # of the electrons at the Fermi level
+    supercond_window_ev: float = 0.4  # states this close to the Fermi level couple
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

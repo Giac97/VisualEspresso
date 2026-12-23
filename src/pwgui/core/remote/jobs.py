@@ -97,7 +97,7 @@ FETCH_TIMEOUT_S = 600.0
 EXCLUDE_PATTERNS = (
     *("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*", "mix_rho*", "_ph*"),
     *("ns.wf*", "ndb.pp*", "ndb.dipoles*", "ndb.BS_*"),  # Yambo's largest databases
-    *("*.epmatwp", "*.epmatk*", "[FI]epmatk*", "sparse*_*"),  # EPW's matrix elements
+    *("*.ephmat", "*.epmatwp", "*.epmatk*", "[FI]epmatk*", "sparse*_*"),  # EPW's matrix elements
 )
 
 

@@ -144,7 +144,8 @@ def epw_setup(
     if setup is None:
         return None, issues
     occupied = occupied_bands(scf)
-    if setup.num_wann <= occupied:
+    # a metal's highest occupied band is a conduction band
+    if setup.num_wann < occupied + (not is_metal(scf)):
         issues.append(
             Issue(
                 "error",
@@ -158,13 +159,14 @@ def epw_setup(
     return dataclasses.replace(setup, mesh=coarse_mesh(scf.structure, post)), issues
 
 
-def unsupported(scf: PwCalculation) -> Issue | None:
-    """What excludes a mobility whatever its settings (beyond the phonons' own limits)."""
+def coupling_unsupported(scf: PwCalculation, prefix: str) -> Issue | None:
+    """What excludes every property of the electron-phonon coupling; ``prefix`` starts the issues'
+    codes."""
     system = scf.params().get("system", {})
     if system.get("nspin") == 2 or magnetic_spinors(scf):
         return Issue(
             "error",
-            "mobility.spin",
+            f"{prefix}.spin",
             "EPW does not support magnetic calculations: set Spin treatment to none or spin–orbit "
             "and remove the magnetic moments.",
             "system.nspin",
@@ -172,11 +174,54 @@ def unsupported(scf: PwCalculation) -> Issue | None:
     if not all(scf.structure.pbc) and slab_axis(scf.structure) != 2:
         return Issue(
             "error",
-            "mobility.periodic",
-            "Mobilities are computed for crystals, and for slabs whose vacuum is along z and "
-            "perpendicular to the layer.",
+            f"{prefix}.periodic",
+            "The electron-phonon coupling is computed for crystals, and for slabs whose vacuum is "
+            "along z and perpendicular to the layer.",
             "structure",
         )
+    if any(system.get(key) is True for key in (*_NO_SYMMETRY, "nosym_evc")):
+        return Issue(
+            "error",
+            f"{prefix}.nosym",
+            "EPW crashes when pw.x ran without symmetry: remove nosym, nosym_evc and noinv.",
+            "system.nosym",
+        )
+    if scf.hubbard is not None and scf.hubbard.u:
+        return Issue(
+            "error",
+            f"{prefix}.hubbard",
+            "The electron-phonon coupling with Hubbard U is not supported by PWGui.",
+            "hubbard",
+        )
+    return None
+
+
+def grid_issues(scf: PwCalculation, prefix: str) -> list[Issue]:
+    """EPW 6.0 (QE 7.5, ``dvscf_read``) takes the potential's change to the smooth grid before it
+    adds the augmentation charges' part, which needs the dense one, and reads beyond its end. With
+    two grids the coupling is wrong, often NaN, and depends on the number of processes."""
+    system = scf.params().get("system", {})
+    ecutwfc = float(system.get("ecutwfc") or 0)
+    ecutrho = float(system.get("ecutrho") or 4 * ecutwfc)
+    augmented = sorted(k for k, i in scf.pseudos.items() if i.is_ultrasoft_or_paw)
+    if not augmented or ecutrho <= 4.0000001 * ecutwfc:
+        return []
+    return [
+        Issue(
+            "error",
+            f"{prefix}.double_grid",
+            f"EPW computes a wrong coupling with ultrasoft or PAW files ({', '.join(augmented)}) "
+            f"when ecutrho is above 4 × ecutwfc: raise ecutwfc to {ecutrho / 4:g} Ry (and keep "
+            f"ecutrho at {ecutrho:g} Ry), or choose norm-conserving files.",
+            "system.ecutwfc",
+        )
+    ]
+
+
+def unsupported(scf: PwCalculation) -> Issue | None:
+    """What excludes a mobility whatever its settings (beyond the phonons' own limits)."""
+    if (blocked := coupling_unsupported(scf, "mobility")) is not None:
+        return blocked
     if is_slab(scf.structure) and not cutoff_2d(scf):
         return Issue(
             "error",
@@ -200,20 +245,6 @@ def unsupported(scf: PwCalculation) -> Issue | None:
             "A mobility needs a band gap: use fixed occupations (an insulator or semiconductor).",
             "system.occupations",
         )
-    if any(system.get(key) is True for key in (*_NO_SYMMETRY, "nosym_evc")):
-        return Issue(
-            "error",
-            "mobility.nosym",
-            "EPW crashes when pw.x ran without symmetry: remove nosym, nosym_evc and noinv.",
-            "system.nosym",
-        )
-    if scf.hubbard is not None and scf.hubbard.u:
-        return Issue(
-            "error",
-            "mobility.hubbard",
-            "Mobilities with Hubbard U are not supported by PWGui.",
-            "hubbard",
-        )
     return None
 
 
@@ -223,6 +254,7 @@ def mobility_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
     if blocked is not None:
         return [blocked]
     _, issues = epw_setup(scf, post)
+    issues += grid_issues(scf, "mobility")
 
     def add(level: str, code: str, message: str, where: str) -> None:
         issues.append(Issue(level, f"mobility.{code}", message, where))  # type: ignore[arg-type]
@@ -304,12 +336,12 @@ def nscf_for(scf: PwCalculation, setup: wannier.WannierSetup) -> PwCalculation:
 
 
 # ====================================================================== inputs
-def _text(title: str, values: Sequence[tuple[str, str]]) -> str:
+def namelist_text(title: str, values: Sequence[tuple[str, str]]) -> str:
     lines = [title, "&inputepw", *(f"  {k} = {v}" for k, v in values), "/"]
     return "\n".join(lines) + "\n"
 
 
-def _common(
+def common_values(
     scf: PwCalculation, post: PostOptions, setup: wannier.WannierSetup, outdir: str, save: str
 ) -> list[tuple[str, str]]:
     q = q_mesh(scf.structure, post)
@@ -321,12 +353,12 @@ def _common(
         ("elph", f(True)),
         ("etf_mem", f(1)),
         ("vme", f("wannier")),
-        # ε∞ and Z* are always there (ph.x computes them for an insulator); where the charges
-        # vanish by symmetry this changes nothing
-        ("lpolar", f(True)),
+        # ph.x computes ε∞ and Z* for every insulator; where the charges vanish by symmetry this
+        # changes nothing. A metal screens the long-range part
+        ("lpolar", f(not is_metal(scf))),
         ("nbndsub", f(setup.num_wann)),
     ]
-    if is_slab(scf.structure):
+    if is_slab(scf.structure) and not is_metal(scf):
         values.append(("system_2d", f(SYSTEM_2D)))
     values += [(f"nk{i + 1}", f(n)) for i, n in enumerate(setup.mesh)]
     values += [(f"nq{i + 1}", f(n)) for i, n in enumerate(q)]
@@ -343,7 +375,7 @@ def coupling_text(
     """``epw.in`` of the coupling step. Without ``fit`` (not known yet) the erfc weight is the
     options', relative to 0."""
     f = format_value
-    values = _common(scf, post, setup, outdir, f"./{SAVE_DIR}")
+    values = common_values(scf, post, setup, outdir, f"./{SAVE_DIR}")
     values += [
         ("epwwrite", f(True)),
         ("epwread", f(False)),
@@ -376,7 +408,7 @@ def coupling_text(
     values += [("fsthick", f(100.0)), ("degaussw", f(0.01)), ("temps", f(1.0))]
     values += [(f"n{m}f{i}", f(1)) for m in "kq" for i in (1, 2, 3)]
     mesh = "x".join(str(n) for n in setup.mesh)
-    return _text(f"Electron-phonon coupling, {mesh} k-points", values)
+    return namelist_text(f"Electron-phonon coupling, {mesh} k-points", values)
 
 
 def mobility_text(
@@ -390,7 +422,7 @@ def mobility_text(
     """``epw.in`` of one carrier's mobility; ``edge_ev`` is its band edge on the fine mesh."""
     f = format_value
     sign = 1 if carrier == "electrons" else -1
-    values = _common(scf, post, setup, outdir, f"./{SAVE_DIR}")
+    values = common_values(scf, post, setup, outdir, f"./{SAVE_DIR}")
     values += [
         ("epwwrite", f(False)),
         ("epwread", f(True)),
@@ -423,7 +455,7 @@ def mobility_text(
         ]
     mesh = fine_mesh(scf.structure, post)
     values += [(f"n{m}f{i + 1}", f(n)) for m in "kq" for i, n in enumerate(mesh)]
-    return _text(f"Mobility of {carrier}, {mesh[0]}x{mesh[1]}x{mesh[2]} points", values)
+    return namelist_text(f"Mobility of {carrier}, {mesh[0]}x{mesh[1]}x{mesh[2]} points", values)
 
 
 # ====================================================================== files between steps
@@ -600,6 +632,26 @@ def symmetry_error(
     near = np.abs(energies - extreme) < EDGE_RANGE_EV
     return max(
         float(np.max(np.abs(h.energies(kpoints[near] @ w)[:, band] - energies[near])))
+        for w in rotations
+    )
+
+
+def fermi_symmetry_error(
+    h: Hamiltonian,
+    rotations: NDArray[np.int64],
+    mesh: tuple[int, int, int],
+    fermi_ev: float,
+    window_ev: float,
+) -> float:
+    """:func:`symmetry_error` of the states within ``window_ev`` of the Fermi level (eV)."""
+    kpoints = wannier.mesh_points(mesh)
+    energies = h.energies(kpoints)
+    near = np.abs(energies - fermi_ev) < window_ev
+    if not near.any():
+        return 0.0
+    points = np.any(near, axis=1)
+    return max(
+        float(np.max(np.abs(h.energies(kpoints[points] @ w) - energies[points])[near[points]]))
         for w in rotations
     )
 
@@ -791,18 +843,23 @@ __all__ = [
     "band_edges",
     "carriers",
     "coarse_mesh",
+    "common_values",
     "conductivity_mass",
     "coupling_links",
     "coupling_text",
+    "coupling_unsupported",
     "density",
     "epw_setup",
+    "fermi_symmetry_error",
     "fine_mesh",
+    "grid_issues",
     "irreducible_qpoints",
     "is_slab",
     "layer_root",
     "mobility_issues",
     "mobility_links",
     "mobility_text",
+    "namelist_text",
     "nscf_for",
     "outdir_of",
     "read_hamiltonian",

@@ -107,6 +107,7 @@ from pwgui.core.workflow.studies import (
     load_study,
     suggested_options,
 )
+from pwgui.core.workflow.supercond_data import SupercondData, load_supercond
 from pwgui.core.workflow.tddfpt_data import TddfptData, load_tddfpt
 from pwgui.core.workflow.transport_data import TransportData, load_transport
 from pwgui.core.workflow.vibration_data import VibrationData, load_vibrations
@@ -147,6 +148,7 @@ from pwgui.gui.documents.study import (
     EosDocument,
     StudyDocument,
 )
+from pwgui.gui.documents.superconductivity import SupercondDocument
 from pwgui.gui.documents.tddfpt import TddfptDocument
 from pwgui.gui.documents.transport import TransportDocument
 from pwgui.gui.documents.vibrations import VibrationDocument
@@ -546,6 +548,12 @@ class MainWindow(QMainWindow):
             tip="Electron and hole mobilities against temperature (EPW) of the workflow "
             "selected in the project tree or monitored",
         )
+        self.act_supercond_results = self._action(
+            "&Superconductivity (EPW)",
+            self.show_supercond,
+            tip="Eliashberg function, coupling, Tc and gap (EPW) of the workflow selected in the "
+            "project tree or monitored",
+        )
         self.act_bse_results = self._action(
             "Absorption with E&xcitons (BSE)",
             self.show_bse,
@@ -651,6 +659,7 @@ class MainWindow(QMainWindow):
             ("&Quasiparticle Bands (GW)…", ("gw",)),
             ("Absorption with E&xcitons (BSE)…", ("bse",)),
             ("Carrier &Mobility (EPW)…", ("mobility",)),
+            ("&Superconductivity (EPW)…", ("superconductivity",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -706,6 +715,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_gw_results)
         analysis.addAction(self.act_bse_results)
         analysis.addAction(self.act_mobility_results)
+        analysis.addAction(self.act_supercond_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1345,6 +1355,46 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_mobility(workdir), shown, failed, self)
+
+    def supercond_documents(self) -> list[SupercondDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), SupercondDocument)
+        ]
+
+    def show_supercond(self) -> None:
+        """Analysis → Superconductivity: of the workflow selected in the project tree (or a step
+        of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a superconductivity (EPW) step in the project tree, or "
+                "show its monitor.",
+                10000,
+            )
+            return
+        self.open_supercond(*target)
+
+    def open_supercond(self, workdir: Path, name: str) -> None:
+        """The superconductivity of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.supercond_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: SupercondData) -> None:
+            if data.spectrum is None:
+                self.statusBar().showMessage(f"{name}: no coupling yet ({data.error})", 15000)
+                return
+            doc = SupercondDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Superconductivity: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_supercond(workdir), shown, failed, self)
 
     def vibration_documents(self) -> list[VibrationDocument]:
         return [
@@ -2944,6 +2994,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "mob" and info.state == "done":
             self.open_mobility(job.workdir, job.name)
             return
+        if info is not None and info.kind in ("a2f", "eliashberg") and info.state == "done":
+            self.open_supercond(job.workdir, job.name)
+            return
         if info is not None and info.kind in ("bse", "excitons") and info.state == "done":
             self.open_bse(job.workdir, job.name)
             return
@@ -3155,6 +3208,8 @@ class MainWindow(QMainWindow):
             quasiparticles.restyle()
         for mobility in self.mobility_documents():
             mobility.restyle()
+        for superconductivity in self.supercond_documents():
+            superconductivity.restyle()
         for absorption in self.bse_documents():
             absorption.restyle()
         for vibrations in self.vibration_documents():

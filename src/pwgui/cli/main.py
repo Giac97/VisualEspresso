@@ -180,7 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
         "vibrations (of a molecule: ph.x at Γ, infrared intensities), "
         "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only), "
         "bse (Yambo: absorption with excitons, after the same GW run), "
-        "mobility (EPW: phonon-limited electron and hole mobilities of a semiconductor)",
+        "mobility (EPW: phonon-limited electron and hole mobilities of a semiconductor), "
+        "superconductivity (EPW: coupling, Tc and gap of a metal)",
     )
     properties.add_argument(
         "--gw-kspacing",
@@ -263,6 +264,57 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
         metavar="E",
         help="mobility: charge of an ionized impurity (1)",
+    )
+    properties.add_argument(
+        "--supercond-muc",
+        type=float,
+        default=0.1,
+        metavar="MU",
+        help="superconductivity: Coulomb pseudopotential μ* (0.1; usually 0.1 to 0.16)",
+    )
+    properties.add_argument(
+        "--supercond-gap",
+        choices=("isotropic", "anisotropic", "none"),
+        default="isotropic",
+        help="superconductivity: Eliashberg equations for the gap (isotropic); anisotropic ones "
+        "give it on the Fermi surface and take much longer",
+    )
+    properties.add_argument(
+        "--supercond-temperatures",
+        type=_temperatures,
+        default=(),
+        metavar="T,T,…",
+        help="superconductivity: temperatures of the gap in K, also as ranges 1:8:1 (chosen from "
+        "Tc)",
+    )
+    properties.add_argument(
+        "--supercond-fine-kspacing",
+        type=float,
+        default=0.15,
+        metavar="D",
+        help="superconductivity: spacing of the interpolated k-mesh in 1/Å incl. 2π (0.15); the "
+        "coarse meshes are --phonon-qspacing and --wannier-kspacing",
+    )
+    properties.add_argument(
+        "--supercond-fine-qspacing",
+        type=float,
+        default=0.3,
+        metavar="D",
+        help="superconductivity: spacing of the interpolated q-mesh in 1/Å incl. 2π (0.3)",
+    )
+    properties.add_argument(
+        "--supercond-smearing",
+        type=float,
+        default=0.1,
+        metavar="EV",
+        help="superconductivity: smearing of the electrons at the Fermi level (0.1)",
+    )
+    properties.add_argument(
+        "--supercond-window",
+        type=float,
+        default=0.4,
+        metavar="EV",
+        help="superconductivity: states this close to the Fermi level are included (0.4)",
     )
     properties.add_argument(
         "--bse-range",
@@ -1493,6 +1545,13 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         mobility_hall=args.mobility_hall,
         mobility_impurities_cm3=args.mobility_impurities,
         mobility_impurity_charge=args.mobility_impurity_charge,
+        supercond_muc=args.supercond_muc,
+        supercond_gap=args.supercond_gap,
+        supercond_temperatures=args.supercond_temperatures,
+        supercond_fine_kspacing=args.supercond_fine_kspacing,
+        supercond_fine_qspacing=args.supercond_fine_qspacing,
+        supercond_smearing_ev=args.supercond_smearing,
+        supercond_window_ev=args.supercond_window,
         bse_valence=args.bse_range[0],
         bse_conduction=args.bse_range[1],
         bse_solver=args.bse_solver,
@@ -1654,6 +1713,8 @@ def _run_workflow(
         _print_gw(job.workdir)
     if any(s.kind == "mob" for s in workflow.steps):
         _print_mobility(job.workdir)
+    if any(s.kind == "a2f" for s in workflow.steps):
+        _print_supercond(job.workdir)
     if any(s.kind == "bse" for s in workflow.steps):
         _print_bse(job.workdir)
     state = job.status()
@@ -1734,6 +1795,33 @@ def _print_mobility(workdir: Path) -> None:
             if m.hall_factor is not None and m.hall_mobility is not None:
                 line += f" {m.hall_factor[i]:11.3g} {m.hall_mobility[i]:10.4g}"
             print(line)
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+
+
+def _print_supercond(workdir: Path) -> None:
+    from pwgui.core.workflow.supercond_data import load_supercond
+
+    data = load_supercond(workdir)
+    estimate = data.estimate()
+    if data.spectrum is None or estimate is None:
+        print(f"Superconductivity: {data.error}", file=sys.stderr)
+        return
+    print(f"Superconductivity (EPW), μ* = {data.muc:g}")
+    print(f"  λ                    {data.spectrum.coupling:8.3f}")
+    print(f"  ω_log                {estimate.omega_log_mev:8.3f} meV")
+    print(f"  Tc, McMillan         {estimate.mcmillan:8.3f} K")
+    print(f"  Tc, Allen–Dynes      {estimate.allen_dynes:8.3f} K")
+    if data.tc:
+        print(f"  Tc, isotropic        {data.tc:8.3f} K (Eliashberg equation)")
+    if data.gap_ratio is not None:
+        print(f"  2Δ/k_BTc             {data.gap_ratio:8.3f}")
+    if data.gaps:
+        print(f"  {data.mode} gap (meV)")
+        print("     T (K)       gap    lowest   highest")
+        for g in data.gaps:
+            mark = "" if g.converged else "  not converged"
+            print(f"  {g.temperature:8.3f} {g.gap:9.4f} {g.lowest:9.4f} {g.highest:9.4f}{mark}")
     for note in data.notes:
         print(f"note: {note}", file=sys.stderr)
 

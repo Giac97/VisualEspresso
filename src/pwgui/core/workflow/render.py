@@ -9,6 +9,7 @@ for previews. The two differ only below a relaxation, whose final structure is k
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import posixpath
 from collections.abc import Mapping
@@ -27,6 +28,7 @@ from pwgui.core.qe import (
     neb,
     optics,
     phonon,
+    supercond,
     tddfpt,
     transport,
     vibrations,
@@ -60,10 +62,18 @@ KPATH_FILE = "kpath.json"
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
 PHONON_KINDS = frozenset({"ph", "q2r", "matdyn"})
-EPW_KINDS = frozenset({"epw", "mob"})
+EPW_KINDS = frozenset({"epw", "mob", "a2f", "eliashberg"})
 GW_KINDS = frozenset({"p2y", "yinit", "gw", "bse", "excitons"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
+
+
+def _coupling_issues(scf: PwCalculation, step: Step) -> list[Issue]:
+    """What stops the EPW steps of the property ``step`` belongs to."""
+    post = _post(step.options)
+    if step.options.get("superconductivity"):
+        return supercond.supercond_issues(scf, post)
+    return epw.mobility_issues(scf, post)
 
 
 @dataclass(frozen=True, eq=False)
@@ -86,6 +96,9 @@ class RenderedStep:
     links: tuple[tuple[str, str], ...] = ()
     #: ph.x continues the unfinished run in this outdir (relative to the step's directory)
     recovers: str | None = None
+    #: why there is nothing for the step to compute (known once the steps above it ran): it is then
+    #: left out, and the workflow is complete without it
+    unneeded: str = ""
 
     @property
     def ok(self) -> bool:
@@ -296,7 +309,7 @@ class _Renderer:
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "nscf" and step.options.get("epw") and step.parent is not None:
-            found = epw.mobility_issues(self.calculation(step.parent), _post(step.options))
+            found = _coupling_issues(self.calculation(step.parent), step)
             issues += found
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)
@@ -483,7 +496,7 @@ class _Renderer:
         scf_step = next(a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf"))
         scf = self.calculation(scf_step.name)
         post = _post(step.options)
-        issues = epw.mobility_issues(scf, post)
+        issues = _coupling_issues(scf, step)
         setup, _ = epw.epw_setup(scf, post)
         if setup is None or has_errors(issues):
             return RenderedStep(step, None, tuple(issues), None)
@@ -493,8 +506,16 @@ class _Renderer:
         steps = self.steps_dir
         ran = steps is not None and (steps / str(step.parent)).is_dir()
         links: dict[str, Path] = {}
+        unneeded = ""
+        above = None if steps is None or not ran else steps / str(step.parent)
         try:
-            if step.kind == "epw":
+            if step.kind == "a2f":
+                text = supercond.a2f_text(scf, post, setup, "./out")
+                if above is not None and steps is not None:
+                    links = epw.mobility_links(above, steps / "enscf" / outdir, prefix, "out")
+            elif step.kind == "eliashberg":
+                text, links, unneeded = self._eliashberg(step, scf, post, setup, above, prefix)
+            elif step.kind == "epw":
                 fit = None
                 if setup.fit:
                     fit, issue = self._scdm_fit(coupling=True)
@@ -509,8 +530,7 @@ class _Renderer:
             else:
                 carrier: epw.Carrier = step.options["carrier"]
                 edge = 0.0
-                if ran and steps is not None:
-                    above = steps / str(step.parent)
+                if above is not None and steps is not None:
                     h = epw.read_hamiltonian(above / f"{prefix}_hr.dat")
                     mesh = epw.fine_mesh(scf.structure, post)
                     edge = epw.band_edges(h, mesh, occupied_bands(scf)).of(carrier)
@@ -522,7 +542,40 @@ class _Renderer:
         relative = () if steps is None else tuple(
             (path.relative_to(steps).as_posix(), name) for name, path in links.items()
         )  # fmt: skip
-        return RenderedStep(step, text, (), None, provisional=not ran, links=relative)
+        return RenderedStep(
+            step, text, (), None, provisional=not ran, links=relative, unneeded=unneeded
+        )
+
+    def _eliashberg(
+        self,
+        step: Step,
+        scf: PwCalculation,
+        post: PostOptions,
+        setup: wannier.WannierSetup,
+        above: Path | None,
+        prefix: str,
+    ) -> tuple[str, dict[str, Path], str]:
+        """The input of a run that solves the Eliashberg equations, its links, and why it is not
+        needed. Its temperatures follow from the Eliashberg function: before that is known they
+        are placeholders."""
+        gap = step.options.get("solve") == "gap"
+        write = supercond.gap_text if gap else supercond.tc_text
+        if above is None:
+            return write(scf, post, setup, (1.0,), 100.0, "./out", prefix), {}, ""
+        spectrum = supercond.read_a2f(above / f"{prefix}.a2f")
+        unneeded = supercond.nothing_to_solve(spectrum, post.supercond_muc)
+        top = float(spectrum.energies_mev[-1])
+        if unneeded:
+            return write(scf, post, setup, (1.0,), top, "./out", prefix), {}, unneeded
+        temperatures = supercond.tc_temperatures(spectrum, post.supercond_muc)
+        if gap:
+            tc = supercond.tc_estimates(spectrum, post.supercond_muc).allen_dynes
+            with contextlib.suppress(supercond.SupercondError):  # not run yet: the estimate
+                tc = supercond.read_eigenvalues(above.parent / "tc" / "epw.out").tc or tc
+            temperatures = supercond.gap_temperatures(post, tc, top)
+        anisotropic = gap and post.supercond_gap == "anisotropic"
+        links = supercond.solver_links(above, "out", prefix, "out", anisotropic)
+        return write(scf, post, setup, temperatures, top, "./out", prefix), links, ""
 
     def _wannier_nscf(self, step: Step) -> Step:
         """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""

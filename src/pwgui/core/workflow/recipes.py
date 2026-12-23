@@ -34,7 +34,7 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from pwgui.core.qe import bse, epw, gw, wannier
+from pwgui.core.qe import bse, epw, gw, supercond, wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.kpath import kpath_issues
@@ -86,8 +86,14 @@ def plan_workflow(
             f"Unknown propert{'ies' if len(unknown) > 1 else 'y'} {', '.join(unknown)}: use "
             f"{', '.join(PROPERTIES)}."
         )
-    # a mobility needs the phonon steps
-    wanted_phonons = "phonons" in wanted or "mobility" in wanted
+    # a mobility and superconductivity need the phonon steps and the coupling
+    coupling: tuple[Property, ...] = ("mobility", "superconductivity")
+    coupled = [p for p in coupling if p in wanted]
+    if len(coupled) > 1:
+        raise WorkflowError(
+            "A mobility needs a semiconductor and superconductivity a metal: choose one."
+        )
+    wanted_phonons = "phonons" in wanted or bool(coupled)
     calculation = str(calc.get("control", "calculation", "scf"))
     root_name = "relax" if calculation in ("relax", "vc-relax") else calculation
     steps = [Step(root_name, "pw")]
@@ -95,7 +101,7 @@ def plan_workflow(
         calc = hp_root(calc)
     if wanted_phonons and calculation in _ROOT_CALCULATIONS:
         calc = phonon_root(calc)
-    if "mobility" in wanted and calculation in _ROOT_CALCULATIONS:
+    if coupled and calculation in _ROOT_CALCULATIONS:
         calc = epw.layer_root(calc)
     if "vibrations" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = vibration_root(calc)
@@ -214,8 +220,8 @@ def plan_workflow(
         steps += _gw_steps(scf, calc, post)
     if "bse" in wanted:
         steps += _bse_steps(post)
-    if "mobility" in wanted:
-        steps += _coupling_nscf_steps(scf, calc, post)
+    if coupled:
+        steps += _coupling_nscf_steps(scf, calc, post, coupled[0])
     if wanted_phonons:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
         ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_mixing", "phonon_asr")
         band = {**ph, **_pick(post_options, "path_density", "path")}
@@ -224,13 +230,15 @@ def plan_workflow(
             **_pick(post_options, "phonon_dos_qspacing", "phonon_dos_step_cm1"),
             "dos": True,
         }
-        potential = {"parameters": {"fildvscf": epw.DVSCF}} if "mobility" in wanted else {}
+        potential = {"parameters": {"fildvscf": epw.DVSCF}} if coupled else {}
         steps.append(Step("ph", "ph", scf, {**ph, **potential}))
         steps.append(Step("q2r", "q2r", "ph", dict(ph)))
         steps.append(Step("phbands", "matdyn", "q2r", band))
         steps.append(Step("phdos", "matdyn", "q2r", dos))
     if "mobility" in wanted:
         steps += _mobility_steps(calc, post)
+    if "superconductivity" in wanted:
+        steps += _supercond_steps(calc, post)
     if "vibrations" in wanted:
         scf_options = _pick(post_options, "phonon_tr2", "phonon_mixing")
         steps.append(Step("vib", "ph", scf, {**scf_options, "vibrations": True}))
@@ -251,6 +259,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind in ("bse", "excitons"):
         return ("bse",)
+    if step.kind in ("a2f", "eliashberg") or step.options.get("superconductivity"):
+        return ("superconductivity",)
     if step.kind in ("epw", "mob") or step.options.get("epw"):
         return ("mobility",)
     if step.kind in ("p2y", "yinit", "gw") or step.options.get("gw"):
@@ -337,6 +347,9 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
     blocked = phonons_unsupported(calc) or epw.unsupported(calc)
     if blocked is not None:
         out["mobility"] = blocked.message
+    blocked = phonons_unsupported(calc) or supercond.unsupported(calc)
+    if blocked is not None:
+        out["superconductivity"] = blocked.message
     if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
         out["vibrations"] = blocked.message
     noncollinear = calc.get("system", "noncolin", False) is True
@@ -375,6 +388,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "gw": ("pw.x", "p2y", "yambo"),
     "bse": ("pw.x", "p2y", "yambo", "ypp"),
     "mobility": ("pw.x", "projwfc.x", "ph.x", "q2r.x", "matdyn.x", "epw.x"),
+    "superconductivity": ("pw.x", "projwfc.x", "ph.x", "q2r.x", "matdyn.x", "epw.x"),
 }
 
 
@@ -424,6 +438,10 @@ ALIASES: Mapping[str, Property] = {
     "excitons": "bse",
     "epw": "mobility",
     "mobilities": "mobility",
+    "tc": "superconductivity",
+    "supercond": "superconductivity",
+    "eliashberg": "superconductivity",
+    "a2f": "superconductivity",
     "vibration": "vibrations",
     "vib": "vibrations",
     "ir": "vibrations",
@@ -512,9 +530,14 @@ def _bse_steps(post: PostOptions) -> list[Step]:
     return steps
 
 
-def _mobility_options(post: PostOptions) -> dict[str, Any]:
-    options = _prefixed(post, "mobility_", "wannier_")
-    options["mobility_temperatures"] = list(post.mobility_temperatures)
+def _coupling_options(post: PostOptions, prop: Property) -> dict[str, Any]:
+    if prop == "mobility":
+        options = _prefixed(post, "mobility_", "wannier_")
+        options["mobility_temperatures"] = list(post.mobility_temperatures)
+    else:
+        options = _prefixed(post, "supercond_", "wannier_")
+        options["supercond_temperatures"] = list(post.supercond_temperatures)
+        options["superconductivity"] = True
     options["wannier_projections"] = list(post.wannier_projections)
     options["wannier_win"] = dict(post.wannier_win)
     options.update(phonon_qspacing=post.phonon_qspacing, epw=True)
@@ -527,19 +550,39 @@ def _fits_projections(calc: PwCalculation, post: PostOptions) -> bool:
     return wannier.resolved_mode(calc, post) != "projections" and post.wannier_fit
 
 
-def _coupling_nscf_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
+def _coupling_nscf_steps(
+    scf: str, calc: PwCalculation, post: PostOptions, prop: Property
+) -> list[Step]:
     """The bands on the full coarse k-mesh and their projectability (for the Wannier functions)."""
-    steps = [Step("enscf", "nscf", scf, _mobility_options(post))]
+    steps = [Step("enscf", "nscf", scf, _coupling_options(post, prop))]
     if _fits_projections(calc, post):
-        steps.append(Step("eproj", "projwfc", "enscf", {"wannier": True, "epw": True}))
+        marks = {"superconductivity": True} if prop == "superconductivity" else {}
+        steps.append(Step("eproj", "projwfc", "enscf", {"wannier": True, "epw": True, **marks}))
+    return steps
+
+
+def _coupling_step(calc: PwCalculation, post: PostOptions, options: Mapping[str, Any]) -> Step:
+    needs = ["enscf", *(["eproj"] if _fits_projections(calc, post) else [])]
+    return Step("epw", "epw", "ph", {**options, "needs": needs})
+
+
+def _supercond_steps(calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """The electron-phonon coupling, the Eliashberg function, Tc and the gap."""
+    options = _coupling_options(post, "superconductivity")
+    steps = [
+        _coupling_step(calc, post, options),
+        Step("a2f", "a2f", "epw", dict(options)),
+        Step("tc", "eliashberg", "a2f", {**options, "solve": "tc"}),
+    ]
+    if post.supercond_gap != "none":
+        steps.append(Step("gap", "eliashberg", "a2f", {**options, "solve": "gap", "needs": ["tc"]}))
     return steps
 
 
 def _mobility_steps(calc: PwCalculation, post: PostOptions) -> list[Step]:
     """The electron-phonon coupling, then one run per carrier."""
-    options = _mobility_options(post)
-    needs = ["enscf", *(["eproj"] if _fits_projections(calc, post) else [])]
-    steps = [Step("epw", "epw", "ph", {**options, "needs": needs})]
+    options = _coupling_options(post, "mobility")
+    steps = [_coupling_step(calc, post, options)]
     for carrier in epw.carriers(post):
         own: dict[str, Any] = {"carrier": carrier}
         if epw.is_slab(calc.structure):

@@ -260,6 +260,10 @@ def _failed(tmp_path, crash: str | None, status="failed") -> RunResult:
         # EPW, NaCl's electrons with only Γ in the window
         ("task # 0 from prtmeff : error # 1 LU factorization failed", "mobility.no_states"),
         (
+            "Error in routine estimate_tc_gap (1): initial guess for gap edge should be > 0.d0",
+            "supercond.no_attraction",
+        ),
+        (
             "Error in routine postproc (1): Post-processing with constrained magnetization "
             "is not available yet",
             "post.constrained_magnetization",

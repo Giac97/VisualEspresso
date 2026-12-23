@@ -302,6 +302,7 @@ def test_unavailable_properties(lib) -> None:
         "gw",
         "bse",
         "mobility",
+        "superconductivity",  # spin
     }
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
     assert set(noncollinear) == {
@@ -318,9 +319,10 @@ def test_unavailable_properties(lib) -> None:
     }
     moments = {"starting_magnetization": {"Si": 0.3}}
     magnet = unavailable_properties(calc_for(lib, spin="noncollinear", per_kind=moments))
-    assert set(magnet) == {*noncollinear, "phonons", "vibrations"}
+    assert set(magnet) == {*noncollinear, "phonons", "vibrations", "superconductivity"}
     soc = unavailable_properties(calc_for(lib, spin="soc", occupations="fixed"))
     assert not {"phonons", "vibrations", "mobility"} & set(soc)
+    assert "superconductivity" in soc  # fixed occupations
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
     assert set(unavailable_properties(calc_for(lib, spin="collinear", hubbard=hubbard))) == {
@@ -331,6 +333,7 @@ def test_unavailable_properties(lib) -> None:
         "gw",
         "bse",
         "mobility",
+        "superconductivity",
     }
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
@@ -417,6 +420,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
         "gw",
         "bse",
         "mobility",
+        "superconductivity",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

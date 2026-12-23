@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry) and WP12 (Hall, impurities, spin–orbit, slabs in EPW) done, then WP13–WP15 and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW) and WP13 (superconductivity) done, then WP14, WP15 and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -42,6 +42,7 @@ pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wa
 pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
 pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
 pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-temperatures 100:500:50 --mobility-fine-kspacing --mobility-hall z --mobility-impurities 1e17
+pwgui run S W --properties superconductivity   # λ, Tc and gap of a metal (EPW); --supercond-muc 0.13 --supercond-gap isotropic|anisotropic|none
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
@@ -340,6 +341,24 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   files list p1/2 and p3/2 apart (`wannier.chi_count`). Magnets stay refused.
 - GUI document `gui/documents/mobility.py` (no 3D view): tests read `plot`, `table`, `notes`.
 
+## Superconductivity (`core/qe/supercond.py`, M6 WP13)
+- Property `superconductivity` = the phonon and coupling steps of `mobility` (metals only, never both)
+  → `a2f` (α²F, matrix elements) → `tc` (linearized isotropic equation) → `gap`. Marker option
+  `superconductivity: True` on the shared steps.
+- **EPW with ultrasoft or PAW files needs `ecutrho = 4 × ecutwfc`** (`epw.grid_issues`, also for
+  mobilities): with two grids it reads beyond an array, and the coupling is NaN or, worse, a plausible
+  wrong number, depending on the number of processes. NaN fails the `epw` step (`nan_files`).
+- α²F does not depend on μ*: the `a2f` step runs with `A2F_MUC` and PWGui applies the real one
+  (`tc_estimates`, EPW's formulas), so a retry with another μ* keeps the coupling.
+- A step may turn out **not needed** (`RenderedStep.unneeded`: no Tc to look for). It becomes
+  `skipped` with `unneeded: True` in `job.json`, its dependants too, and the workflow is `done`.
+- Never `lpade`: NaN, which spoils the next temperature. EPW stops, successfully, at the first
+  temperature that does not converge.
+- `load_supercond` checks the fine k-mesh (density of states against 48³ points), the bands' symmetry
+  at the Fermi level, imaginary phonons, the Wannier window and gaps of zero. Keep these checks.
+- GUI document `gui/documents/superconductivity.py` (no 3D view): tests read `spectrum_plot`,
+  `gap_plot`, `table`, `estimate`.
+
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
   (valence + core, the `-ref` partition), else `plot_num 0` (valence pseudo-density, approximate
@@ -589,6 +608,7 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any
   `QMessageBox` they open (an unpatched `exec()` fails the test; offscreen it would hang).
+- Tests count the files of `tests/data/pseudos/`: a new synthetic UPF goes into `pseudos-metal/`.
 - Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
   **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos
