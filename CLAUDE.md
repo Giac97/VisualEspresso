@@ -33,6 +33,7 @@ pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (h
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
+pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
@@ -227,6 +228,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   place. Restrictions are issues (Γ only and no PAW for molecules; mesh, NC only and q ≠ 0 for
   EELS; no spin, no metals): tests assert on the codes. Spectra are in eV (`units = 1`);
   `chi` is e²a₀²/eV (α in bohr³ = χ·27.211).
+
+## Bader charges (`core/qe/bader.py`, M5 WP9)
+- Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
+  (valence + core, the `-ref` partition), else `plot_num 0` (valence pseudo-density, approximate
+  near the nuclei). The `bader` step copies those cubes and its success is `NUMBER OF ELECTRONS`
+  in stdout; results come from `ACF.dat`. PAW cubes need ecutrho ≈ 16× ecutwfc: check the
+  integrated electron count against the valence count (`BaderData.coarse`).
 
 ## Phase diagrams (`core/thermo/, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a

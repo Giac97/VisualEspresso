@@ -427,3 +427,86 @@ def test_tddfpt_run_and_analysis(
         assert summary["static_eps"] > 1.0
     assert "at " in analysis_summary(summary)
     assert "energies_ev" in load_step_results(job.step_dir(step))
+
+
+# ---------------------------------------------------------------- Bader (M5 WP9)
+def test_bader_recipes(lib) -> None:
+    paw = plan_workflow(si_calc(lib, occupations="fixed"), ["bader"])
+    assert [(s.name, s.kind, s.parent) for s in paw.steps] == [
+        ("scf", "pw", None),
+        ("bader_valence", "pp", "scf"),
+        ("bader_total", "pp", "scf"),
+        ("bader", "bader", "bader_valence"),
+    ]
+    assert [s.options.get("plot_num") for s in paw.steps[1:3]] == [17, 21]
+    bader = paw.step("bader")
+    assert bader.program == "bader"
+    assert bader.arguments == (
+        "pwgui.plot17.cube",
+        "-ref",
+        "pwgui.plot21.cube",
+        "-b",
+        "neargrid",
+    )
+    assert bader.options["valence"] == [4.0, 4.0]
+    assert all(step_properties(s) == ("bader",) for s in paw.steps[1:])
+    # without PAW one valence density, and no reference
+    nc = plan_workflow(nc_calc(lib), ["bader"])
+    assert [s.name for s in nc.steps] == ["scf", "bader_valence", "bader"]
+    assert nc.step("bader").arguments == ("pwgui.plot0.cube", "-b", "neargrid")
+    assert parse_properties("charges") == ["bader"]
+
+
+def test_bader_inputs_copy_the_cubes(lib) -> None:
+    calc = si_calc(lib, occupations="fixed")
+    rendered = render_all(plan_workflow(calc, ["bader"]))
+    step = rendered["bader"]
+    assert step.copy_files == (
+        ("bader_valence", "pwgui.plot17.cube"),
+        ("bader_total", "pwgui.plot21.cube"),
+    )
+    assert {i.code for i in step.issues} == {"bader.grid"}  # 4× ecutwfc is too coarse for PAW
+    assert step.ok  # a warning does not stop the run
+    assert "plot_num = 17" in str(rendered["bader_valence"].text)
+    assert "plot_num = 21" in str(rendered["bader_total"].text)
+
+
+@posix
+def test_bader_run_and_analysis(lib, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from pwgui.core.workflow.bader_data import load_bader
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("na2o-bader")))
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"), bader_bin_dir=fake_qe)
+    # three atoms like the fixture's Na2O, so that the replayed ACF.dat matches the structure
+    from ase.spacegroup import crystal
+
+    atoms = crystal(
+        ["Na", "O"],
+        [(0.25, 0.25, 0.25), (0, 0, 0)],
+        spacegroup=225,
+        cellpar=[5.55] * 3 + [90] * 3,
+        primitive_cell=True,
+    )
+    s = Structure.from_ase(atoms, label="Na2O")
+    calc = build_pw(
+        s,
+        {"Na": lib.get("Na.pbe-spn-kjpaw_psl.1.0.0.UPF"), "O": lib.get("O.pz-us-v1.UPF")},
+        CalcOptions(occupations="fixed"),
+    )
+    job = submit_workflow(plan_workflow(calc, ["bader"]), tmp_path / "wf", cfg, RunSpec(nprocs=1))
+    assert job.wait(timeout_s=60) == "done"
+    _, check = check_workflow(tmp_path / "wf")
+    assert check is not None
+    outcome = check.outcomes["bader"]
+    assert outcome.analysis_error is None
+    summary = outcome.analysis
+    assert summary is not None
+    assert summary["kind"] == "bader"
+    assert summary["kinds"] == ["Na", "Na", "O"]
+    assert len(summary["net"]) == 3
+    assert analysis_summary(summary).startswith("Na +")
+    data = load_bader(tmp_path / "wf")
+    assert data.charge is not None
+    assert data.all_electron
+    assert abs(data.grid_error) < 0.005 or data.coarse
+    assert (job.step_dir("bader") / "args.txt").read_text().startswith("args: pwgui.plot17.cube")

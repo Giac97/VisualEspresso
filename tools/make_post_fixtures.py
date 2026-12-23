@@ -57,6 +57,7 @@ OXYGEN = "O.pbe-n-kjpaw_psl.1.0.0.UPF"
 SI_NC = "Si_ONCV_PBE-1.2.upf"
 HYDROGEN = "H.pbe-dojo04-standard.upf"
 CARBON = "C_ONCV_PBE-1.2.upf"
+SODIUM = "Na.pbe-spn-kjpaw_psl.1.0.0.UPF"
 #: files kept from each step directory (glob patterns)
 KEEP = (
     "*.in",
@@ -80,6 +81,8 @@ KEEP = (
     "*.plot_chi.dat",
     "*.plot_eps.dat",
     "*.plot_S.dat",
+    # bader (na2o-bader)
+    "ACF.dat",
     "*_band.labelinfo.dat",
 )
 #: steps whose XML is kept
@@ -235,7 +238,30 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["eels"], post, name="Si")
 
+    def na2o_bader() -> Workflow:
+        # PAW: all-electron valence (plot 17) and total (plot 21) densities on a grid dense
+        # enough for the integration (ecutrho = 16 ecutwfc); Na2O is ionic, so the charges show
+        from ase.spacegroup import crystal
+
+        atoms = crystal(
+            ["Na", "O"],
+            [(0.25, 0.25, 0.25), (0, 0, 0)],
+            spacegroup=225,
+            cellpar=[5.55, 5.55, 5.55, 90, 90, 90],
+            primitive_cell=True,
+        )
+        s = Structure.from_ase(atoms, label="Na2O")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.6,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 320.0}},
+        )
+        calc = build_pw(s, {"Na": lib.get(SODIUM), "O": lib.get(OXYGEN)}, options)
+        return plan_workflow(calc, ["bader"], name="Na2O")
+
     return {
+        "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
         "si-eels": si_eels,
         "si-optics": si_optics,
@@ -277,6 +303,8 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
         for step in workflow.steps:
             stepdir = deck / "steps" / step.name
             paths = {p for pattern in KEEP for p in stepdir.glob(pattern)}
+            if step.kind == "bader":  # the cubes it copied in are the pp.x steps' own files
+                paths = {p for p in paths if p.suffix != ".cube"}
             if step.name in KEEP_XML:
                 paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
             for path in sorted(paths):

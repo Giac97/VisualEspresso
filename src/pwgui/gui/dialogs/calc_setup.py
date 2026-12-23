@@ -162,6 +162,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "optics": "Optical spectra ε(ω), independent particles (epsilon.x, norm-conserving only)",
     "tddfpt": "Absorption of a molecule by TDDFT linear response (turbo_lanczos.x, Γ only)",
     "eels": "Electron energy loss of a solid at a momentum q (turbo_eels.x, norm-conserving)",
+    "bader": "Bader charges per atom (bader program; PAW gives the all-electron partition)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -1013,6 +1014,16 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.optics_form = form
+        bader = QGroupBox("Bader charges")
+        column = QVBoxLayout(bader)
+        self._property_check(column, "bader")
+        column.addWidget(
+            self._note(
+                "PAW files give the all-electron partition (pp.x plot_num 17 and 21); keep "
+                "ecutrho at about 16× ecutwfc or the integration misses electrons. Other files "
+                "use the valence pseudo-density, which is approximate near the nuclei."
+            )
+        )
         tddfpt = QGroupBox("TDDFT spectra (turbo_*.x)")
         column = QVBoxLayout(tddfpt)
         self._property_check(column, "tddfpt")
@@ -1087,6 +1098,7 @@ class CalculationSetupDialog(QDialog):
             hubbard,
             wannier,
             optics,
+            bader,
             tddfpt,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "

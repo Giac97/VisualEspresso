@@ -21,6 +21,8 @@ from typing import Any
 
 import numpy as np
 
+from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
+from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
 from pwgui.core.qe.hp import read_hubbard_parameters
 from pwgui.core.qe.kpath import KPath
@@ -149,6 +151,8 @@ def analyze_step(
         return _optics(stepdir, step)
     if step.kind == "tds":
         return _tddfpt(stepdir, step)
+    if step.kind == "bader":
+        return _bader(stepdir, step, kinds)
     return None
 
 
@@ -277,6 +281,22 @@ def _tddfpt(stepdir: Path, step: Step) -> dict[str, Any]:
     elif (alpha := result.static_polarizability) is not None:
         summary["static_polarizability"] = alpha
     return summary
+
+
+def _bader(stepdir: Path, step: Step, kinds: Sequence[str]) -> dict[str, Any]:
+    result = read_acf(stepdir / ACF)
+    valence = [float(z) for z in step.options.get("valence", [])]
+    labels = list(kinds) or [""] * len(result.charge)
+    data = bader_summary(result, valence, labels)
+    write_step_results(stepdir, "bader", {**data, "positions": result.positions})
+    error = result.electron_error(valence, float(step.options.get("tot_charge", 0.0)))
+    return {
+        "kind": "bader",
+        "net": data["net"],
+        "kinds": labels,
+        "electron_error": error,
+        "coarse": abs(error) > ELECTRON_TOLERANCE,
+    }
 
 
 def _one(stepdir: Path, pattern: str, what: str) -> Path:
@@ -471,6 +491,12 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "bader":
+        by_kind: dict[str, list[float]] = {}
+        for label, q in zip(analysis["kinds"], analysis["net"], strict=True):
+            by_kind.setdefault(label, []).append(q)
+        text = ", ".join(f"{k} {sum(v) / len(v):+.2f}" for k, v in by_kind.items())
+        return text + (" (grid too coarse)" if analysis.get("coarse") else "")
     if kind == "tddfpt":
         what = "loss peak" if analysis.get("mode") == "eels" else "strongest absorption"
         return f"{what} at {analysis['peak_ev']:.2f} eV"

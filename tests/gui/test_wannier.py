@@ -147,3 +147,41 @@ def test_tddfpt_document(prop, case, keys, qtbot, fake_qe, post_run, tmp_path, m
     qtbot.addWidget(window)
     window.open_tddfpt(tmp_path / "wf", "w")
     qtbot.waitUntil(lambda: bool(window.tddfpt_documents()), timeout=10000)
+
+
+def test_bader_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> None:
+    from ase.spacegroup import crystal
+
+    from pwgui.core.workflow.bader_data import load_bader
+    from pwgui.gui.documents.bader import BaderDocument
+
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("na2o-bader")))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    atoms = crystal(
+        ["Na", "O"],
+        [(0.25, 0.25, 0.25), (0, 0, 0)],
+        spacegroup=225,
+        cellpar=[5.55] * 3 + [90] * 3,
+        primitive_cell=True,
+    )
+    calc = build_pw(
+        Structure.from_ase(atoms, label="Na2O"),
+        {"Na": lib.get("Na.pbe-spn-kjpaw_psl.1.0.0.UPF"), "O": lib.get("O.pz-us-v1.UPF")},
+        CalcOptions(occupations="fixed"),
+    )
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"), bader_bin_dir=fake_qe)
+    job = submit_workflow(plan_workflow(calc, ["bader"]), tmp_path / "wf", cfg, RunSpec())
+    assert job.wait(timeout_s=60) == "done"
+    check_workflow(tmp_path / "wf")
+    doc = BaderDocument(load_bader(tmp_path / "wf"), tmp_path / "wf")
+    qtbot.addWidget(doc)
+    rows = doc.rows()
+    assert [r[1] for r in rows] == ["Na", "Na", "O"]
+    assert rows[0][4].startswith("+0.8")  # Na is a cation
+    assert rows[2][4].startswith("-1.7")  # O is an anion
+    assert "all-electron" in doc.summary.text()
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.open_bader(tmp_path / "wf", "w")
+    qtbot.waitUntil(lambda: bool(window.bader_documents()), timeout=10000)

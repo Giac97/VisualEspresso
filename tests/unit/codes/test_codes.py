@@ -50,7 +50,7 @@ def test_programs_belong_to_declared_codes() -> None:
     with pytest.raises(CodeError):
         code_of("vasp_std")
     with pytest.raises(CodeError, match="does not know how to run"):
-        program("bader")  # found, but its runs come with WP9
+        program("btp2")  # found, but its runs come with WP10
     with pytest.raises(CodeError, match="Unknown code"):
         code("vasp")
 
@@ -137,8 +137,8 @@ def test_commands_follow_each_programs_convention(fake_qe) -> None:
         "-pp",
         "pwgui",
     ]
-    with pytest.raises(RunError, match="does not know how to run bader"):
-        build_command(cfg, "bader", spec)
+    with pytest.raises(RunError, match="does not know how to run btp2"):
+        build_command(cfg, "btp2", spec)
     with pytest.raises(RunError, match=r"hp\.x not found in .*qe\.bin_dir"):
         build_command(Config(qe_bin_dir=fake_qe.parent), "hp.x", spec)
 

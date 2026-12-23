@@ -628,6 +628,12 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     for the loss function of solids, both through `turbo_spectrum.x`; Davidson and the
     Sternheimer (metal) calculator are left out.
 
+38. **Bader charges (2026-12-23), M5 WP9.** The partition of a PAW run comes from the
+    all-electron total density (pp.x 21) and the integrated density is the all-electron valence
+    one (17), as the `bader` program recommends with `-ref`; without PAW only the valence
+    pseudo-density exists and the result carries a warning. Dense grids are the user's
+    ecutrho: the recipe warns and the analysis checks the electron count.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

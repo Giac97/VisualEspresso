@@ -25,6 +25,7 @@ import dataclasses
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
 from pwgui.core.qe.pw_input import PwCalculation
@@ -127,6 +128,8 @@ def plan_workflow(
         steps.append(Step("w90", "w90", "pw2wan", dict(options)))
         # DFT bands at the points Wannier90 interpolated at: the deviation is measured there
         steps.append(Step("wbands", "bands", scf, {**options, "wannier_compare": True}))
+    if "bader" in wanted:
+        steps += _bader_steps(scf, calc, post)
     if "optics" in wanted:
         options = _pick(
             post_options,
@@ -189,6 +192,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
     if step.kind == "bands":
         return ("wannier",) if step.options.get("wannier_compare") else ("bands",)
+    if step.kind == "bader" or step.name in ("bader_valence", "bader_total"):
+        return ("bader",)
     if step.kind == "eps":
         return ("optics",)
     if step.kind == "tdl":
@@ -280,6 +285,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "hubbard_u": ("pw.x", "hp.x"),
     "wannier": ("pw.x", "wannier90.x", "pw2wannier90.x"),
     "optics": ("pw.x", "epsilon.x"),
+    "bader": ("pw.x", "pp.x", "bader"),
     "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
 }
@@ -315,6 +321,7 @@ ALIASES: Mapping[str, Property] = {
     "epsilon": "optics",
     "dielectric": "optics",
     "tddft": "tddfpt",
+    "charges": "bader",
     "absorption": "tddfpt",
     "lanczos": "tddfpt",
     "turbo_eels": "eels",
@@ -342,6 +349,36 @@ def parse_properties(text: str | Iterable[str]) -> list[Property]:
             f"{', '.join(PROPERTIES)} (or density, spin, workfunction, hubbard)."
         )
     return list(dict.fromkeys(out))
+
+
+def _bader_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
+    """pp.x cubes (all-electron valence + total for PAW, else the valence density) and the
+    ``bader`` run that reads them from their step directories."""
+    prefix = str(calc.get("control", "prefix", "pwgui"))
+    valence = valence_electrons(calc)
+    common = {
+        "bader_method": post.bader_method,
+        "bader_vacuum": post.bader_vacuum,
+        "valence": valence,
+        "tot_charge": float(calc.get("system", "tot_charge", 0.0) or 0.0),
+    }
+    if uses_all_electron(calc):
+        cube, ref = f"{prefix}.plot17.cube", f"{prefix}.plot21.cube"
+        steps = [
+            Step("bader_valence", "pp", scf, {"plot_num": 17}),
+            Step("bader_total", "pp", scf, {"plot_num": 21}),
+        ]
+        extra = {"reference_step": "bader_total", "cube": cube, "reference": ref}
+        arguments = bader_arguments(cube, ref, post)
+    else:
+        cube = f"{prefix}.plot0.cube"
+        steps = [Step("bader_valence", "pp", scf, {"plot_num": 0})]
+        extra = {"cube": cube}
+        arguments = bader_arguments(cube, None, post)
+    steps.append(
+        Step("bader", "bader", "bader_valence", {**common, **extra, "arguments": list(arguments)})
+    )
+    return steps
 
 
 def _pick(values: Mapping[str, Any], *names: str) -> dict[str, Any]:

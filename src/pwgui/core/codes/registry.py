@@ -141,6 +141,14 @@ PROGRAMS: Mapping[str, Program] = {
         Program("turbo_spectrum.x", "qe", mpi=False),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(
+            "bader",
+            "bader",
+            mpi=False,
+            input_flag=None,
+            done_marker="NUMBER OF ELECTRONS",
+            fail_files=(),
+        ),
+        Program(
             "wannier90.x",
             "wannier90",
             mpi=False,

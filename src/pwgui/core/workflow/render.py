@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import optics, tddfpt, wannier
+from pwgui.core.qe import bader, optics, tddfpt, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -169,6 +169,8 @@ class _Renderer:
             rendered = self._render_wannier(step)
         elif step.kind == "eps":
             rendered = self._render_epsilon(step)
+        elif step.kind == "bader":
+            rendered = self._render_bader(step)
         elif step.kind in TDDFPT_KINDS:
             rendered = self._render_tddfpt(step)
         else:
@@ -246,6 +248,22 @@ class _Renderer:
             issues.append(Issue("error", "optics.managed", str(exc), "optics"))
             return RenderedStep(step, None, tuple(issues), None)
         return RenderedStep(step, text, tuple(issues), None)
+
+    def _render_bader(self, step: Step) -> RenderedStep:
+        """``bader <cube> [-ref <cube>]``: the cubes of the pp.x steps above are copied in. The
+        'input' is only a record of the command (bader reads its files by name)."""
+        scf_step = next(
+            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+        )
+        if scf_step is None:
+            raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
+        scf = self.calculation(scf_step.name)
+        issues = bader.bader_issues(scf, _post(step.options))
+        copies = [(step.parent or "", str(step.options.get("cube", "")))]
+        if step.options.get("reference_step"):
+            copies.append((str(step.options["reference_step"]), str(step.options["reference"])))
+        text = "# bader " + " ".join(step.arguments) + "\n"
+        return RenderedStep(step, text, tuple(issues), None, copy_files=tuple(copies))
 
     def _render_tddfpt(self, step: Step) -> RenderedStep:
         """turbo_lanczos.x / turbo_eels.x / turbo_spectrum.x: they read the SCF's outdir."""

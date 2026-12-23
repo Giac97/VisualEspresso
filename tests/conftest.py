@@ -159,7 +159,8 @@ def fake_qe(tmp_path) -> Path:
 
     Other codes: ``wannier90.x``/``postw90.x`` print a version for ``-v`` and log ``All done``
     to ``<seed>.wout`` (``PWGUI_FAKE_FAIL`` names them: an error that still exits 0, as
-    Wannier90 does); ``bader`` and ``btp2`` only exist.
+    Wannier90 does); ``bader`` needs its cube and prints ``NUMBER OF ELECTRONS``; ``btp2`` only
+    exists.
 
     ``PWGUI_FAKE_STEPS=<dir>`` replays real workflow runs: every program prints the output of
     the step it runs as (``<dir>/<step>/<program>.out``, the step being its directory's name)
@@ -307,8 +308,21 @@ fi
 echo " {done}" > "$seed.wout"
 """,
         )
-    for program in ("bader", "btp2"):  # found by the code registry; runs come with their WPs
-        _script(d / program, "exit 0\n")
+    _script(d / "btp2", "exit 0\n")  # found by the code registry; runs come with WP10
+    # bader (M5 WP9): ``bader <cube> [-ref <cube>] ...`` needs its cubes, writes ACF.dat and
+    # prints the line that marks success
+    _script(
+        d / "bader",
+        f"""prog=bader
+test -f "$1" || {{ echo "no cube $1" >&2; exit 3; }}
+if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "  error" >&2; exit 1; fi
+echo "args: $*" > args.txt
+{replay_steps("bader.out")}
+printf ' # X Y Z CHARGE MIN-DIST VOL\\n 1 0.0 0.0 0.0 3.0 1.0 10.0\\n' > ACF.dat
+echo "    NUMBER OF ELECTRONS:        3.00000"
+""",
+    )
     return d
 
 

@@ -86,6 +86,7 @@ from pwgui.core.structure.surface import builders_available
 from pwgui.core.thermo.phases import PhaseDiagramSpec, ThermoError, build_system, candidates
 from pwgui.core.thermo.references import missing_references, reference_calculation
 from pwgui.core.workflow.analysis import analysis_summary
+from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
@@ -116,6 +117,7 @@ from pwgui.gui.dialogs.database_search import DatabaseSearchDialog
 from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
+from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
@@ -483,6 +485,12 @@ class MainWindow(QMainWindow):
             tip="Molecular absorption or electron energy loss (turbo_*.x) of the workflow "
             "selected in the project tree or monitored",
         )
+        self.act_bader_results = self._action(
+            "&Bader Charges",
+            self.show_bader,
+            tip="Bader charge of every atom of the workflow selected in the project tree or "
+            "monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -569,6 +577,7 @@ class MainWindow(QMainWindow):
             ("&Optical Spectra (epsilon.x)…", ("optics",)),
             ("Molecular &Absorption (TDDFPT)…", ("tddfpt",)),
             ("Electron &Energy Loss (TDDFPT)…", ("eels",)),
+            ("&Bader Charges…", ("bader",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -612,6 +621,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_wannier_results)
         analysis.addAction(self.act_optics_results)
         analysis.addAction(self.act_tddfpt_results)
+        analysis.addAction(self.act_bader_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Phonons", "M6"),
@@ -1005,6 +1015,45 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_tddfpt(workdir), shown, failed, self)
 
+    def bader_documents(self) -> list[BaderDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), BaderDocument)
+        ]
+
+    def show_bader(self) -> None:
+        """Analysis → Bader Charges: of the workflow selected in the project tree (or a step
+        of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a Bader step in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_bader(*target)
+
+    def open_bader(self, workdir: Path, name: str) -> None:
+        """The Bader charges of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.bader_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: BaderData) -> None:
+            if data.charge is None:
+                self.statusBar().showMessage(f"{name}: no charges yet ({data.error})", 15000)
+                return
+            doc = BaderDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Bader: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_bader(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1208,7 +1257,14 @@ class MainWindow(QMainWindow):
             return current.workdir, current.name
         if isinstance(
             current,
-            (*STUDY_DOCUMENTS, HubbardDocument, WannierDocument, OpticsDocument, TddfptDocument),
+            (
+                *STUDY_DOCUMENTS,
+                HubbardDocument,
+                WannierDocument,
+                OpticsDocument,
+                TddfptDocument,
+                BaderDocument,
+            ),
         ):
             return current.workdir, current.data.name
         if self.project is None:
@@ -2381,6 +2437,9 @@ class MainWindow(QMainWindow):
             return
         if info is not None and info.kind == "hp" and info.state == "done":
             self.open_hubbard(job.workdir, job.name)
+            return
+        if info is not None and info.kind == "bader" and info.state == "done":
+            self.open_bader(job.workdir, job.name)
             return
         if info is not None and info.kind == "tds" and info.state == "done":
             self.open_tddfpt(job.workdir, job.name)

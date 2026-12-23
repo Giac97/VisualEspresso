@@ -71,6 +71,7 @@ Property = Literal[
     "optics",
     "tddfpt",
     "eels",
+    "bader",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -209,6 +210,9 @@ class PostOptions:
     tddfpt_wmax_ev: float = 30.0
     tddfpt_step_ev: float = 0.02
     eels_q: tuple[float, float, float] = (0.5, 0.0, 0.0)  # in 2π/a, Cartesian
+    #: Bader charges (core.qe.bader): the partition algorithm and whether low density is vacuum
+    bader_method: Literal["neargrid", "ongrid", "weight"] = "neargrid"
+    bader_vacuum: Literal["auto", "off"] = "auto"
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

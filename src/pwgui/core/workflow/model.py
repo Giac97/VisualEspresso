@@ -45,6 +45,7 @@ StepKind = Literal[
     "tdl",
     "eels",
     "tds",
+    "bader",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -71,6 +72,7 @@ PROGRAMS: Mapping[StepKind, str] = {
     "tdl": "turbo_lanczos.x",
     "eels": "turbo_eels.x",
     "tds": "turbo_spectrum.x",
+    "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other
@@ -105,6 +107,8 @@ class Step:
             return ("-pp", WANNIER_SEEDNAME)
         if self.kind == "w90":
             return (WANNIER_SEEDNAME,)
+        if self.kind == "bader":
+            return tuple(str(a) for a in self.options.get("arguments", ()))
         return ()
 
     @property

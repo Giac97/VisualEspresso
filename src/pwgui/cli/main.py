@@ -174,7 +174,8 @@ def build_parser() -> argparse.ArgumentParser:
         "bands, dos, pdos, density, spin, elf, workfunction, hubbard (U of the --hubbard "
         "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections), "
         "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
-        "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q)",
+        "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
+        "bader (Bader charges per atom)",
     )
     properties.add_argument(
         "--optics-kspacing",

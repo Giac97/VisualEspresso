@@ -34,6 +34,8 @@ PLOT_QUANTITIES: Mapping[int, Quantity] = {
     6: "spin_density",
     8: "elf",
     11: "potential",
+    17: "density",  # all-electron (PAW), e/bohr³ like the others
+    21: "density",
 }
 #: unit of each quantity after :func:`read_cube` converts it
 QUANTITY_UNITS: Mapping[Quantity, str] = {

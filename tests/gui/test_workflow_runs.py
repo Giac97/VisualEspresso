@@ -146,6 +146,7 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
         "Optical Spectra (epsilon.x)",
         "Molecular Absorption (TDDFPT)",
         "Electron Energy Loss (TDDFPT)",
+        "Bader Charges",
     }
     window.workflow_actions["DOS / PDOS"].trigger()
     window.workflow_actions["Band Structure"].trigger()
