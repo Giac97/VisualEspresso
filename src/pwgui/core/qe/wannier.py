@@ -50,6 +50,8 @@ CONVERGED_DELTA = 1e-8
 _CHI = re.compile(r"<PP_CHI\.\d+\b[^>]*>")
 _CHI_L = re.compile(r"\bl=\"\s*(\d+)\s*\"")
 _CHI_OCCUPATION = re.compile(r"\boccupation=\"\s*([-+\d.EeDd]+)\s*\"")
+_RELWFC = re.compile(r"<PP_RELWFC\.\d+[^>]*>", re.S)
+_CHI_J = re.compile(r'\bjchi\s*=\s*"\s*([\d.EeDd+-]+)', re.I)
 
 
 class WannierError(PwguiError):
@@ -109,13 +111,20 @@ def _file_chi(path: Path) -> int | None:
         text = path.read_text(errors="replace")
     except OSError:
         return None
-    count = 0
-    for tag in _CHI.findall(text):
+    # fully relativistic files list j = l ± 1/2 apart: 2j+1 spinors, half as many without spin–orbit
+    spinors = [_CHI_J.search(tag) for tag in _RELWFC.findall(text)]
+    count = 0.0
+    for i, tag in enumerate(_CHI.findall(text)):
         ell, occupation = _CHI_L.search(tag), _CHI_OCCUPATION.search(tag)
         # like QE (n_atom_wfc): a negative occupation marks an unbound function it ignores
-        if ell and not (occupation and float(re.sub("[Dd]", "e", occupation[1])) < 0):
+        if occupation and float(re.sub("[Dd]", "e", occupation[1])) < 0:
+            continue
+        j = spinors[i] if i < len(spinors) else None
+        if j is not None:
+            count += float(re.sub("[Dd]", "e", j[1])) + 0.5
+        elif ell:
             count += 2 * int(ell[1]) + 1
-    return count or None
+    return round(count) or None
 
 
 def resolved_mode(scf: PwCalculation, post: PostOptions) -> str:
@@ -126,11 +135,15 @@ def resolved_mode(scf: PwCalculation, post: PostOptions) -> str:
     return "isolated" if scf.get("system", "occupations", None) == "fixed" else "erfc"
 
 
-def wannier_setup(scf: PwCalculation, post: PostOptions) -> tuple[WannierSetup | None, list[Issue]]:
-    """The setup, or None with the issues that stop it."""
+def wannier_setup(
+    scf: PwCalculation, post: PostOptions, coupling: bool = False
+) -> tuple[WannierSetup | None, list[Issue]]:
+    """The setup, or None with the issues that stop it. ``coupling``: for EPW, which also takes
+    spinors and slabs (core.qe.epw)."""
     issues: list[Issue] = []
     system = scf.params().get("system", {})
-    if system.get("nspin") == 2 or system.get("noncolin") is True:
+    spinors = system.get("noncolin") is True
+    if system.get("nspin") == 2 or (spinors and not coupling):
         issues.append(
             Issue(
                 "error",
@@ -141,7 +154,7 @@ def wannier_setup(scf: PwCalculation, post: PostOptions) -> tuple[WannierSetup |
             )
         )
     structure = scf.structure
-    if not all(structure.pbc):
+    if not all(structure.pbc) and not coupling:
         issues.append(
             Issue(
                 "error",
@@ -169,6 +182,8 @@ def wannier_setup(scf: PwCalculation, post: PostOptions) -> tuple[WannierSetup |
             num_wann = n_occ
         else:
             num_wann = chi_count(scf)
+            if num_wann is not None and spinors:
+                num_wann *= 2
             if num_wann is None:
                 issues.append(
                     Issue(

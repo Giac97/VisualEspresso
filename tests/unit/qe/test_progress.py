@@ -100,6 +100,27 @@ def test_epw_mobility(post_run) -> None:
     assert seen[-1].text.endswith("1267 cm²/Vs at 300 K")
 
 
+def test_epw_in_a_magnetic_field(post_run) -> None:
+    """EPW solves the equation once more: the plots start again with it."""
+    lines = (post_run("si-mobility") / "mob_electrons" / "epw.out").read_text().splitlines()
+    parser = step_parser("epw.x")
+    for line in lines:
+        parser.feed(line)
+    before = parser.progress()
+    assert "magnetic" not in before.text
+    start = next(
+        i for i, line in enumerate(lines) if line.split()[:3] == ["Iteration", "number:", "1"]
+    )
+    again = lines[
+        start : next(i for i, x in enumerate(lines) if x.split()[-2:] == ["Max", "error"]) + 1
+    ]
+    for line in again:
+        parser.feed(line)
+    after = parser.progress()
+    assert after.text.startswith("Boltzmann equation, iteration 1 with a magnetic field")
+    assert after.series[0].x == (1,)
+
+
 def test_epw_fine_points() -> None:
     parser = step_parser("epw.x")
     parser.feed("     Progression iq (fine) =        500/       860")

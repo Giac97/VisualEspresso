@@ -44,13 +44,17 @@ def codes(calc, post=None) -> set[str]:
 def test_an_insulator_has_no_issues(lib) -> None:
     assert codes(si(lib)) == set()
     assert codes(si(lib), PostOptions(phonon_mixing=0.3)) == set()
+    assert codes(si(lib, spin="soc")) <= {"pseudo.spinorbit_needs_full"}  # not magnetic
 
 
 @pytest.mark.parametrize(
     ("options", "code"),
     [
         ({"kpoints": KGamma()}, "phonon.gamma"),
-        ({"spin": "noncollinear"}, "phonon.noncollinear"),
+        (
+            {"spin": "noncollinear", "per_kind": {"starting_magnetization": {"Si": 0.4}}},
+            "phonon.noncollinear",
+        ),
         ({"functional": "HSE"}, "phonon.hybrid"),
         ({"functional": "SCAN"}, "phonon.meta_gga"),
         ({"occupations": "tetrahedra_opt"}, "phonon.metal"),

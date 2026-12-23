@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor) and WP11 (retry) done, then WP12–WP15 and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry) and WP12 (Hall, impurities, spin–orbit, slabs in EPW) done, then WP13–WP15 and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -41,7 +41,7 @@ pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
 pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
-pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-carriers --mobility-temperatures --mobility-fine-kspacing
+pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-temperatures 100:500:50 --mobility-fine-kspacing --mobility-hall z --mobility-impurities 1e17
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
@@ -330,6 +330,14 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   48³ points; Si at 0.1 Å⁻¹ is 5 to 10 times too low), the Wannier functions' convergence, the
   bands' and the tensor's symmetry, and the raw Born charges' sum (`phonon.charge_sum`: a coarse
   SCF k-mesh). Keep these checks, and look at them before suspecting the coupling.
+- Hall mobility (`mobility_hall`) and ionized impurities change only the carriers' steps. With a field
+  the last tables of `epw.out` are the solution in it: the drift mobility and the Hall factor come
+  from the summary, and EPW's "did not converge" there is judged by the error (`_field_converged`).
+  Impurities need a fine mesh that resolves 1/λ (`screening_wavevector`), far finer than phonons do.
+- **Slabs:** vacuum along z, `assume_isolated = '2D'`, densities per cm². `layer_root` moves the layer
+  to z = 0: with one k-point along z, Wannier90 cannot localize functions at c/2.
+- Spin–orbit: bands hold one electron and there are twice as many functions. Fully relativistic
+  files list p1/2 and p3/2 apart (`wannier.chi_count`). Magnets stay refused.
 - GUI document `gui/documents/mobility.py` (no 3D view): tests read `plot`, `table`, `notes`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)

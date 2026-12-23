@@ -12,6 +12,11 @@ Facts of EPW 5.9 (QE 7.5), checked with real runs:
 - It reads ph.x's files under other names from one directory (:func:`coupling_links`).
 - A carrier's run writes scratch into its outdir, so each has its own, with links to the
   coupling (:func:`mobility_links`).
+- With a magnetic field (``bfieldz``) the last tables are the solution in the field; the drift
+  mobility without it and the Hall factor are in the summary at the end.
+- Slabs need the vacuum along z and ph.x's 2D Coulomb cutoff; ``ncarrier`` is then per cm².
+- With one k-point along z, Wannier90 cannot tell a function at z = c/2 from one at −c/2 (the phase
+  is −1) and spreads the functions over the cell: :func:`layer_root` puts the layer at z = 0.
 - The energy window is centred on ``fermi_energy``, which has to lie at the band edge of the fine
   mesh: the coarse mesh can miss it by tenths of an eV. It comes from the Wannier Hamiltonian.
 """
@@ -31,15 +36,21 @@ from numpy.typing import NDArray
 
 from pwgui.core.qe import wannier
 from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.gw import slab_axis
 from pwgui.core.qe.kpoints import KList, mesh_from_spacing
 from pwgui.core.qe.options import PostOptions, build_wannier_nscf, occupied_bands
-from pwgui.core.qe.phonon import is_metal, q_mesh
+from pwgui.core.qe.phonon import cutoff_2d, is_metal, magnetic_spinors, q_mesh
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.validate import Issue
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
 
 Carrier = Literal["electrons", "holes"]
+#: a layer's long-range dipole field without quadrupoles (Ponce et al., PRB 107, 155424)
+SYSTEM_2D = "dipole_sp"
+#: weak enough for a linear response (T); EPW divides it out
+HALL_FIELD_T = 1e-10
+HALL_AXES = ("x", "y", "z")
 CARRIERS: tuple[Carrier, ...] = ("electrons", "holes")
 #: ph.x's ``fildvscf``: the change of the potential, which EPW needs
 DVSCF = "dvscf"
@@ -62,6 +73,9 @@ EDGE_RANGE_EV = 0.1
 KB_EV = 8.617333262e-5
 #: ħ²/m_e in eV Å²
 HBAR2_ME = 7.619964
+#: e²/(4π ε₀) in eV Å
+COULOMB_EV_ANG = 14.399645
+_FIELD_TOLERANCE = 1e-10
 _DK = 1e-3  # Å⁻¹: step of the velocities
 _BATCH = 4096
 _NO_SYMMETRY = ("nosym", "noinv")
@@ -85,6 +99,36 @@ def fine_mesh(structure: Structure, post: PostOptions) -> tuple[int, int, int]:
     return mesh_from_spacing(structure.cell, post.mobility_fine_kspacing, structure.pbc)
 
 
+def is_slab(structure: Structure) -> bool:
+    return sum(map(bool, structure.pbc)) == 2
+
+
+def layer_root(calc: PwCalculation) -> PwCalculation:
+    """``calc`` with a slab's layer moved rigidly to z = 0, where its Wannier functions can be
+    localized; unchanged for a crystal and for a layer already there."""
+    s = calc.structure
+    if not is_slab(s) or slab_axis(s) != 2:
+        return calc
+    height = float(np.linalg.norm(s.cell[2]))
+    z = np.sort(np.asarray(s.positions)[:, 2] % height)
+    gaps = np.diff(np.append(z, z[0] + height))
+    widest = int(np.argmax(gaps))
+    middle = z[widest] + gaps[widest] / 2 + height / 2  # opposite the middle of the vacuum
+    shift = middle - height * round(middle / height)
+    if abs(shift) < 1e-6:
+        return calc
+    positions = np.array(s.positions)
+    positions[:, 2] -= shift
+    positions[:, 2] -= height * np.round(positions[:, 2] / height)
+    return dataclasses.replace(calc, structure=s.with_positions(positions))
+
+
+def density(structure: Structure, post: PostOptions) -> float:
+    """The carrier density: per cm³, or per cm² for a slab."""
+    slab = is_slab(structure)
+    return post.mobility_sheet_cm2 if slab else post.mobility_concentration_cm3
+
+
 def carriers(post: PostOptions) -> tuple[Carrier, ...]:
     return tuple(c for c in CARRIERS if post.mobility_carriers in (c, "both"))
 
@@ -96,7 +140,7 @@ def epw_setup(
     occupied bands alone."""
     if wannier.resolved_mode(scf, post) != "projections":
         post = dataclasses.replace(post, wannier_mode="erfc")
-    setup, issues = wannier.wannier_setup(scf, post)
+    setup, issues = wannier.wannier_setup(scf, post, coupling=True)
     if setup is None:
         return None, issues
     occupied = occupied_bands(scf)
@@ -117,20 +161,37 @@ def epw_setup(
 def unsupported(scf: PwCalculation) -> Issue | None:
     """What excludes a mobility whatever its settings (beyond the phonons' own limits)."""
     system = scf.params().get("system", {})
-    if system.get("nspin") == 2 or system.get("noncolin") is True:
+    if system.get("nspin") == 2 or magnetic_spinors(scf):
         return Issue(
             "error",
             "mobility.spin",
-            "EPW does not support spin-polarized calculations, and PWGui has no spin-orbit "
-            "mobilities yet: set Spin treatment to none.",
+            "EPW does not support magnetic calculations: set Spin treatment to none or spin–orbit "
+            "and remove the magnetic moments.",
             "system.nspin",
         )
-    if not all(scf.structure.pbc):
+    if not all(scf.structure.pbc) and slab_axis(scf.structure) != 2:
         return Issue(
             "error",
             "mobility.periodic",
-            "Mobilities are computed for crystals periodic in three directions only.",
+            "Mobilities are computed for crystals, and for slabs whose vacuum is along z and "
+            "perpendicular to the layer.",
             "structure",
+        )
+    if is_slab(scf.structure) and not cutoff_2d(scf):
+        return Issue(
+            "error",
+            "mobility.cutoff_2d",
+            "The mobility of a slab needs the 2D Coulomb cutoff: set assume_isolated = '2D' "
+            "(Expert).",
+            "system.assume_isolated",
+        )
+    if is_slab(scf.structure) and scf.get("control", "tefield", False):
+        return Issue(
+            "error",
+            "mobility.dipole",
+            "The dipole correction cannot be combined with the 2D Coulomb cutoff of a slab's "
+            "mobility: turn it off.",
+            "control.tefield",
         )
     if is_metal(scf):
         return Issue(
@@ -174,9 +235,35 @@ def mobility_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "mobility.t")  # fmt: skip
     if not carriers(post):
         add("error", "carriers", "Use electrons, holes or both.", "mobility.carriers")
-    if post.mobility_concentration_cm3 <= 1e5:
-        add("error", "concentration", "EPW needs more than 1e5 carriers per cm³.",
-            "mobility.concentration")  # fmt: skip
+    slab = is_slab(scf.structure)
+    n = density(scf.structure, post)
+    field = "mobility.sheet" if slab else "mobility.concentration"
+    if not 1e5 < n < math.inf:
+        add("error", "concentration",
+            f"EPW needs more than 1e5 carriers per {'cm²' if slab else 'cm³'}.", field)  # fmt: skip
+    if post.mobility_hall not in ("", *HALL_AXES):
+        add("error", "hall", "The magnetic field is along x, y or z.", "mobility.hall")
+    elif slab and post.mobility_hall not in ("", "z"):
+        add("error", "hall", "The magnetic field of a slab's Hall effect is along z.",
+            "mobility.hall")  # fmt: skip
+    impurities, charge = post.mobility_impurities_cm3, abs(post.mobility_impurity_charge)
+    if not 0 <= impurities < math.inf:
+        add("error", "impurities", "The impurity density cannot be negative.",
+            "mobility.impurities")  # fmt: skip
+    elif impurities and slab:
+        add("error", "impurities_2d", "EPW treats ionized impurities in bulk crystals only.",
+            "mobility.impurities")  # fmt: skip
+    elif impurities and not charge:
+        add("error", "impurity_charge", "Ionized impurities need a charge.",
+            "mobility.impurity_charge")  # fmt: skip
+    elif impurities and impurities * charge < 0.99 * n:
+        add(
+            "warning",
+            "neutrality",
+            f"{impurities:.3g} impurities per cm³ cannot supply {n:.3g} carriers: with every "
+            "carrier from an ionized dopant both densities are the same.",
+            "mobility.impurities",
+        )
     if post.mobility_window_ev <= 0:
         add("error", "window", "The energy window must be positive.", "mobility.window")
     elif temperatures and post.mobility_window_ev < MIN_WINDOW_KT * KB_EV * max(temperatures):
@@ -191,12 +278,12 @@ def mobility_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
     if post.mobility_fine_kspacing <= 0:
         add("error", "fine_mesh", "The fine mesh spacing must be positive.", "mobility.fine")
     elif post.mobility_fine_kspacing > COARSE_FINE_MESH:
-        n = "×".join(str(i) for i in fine_mesh(scf.structure, post))
+        points = "×".join(str(i) for i in fine_mesh(scf.structure, post))
         add(
             "warning",
             "fine_mesh",
-            f"The fine mesh ({n}) is too coarse for a mobility: few of its points lie where the "
-            f"carriers are. Use a spacing of {COARSE_FINE_MESH:g} Å⁻¹ or less and compare two.",
+            f"The fine mesh ({points}) is too coarse for a mobility: few of its points lie where "
+            f"the carriers are. Use a spacing of {COARSE_FINE_MESH:g} Å⁻¹ or less and compare two.",
             "mobility.fine",
         )
     return issues
@@ -239,6 +326,8 @@ def _common(
         ("lpolar", f(True)),
         ("nbndsub", f(setup.num_wann)),
     ]
+    if is_slab(scf.structure):
+        values.append(("system_2d", f(SYSTEM_2D)))
     values += [(f"nk{i + 1}", f(n)) for i, n in enumerate(setup.mesh)]
     values += [(f"nq{i + 1}", f(n)) for i, n in enumerate(q)]
     return values
@@ -300,7 +389,7 @@ def mobility_text(
 ) -> str:
     """``epw.in`` of one carrier's mobility; ``edge_ev`` is its band edge on the fine mesh."""
     f = format_value
-    density = abs(post.mobility_concentration_cm3) * (1 if carrier == "electrons" else -1)
+    sign = 1 if carrier == "electrons" else -1
     values = _common(scf, post, setup, outdir, f"./{SAVE_DIR}")
     values += [
         ("epwwrite", f(False)),
@@ -314,7 +403,7 @@ def mobility_text(
         ("broyden_beta", f(0.7)),
         ("int_mob", f(False)),
         ("carrier", f(True)),
-        ("ncarrier", f(density)),
+        ("ncarrier", f(sign * density(scf.structure, post))),
         ("mp_mesh_k", f(True)),
         ("nstemp", f(len(post.mobility_temperatures))),
         ("temps", ", ".join(f(float(t)) for t in post.mobility_temperatures)),
@@ -323,6 +412,15 @@ def mobility_text(
         ("efermi_read", f(True)),
         ("fermi_energy", f(round(edge_ev, 6))),
     ]
+    if post.mobility_hall:
+        values.append((f"bfield{post.mobility_hall}", f(HALL_FIELD_T)))
+    if post.mobility_impurities_cm3:
+        values += [
+            ("ii_g", f(True)),
+            ("ii_scattering", f(True)),
+            ("ii_n", f(float(post.mobility_impurities_cm3))),
+            ("ii_charge", f(abs(float(post.mobility_impurity_charge)))),
+        ]
     mesh = fine_mesh(scf.structure, post)
     values += [(f"n{m}f{i + 1}", f(n)) for m in "kq" for i, n in enumerate(mesh)]
     return _text(f"Mobility of {carrier}, {mesh[0]}x{mesh[1]}x{mesh[2]} points", values)
@@ -443,6 +541,13 @@ def band_edges(h: Hamiltonian, mesh: tuple[int, int, int], occupied: int) -> Ban
     return edges
 
 
+def screening_wavevector(density_cm3: float, temperature: float, epsilon: float) -> float:
+    """1/λ (Å⁻¹) of carriers that screen an impurity (Debye: q² = n e²/(ε₀ ε k_B T)). Impurities
+    scatter by about this wavevector, so a fine mesh has to resolve it."""
+    q2 = 4 * math.pi * COULOMB_EV_ANG * density_cm3 * 1e-24 / (epsilon * KB_EV * temperature)
+    return math.sqrt(q2)
+
+
 def conductivity_mass(
     h: Hamiltonian,
     cell: NDArray[np.float64],
@@ -450,10 +555,11 @@ def conductivity_mass(
     occupied: int,
     carrier: Carrier,
     temperature: float,
+    dimensions: int = 3,
 ) -> float:
     """The mass (m_e) that the thermal carriers on ``mesh`` have in a conductivity, averaged over
-    directions: 3 k_B T / <v²>. A mobility is proportional to its inverse, so comparing two meshes
-    shows, without any coupling, how well one samples the band edge."""
+    directions: d k_B T / <v²> in d dimensions. A mobility is proportional to its inverse, so
+    comparing two meshes shows, without any coupling, how well one samples the band edge."""
     # E(k) = E(−k): half of the first axis is enough
     kpoints = wannier.mesh_points(mesh)
     first = np.rint(kpoints[:, 0] * mesh[0]).astype(int)
@@ -473,7 +579,7 @@ def conductivity_mass(
         above, below = (h.energies(kpoints[near] + s * step)[:, bands] for s in (1, -1))
         squared += ((above - below) / (2 * _DK)) ** 2
     mean = float(np.sum(weights * squared) / np.sum(weights))
-    return 3 * kt * HBAR2_ME / mean if mean > 1e-12 else math.inf
+    return dimensions * kt * HBAR2_ME / mean if mean > 1e-12 else math.inf
 
 
 def symmetry_error(
@@ -512,11 +618,27 @@ class Mobility:
     serta: NDArray[np.float64]
     iterations: int
     converged: bool
+    slab: bool = False  # in the plane xy; the concentration is then per cm²
+    hall_axis: str = ""  # of the magnetic field; "" without one
+    hall_factor: NDArray[np.float64] | None = None  # by temperature, positive as in a simple band
+
+    def _average(self, tensor: NDArray[np.float64]) -> NDArray[np.float64]:
+        n = 2 if self.slab else 3
+        return np.asarray(np.trace(tensor[:, :n, :n], axis1=1, axis2=2) / n)
 
     @property
     def average(self) -> NDArray[np.float64]:
-        """A third of the trace: the mobility of a cubic crystal or a polycrystal."""
-        return np.asarray(np.trace(self.bte, axis1=1, axis2=2) / 3)
+        """The mean over directions: the mobility of a cubic crystal or a polycrystal, or that in
+        the plane of a slab."""
+        return self._average(self.bte)
+
+    @property
+    def hall_mobility(self) -> NDArray[np.float64] | None:
+        """Hall factor times the drift mobility across the field."""
+        if self.hall_factor is None:
+            return None
+        a, b = _across(self.hall_axis)
+        return np.asarray(self.hall_factor * (self.bte[:, a, a] + self.bte[:, b, b]) / 2)
 
     def asymmetry(self, cell: NDArray[np.float64], rotations: NDArray[np.int64]) -> float:
         """How far the tensors are from what the crystal's symmetry allows, relative to the
@@ -529,7 +651,13 @@ class Mobility:
 
     @property
     def average_serta(self) -> NDArray[np.float64]:
-        return np.asarray(np.trace(self.serta, axis1=1, axis2=2) / 3)
+        return self._average(self.serta)
+
+
+def _across(axis: str) -> tuple[int, int]:
+    """The two directions that follow a field's cyclically."""
+    i = HALL_AXES.index(axis)
+    return (i + 1) % 3, (i + 2) % 3
 
 
 _HEADER = re.compile(r"Drift (Hole|Elec) mobility")
@@ -559,26 +687,79 @@ def _table(lines: Sequence[str], start: int) -> list[tuple[list[float], NDArray[
     return rows
 
 
-def read_mobility(path: Path) -> Mobility:
-    """EPW's output of one carrier: the first table is SERTA, the last one the solution."""
+def _converged(lines: Sequence[str]) -> bool:
+    return not any("did not converge" in line for line in lines)
+
+
+def _field_converged(lines: Sequence[str], bte: NDArray[np.float64]) -> bool:
+    """EPW's own limit for the equation in a field is below the rounding errors, so it often says
+    that it did not converge. What counts is the error against the field's effect: about
+    4e-8 μ² (cm²/Vs) at :data:`HALL_FIELD_T`."""
+    if _converged(lines):
+        return True
+    errors = [_float(line.split()[0]) for line in lines if line.rstrip().endswith("Max error")]
+    smallest = float(np.min(np.trace(bte[:, :2, :2], axis1=1, axis2=2) / 2))
+    return bool(errors) and errors[-1] < _FIELD_TOLERANCE * smallest**2
+
+
+def _summary(lines: Sequence[str]) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """The end of a run in a magnetic field: SERTA and full solution, each (temperature, 3, 3), of
+    the drift mobility without the field and of the Hall factor."""
+    start = next((i for i, line in enumerate(lines) if "Summary and Hall factor" in line), None)
+    if start is None:
+        return None
+    drift, hall = [], []
+    for i in range(start, len(lines)):
+        if "Mobility tensor without magnetic field" in lines[i]:
+            rows = [line.split("|")[0].split() for line in lines[i + 1 : i + 4]]
+            drift.append([[_float(x) for x in row] for row in rows])
+        elif lines[i].strip() == "Hall factor":
+            hall.append([[_float(x) for x in line.split()] for line in lines[i + 1 : i + 4]])
+    a, b = np.array(drift, float), np.array(hall, float)
+    if not len(a) or len(a) % 2 or a.shape != b.shape or a.shape[1:] != (3, 3):
+        raise ValueError("incomplete Hall summary")
+    return a.reshape(2, -1, 3, 3), b.reshape(2, -1, 3, 3)
+
+
+def read_mobility(path: Path, hall_axis: str = "", slab: bool = False) -> Mobility:
+    """EPW's output of one carrier: the first table is SERTA, the last one the solution (in a
+    field, ``hall_axis``, both come from the summary)."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except OSError as exc:
         raise EpwError(f"{path}: cannot read it ({exc.strerror or exc}).") from None
+    # with a field, EPW solves the equation without it first
+    split = next((i for i, line in enumerate(lines) if "with B-field" in line), len(lines))
     tables, carrier, iterations = [], "", 0
     try:
         for i, line in enumerate(lines):
             if m := _HEADER.search(line):
                 carrier = m[1]
                 tables.append(_table(lines, i + 1))
-            elif m := _ITERATION.search(line):
+            elif i < split and (m := _ITERATION.search(line)):
                 iterations = int(m[1])
+        summary = _summary(lines) if hall_axis else None
     except ValueError as exc:
         raise EpwError(f"{path}: malformed mobility table ({exc}).") from None
     if len(tables) < 2 or not tables[-1] or len(tables[0]) != len(tables[-1]):
         raise EpwError(f"{path}: no solution of the Boltzmann equation. Did EPW finish?")
     head = np.array([row[0] for row in tables[-1]])
     bte = np.array([row[1] for row in tables[-1]])
+    serta = np.array([row[1] for row in tables[0]])
+    factor = None
+    if hall_axis:
+        if summary is None or len(summary[0][0]) != len(bte):
+            raise EpwError(f"{path}: no Hall factor. Did EPW finish?")
+        serta, bte = summary[0]
+        a, b = _across(hall_axis)
+        # EPW's sign is that of the carriers' charge
+        factor = (summary[1][1][:, a, b] - summary[1][1][:, b, a]) / 2
+        factor = factor if carrier == "Hole" else -factor
+        if not np.isfinite(factor).all():
+            raise EpwError(f"{path}: the Hall factor is not a number.")
+    if slab:  # EPW writes 1 for zz in its summary
+        serta, bte = serta.copy(), bte.copy()
+        serta[:, 2, 2] = bte[:, 2, 2] = 0.0
     if not np.isfinite(bte).all():
         raise EpwError(f"{path}: the mobility is not a number.")
     return Mobility(
@@ -587,9 +768,12 @@ def read_mobility(path: Path) -> Mobility:
         head[:, 1],
         float(abs(head[0, 2])),
         bte,
-        np.array([row[1] for row in tables[0]]),
+        serta,
         iterations,
-        not any("did not converge" in line for line in lines),
+        _converged(lines[:split]) and _field_converged(lines[split:], bte),
+        slab,
+        hall_axis,
+        factor,
     )
 
 
@@ -610,9 +794,12 @@ __all__ = [
     "conductivity_mass",
     "coupling_links",
     "coupling_text",
+    "density",
     "epw_setup",
     "fine_mesh",
     "irreducible_qpoints",
+    "is_slab",
+    "layer_root",
     "mobility_issues",
     "mobility_links",
     "mobility_text",
@@ -620,6 +807,7 @@ __all__ = [
     "outdir_of",
     "read_hamiltonian",
     "read_mobility",
+    "screening_wavevector",
     "symmetry_error",
     "unsupported",
 ]

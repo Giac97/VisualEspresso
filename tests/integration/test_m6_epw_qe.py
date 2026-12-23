@@ -21,10 +21,18 @@ from pwgui.config import Config
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.local import RunSpec
-from pwgui.core.run.workflow import check_workflow, resume_workflow, submit_workflow
+from pwgui.core.run.retry import retry_workflow
+from pwgui.core.run.workflow import (
+    WORKFLOW_FILE,
+    check_workflow,
+    resume_workflow,
+    submit_workflow,
+)
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.mobility_data import load_mobility
-from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.recipes import plan_from_options, plan_workflow
+from pwgui.core.workflow.revise import rebuild, with_setting, workflow_options
 
 pytestmark = pytest.mark.qe
 SI = "Si.pz-vbc.UPF"
@@ -52,6 +60,7 @@ def test_silicon_mobility(tmp_path) -> None:
         path_density=5,
         mobility_temperatures=(300.0, 400.0),
         mobility_fine_kspacing=0.16,
+        mobility_hall="z",
     )
     pw, mpirun = shutil.which("pw.x"), os.environ.get("PWGUI_TEST_MPIRUN")
     assert pw is not None
@@ -82,3 +91,19 @@ def test_silicon_mobility(tmp_path) -> None:
     if mpirun:  # an uninterrupted run on 2 ranks
         assert electrons.average == pytest.approx([1195.9, 622.4], rel=0.02)
         assert holes.average == pytest.approx([9.96, 20.8], rel=0.05)
+    assert electrons.hall_factor is not None
+    assert holes.hall_factor is not None
+    # ionized impurities (WP12) on the same coupling: only the carriers' steps run again
+    wf = Workflow.load(tmp_path / "wf" / WORKFLOW_FILE)
+    options, notes = workflow_options(wf)
+    assert notes == []
+    options = with_setting(options, "mobility_impurities_cm3=1e18")
+    changed = plan_from_options(rebuild(wf.root, options), options, wf.name)
+    coupling = (epw / "epw.out").stat().st_mtime_ns
+    job = retry_workflow(tmp_path / "wf", changed, cfg)
+    assert job.wait(timeout_s=300) == "done", job.info()
+    assert (epw / "epw.out").stat().st_mtime_ns == coupling
+    doped = load_mobility(tmp_path / "wf")
+    assert doped.impurities_cm3 == 1e18
+    for before, after in zip(data.carriers, doped.carriers, strict=True):
+        assert after.average_serta[0] < before.average_serta[0]

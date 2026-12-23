@@ -79,6 +79,13 @@ def is_metal(calc: PwCalculation) -> bool:
     return occupations == "smearing" or occupations.startswith("tetrahedra")
 
 
+def magnetic_spinors(calc: PwCalculation) -> bool:
+    """A noncollinear run with starting moments: pw.x then has a magnetization to break time
+    reversal. Without them it is a spin–orbit run of a nonmagnetic material."""
+    spinors = calc.params().get("system", {}).get("noncolin") is True
+    return spinors and any(calc.per_kind.get("starting_magnetization", {}).values())
+
+
 def cutoff_2d(calc: PwCalculation) -> bool:
     return str(calc.get("system", "assume_isolated", "none")).lower() == "2d"
 
@@ -95,12 +102,12 @@ def unsupported(calc: PwCalculation, molecule: bool = False) -> Issue | None:
             "Phonon dispersions need a periodic structure: for a molecule choose Vibrations.",
             "structure",
         )
-    if system.get("noncolin") is True:
+    if magnetic_spinors(calc):
         return Issue(
             "error",
             "phonon.noncollinear",
-            "Phonons of noncollinear and spin–orbit calculations are not supported by PWGui "
-            "yet: set Spin treatment to none or collinear.",
+            "Phonons of noncollinear magnets are not supported by PWGui: remove the magnetic "
+            "moments (spin–orbit coupling alone is supported) or use collinear spin.",
             "system.noncolin",
         )
     if dft and is_hybrid(dft):

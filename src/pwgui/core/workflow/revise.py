@@ -29,6 +29,7 @@ from pwgui.core.qe.options import (
     ScanOptions,
     build_pw,
     options_from,
+    parse_temperatures,
     with_leftovers,
 )
 from pwgui.core.qe.pseudos import file_md5
@@ -68,6 +69,29 @@ def _post_options(workflow: Workflow) -> PostOptions:
         if step.kind in ("dos", "projwfc") and "wannier" not in step.options:
             found.setdefault("dos_step_ev", None)  # None is left out of the step's options
     return PostOptions(**found)
+
+
+def _is_default(step: Step, key: str, value: Any) -> bool:
+    """Whether ``value`` is what a step has that was planned before ``key`` was a setting."""
+    name = _RENAMED.get(step.kind, {}).get(key, key)
+    if name not in {f.name for f in dataclasses.fields(PostOptions)}:
+        return False
+    default = getattr(PostOptions(), name)
+    return bool(value == (list(default) if isinstance(default, tuple) else default))
+
+
+def _same_steps(old: Workflow, planned: Workflow) -> bool:
+    if len(old.steps) != len(planned.steps):
+        return False
+    for a, b in zip(old.steps, planned.steps, strict=True):
+        x, y = a.to_dict(), b.to_dict()
+        options = dict(y.get("options") or {})
+        for key in set(options) - set(x.get("options") or {}):
+            if _is_default(b, key, options[key]):
+                del options[key]
+        if {**x, "options": x.get("options") or {}} != {**y, "options": options}:
+            return False
+    return True
 
 
 def _properties(workflow: Workflow) -> tuple[Property, ...]:
@@ -137,7 +161,6 @@ def workflow_options(workflow: Workflow) -> tuple[CalcOptions, list[str]]:
             dataclasses.replace(base, scan=_scan_options(workflow, explicit))
             for explicit in (False, True)
         ]
-    wanted = [s.to_dict() for s in workflow.steps]
     chosen = candidates[-1]
     for candidate in candidates:
         complete = with_leftovers(calc, candidate)
@@ -146,7 +169,7 @@ def workflow_options(workflow: Workflow) -> tuple[CalcOptions, list[str]]:
             planned = plan_from_options(rebuild(calc, complete), complete)
         except PwguiError:
             continue
-        if [s.to_dict() for s in planned.steps] == wanted:
+        if _same_steps(workflow, planned):
             return complete, notes
     notes.append("Some settings of the steps could not be read back: check them before retrying.")
     return chosen, notes
@@ -192,6 +215,8 @@ def _parsed(name: str, text: str, default: Any) -> Any:
             return int(text)
         if isinstance(default, float):
             return float(text)
+        if name.endswith("_temperatures"):
+            return parse_temperatures(text)
         if isinstance(default, tuple):
             return tuple(_scalar(part) for part in text.split(",") if part.strip())
     except (KeyError, ValueError):
@@ -354,6 +379,8 @@ def _changes(old: Workflow, new: Workflow) -> list[str]:
         for key in sorted({*previous.options, *step.options} - _WIRING):
             x_value, y_value = previous.options.get(key), step.options.get(key)
             if x_value == y_value:
+                continue
+            if key not in previous.options and _is_default(step, key, y_value):
                 continue
             if key == "structure":
                 lines.append("final structure changed")

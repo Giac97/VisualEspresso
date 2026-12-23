@@ -314,10 +314,13 @@ def test_unavailable_properties(lib) -> None:
         "eels",
         "gw",
         "bse",
-        "mobility",
-        "phonons",
-        "vibrations",
+        "mobility",  # smearing
     }
+    moments = {"starting_magnetization": {"Si": 0.3}}
+    magnet = unavailable_properties(calc_for(lib, spin="noncollinear", per_kind=moments))
+    assert set(magnet) == {*noncollinear, "phonons", "vibrations"}
+    soc = unavailable_properties(calc_for(lib, spin="soc", occupations="fixed"))
+    assert not {"phonons", "vibrations", "mobility"} & set(soc)
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
     assert set(unavailable_properties(calc_for(lib, spin="collinear", hubbard=hubbard))) == {

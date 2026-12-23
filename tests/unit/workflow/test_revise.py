@@ -37,6 +37,9 @@ FULL = PostOptions(
     gw_check=True,
     bse_solver="haydock",
     mobility_temperatures=(100.0, 300.0),
+    mobility_hall="z",
+    mobility_impurities_cm3=1e16,
+    mobility_concentration_cm3=1e16,
     phonon_mixing=0.3,
 )
 
@@ -194,6 +197,8 @@ def test_no_fix_changes_nothing() -> None:
 
 
 def test_one_setting_by_name() -> None:
+    scan = with_setting(CalcOptions(), "mobility_temperatures=100:300:100")
+    assert scan.post.mobility_temperatures == (100.0, 200.0, 300.0)
     options = with_setting(CalcOptions(), "gw_nbnd = 200")
     assert options.post.gw_nbnd == 200
     assert with_setting(options, "gw_nbnd=default").post.gw_nbnd is None
@@ -212,3 +217,22 @@ def test_one_setting_by_name() -> None:
     ):
         with pytest.raises(WorkflowError, match=message):
             with_setting(options, bad)
+
+
+def test_a_workflow_from_before_a_setting_existed(lib) -> None:
+    """Its steps lack the setting: that is the default, not something unreadable or changed."""
+    options = CalcOptions(occupations="fixed", properties=("mobility",))
+    workflow = plan(lib, options)
+    new = ("mobility_hall", "mobility_impurities_cm3", "mobility_sheet_cm2")
+    steps = [
+        dataclasses.replace(s, options={k: v for k, v in s.options.items() if k not in new})
+        for s in workflow.steps
+    ]
+    old = dataclasses.replace(workflow, steps=tuple(steps))
+    found, notes = workflow_options(old)
+    assert notes == []
+    changed = replan(old, with_setting(found, "mobility_hall=z"))
+    result = plan_retry(old, changed, done(old))
+    assert result.changes == ("mobility_hall: default → z",)
+    odd = [dataclasses.replace(s, options={**s.options, "mobility_new": 1}) for s in steps]
+    assert workflow_options(dataclasses.replace(old, steps=tuple(odd)))[1]

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -262,6 +262,10 @@ class PostOptions:
     mobility_fine_kspacing: float = 0.05  # Å⁻¹ incl. 2π: interpolated k- and q-mesh
     mobility_window_ev: float = 0.3  # states this close to the band edge carry current
     mobility_concentration_cm3: float = 1e13  # low doping: the mobility does not depend on it
+    mobility_sheet_cm2: float = 1e10  # carriers of a slab, per area
+    mobility_hall: str = ""  # Cartesian direction of the magnetic field: "x", "y", "z"
+    mobility_impurities_cm3: float = 0.0  # ionized impurities that scatter the carriers
+    mobility_impurity_charge: float = 1.0  # their charge (e)
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 
@@ -592,6 +596,40 @@ def _dipole_parameters(structure: Structure, options: CalcOptions) -> dict[str, 
 _SCF_ONLY_CONTROL = frozenset(
     {"tprnfor", "tstress", "forc_conv_thr", "etot_conv_thr", "nstep", "dt", "lfcp", "trism"}
 )
+
+
+def parse_temperatures(text: str) -> tuple[float, ...]:
+    """Temperatures in K as a user writes them: ``100, 300`` and ranges ``100:500:50`` (both ends
+    included). ValueError names the entry that is neither."""
+    values: list[float] = []
+    for part in (p.strip() for p in text.replace(";", ",").split(",")):
+        if not part:
+            continue
+        try:
+            numbers = [float(x) for x in part.split(":")]
+            if not all(map(math.isfinite, numbers)):
+                raise ValueError
+            if len(numbers) == 1:
+                values.append(numbers[0])
+                continue
+            start, stop, step = numbers
+        except ValueError:
+            raise ValueError(f"{part!r} is neither a temperature nor a range 100:500:50.") from None
+        if step <= 0 or stop < start or (stop - start) / step > 1000:
+            raise ValueError(f"{part!r}: a range goes up, as in 100:500:50.")
+        count = math.floor((stop - start) / step + 1e-9) + 1
+        values += [round(start + i * step, 6) for i in range(count)]
+    return tuple(dict.fromkeys(values))
+
+
+def format_temperatures(values: Sequence[float]) -> str:
+    """The inverse of :func:`parse_temperatures`: four or more even steps become a range."""
+    if len(values) > 3:
+        step = round(values[1] - values[0], 6)
+        text = f"{values[0]:g}:{values[-1]:g}:{step:g}"
+        if step > 0 and parse_temperatures(text) == tuple(values):
+            return text
+    return ", ".join(f"{t:g}" for t in values)
 
 
 def occupied_bands(calc: PwCalculation) -> int:

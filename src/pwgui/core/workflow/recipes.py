@@ -95,6 +95,8 @@ def plan_workflow(
         calc = hp_root(calc)
     if wanted_phonons and calculation in _ROOT_CALCULATIONS:
         calc = phonon_root(calc)
+    if "mobility" in wanted and calculation in _ROOT_CALCULATIONS:
+        calc = epw.layer_root(calc)
     if "vibrations" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = vibration_root(calc)
     label = name or calc.structure.label or calc.structure.formula
@@ -539,7 +541,10 @@ def _mobility_steps(calc: PwCalculation, post: PostOptions) -> list[Step]:
     needs = ["enscf", *(["eproj"] if _fits_projections(calc, post) else [])]
     steps = [Step("epw", "epw", "ph", {**options, "needs": needs})]
     for carrier in epw.carriers(post):
-        steps.append(Step(f"mob_{carrier}", "mob", "epw", {**options, "carrier": carrier}))
+        own: dict[str, Any] = {"carrier": carrier}
+        if epw.is_slab(calc.structure):
+            own["slab"] = True
+        steps.append(Step(f"mob_{carrier}", "mob", "epw", {**options, **own}))
     return steps
 
 

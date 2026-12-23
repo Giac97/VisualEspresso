@@ -24,9 +24,11 @@ from pwgui.core.qe.options import (
     build_bands,
     build_nscf,
     build_pw,
+    format_temperatures,
     irreducible_kpoints,
     occupied_bands,
     options_from,
+    parse_temperatures,
     prefer_norm_conserving,
     pseudo_functional,
     spacing_for_mesh,
@@ -464,3 +466,16 @@ def test_bands_step_from_the_options_path(lib) -> None:
     assert isinstance(bands.kpoints, KList)
     assert len(bands.kpoints.kpts) == 3
     assert bands.validate() == []
+
+
+def test_temperatures() -> None:
+    assert parse_temperatures("300, 100;50.5,") == (300.0, 100.0, 50.5)
+    assert parse_temperatures("100:500:100") == (100.0, 200.0, 300.0, 400.0, 500.0)
+    assert parse_temperatures("50, 100:290:100, 200") == (50.0, 100.0, 200.0)  # up to 290, once
+    assert parse_temperatures("") == ()
+    for bad in ("warm", "300, warm", "100:500", "500:100:50", "100:500:0", "1:2:3:4", "nan"):
+        with pytest.raises(ValueError, match="100:500:50"):
+            parse_temperatures(bad)
+    for values in ((300.0,), (100.0, 200.0, 300.0), (100.0, 150.0, 200.0, 250.0), (1.0, 2, 4, 5)):
+        assert parse_temperatures(format_temperatures(values)) == values
+    assert format_temperatures((100.0, 150.0, 200.0, 250.0)) == "100:250:50"

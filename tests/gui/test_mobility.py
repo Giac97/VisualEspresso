@@ -7,16 +7,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from ase.build import bulk
+from ase.build import bulk, fcc111
 
 from pwgui.config import Config
-from pwgui.core.qe.epw import Mobility
+from pwgui.core.qe.epw import Mobility, mobility_issues
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.local import RunSpec
 from pwgui.core.run.workflow import submit_workflow
 from pwgui.core.structure.model import Structure
-from pwgui.core.workflow.mobility_data import MobilityData, load_mobility
+from pwgui.core.workflow.mobility_data import MobilityData, load_mobility, mobility_csv
 from pwgui.core.workflow.recipes import plan_workflow
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.documents.mobility import MobilityDocument
@@ -88,6 +88,45 @@ def test_one_temperature_is_a_point(qtbot, tmp_path) -> None:
     doc.restyle()
 
 
+def test_a_slab_has_a_sheet_density(qtbot, lib) -> None:
+    atoms = fcc111("Si", (1, 1, 2), a=5.0, vacuum=8.0)
+    atoms.pbc = [True, True, False]
+    dialog = CalculationSetupDialog(Structure.from_ase(atoms), Config.load(), library=lib)
+    qtbot.addWidget(dialog)
+    assert dialog.mob_density.parentWidget().isHidden()
+    assert dialog.mob_impurities.parentWidget().isHidden()
+    assert not dialog.mob_sheet.parentWidget().isHidden()
+
+
+def test_hall_mobility(qtbot, tmp_path) -> None:
+    plain = carrier(temperatures=(300.0, 400.0))
+    hall = dataclasses.replace(plain, hall_axis="z", hall_factor=np.array([1.2, 1.1]))
+    data = MobilityData("Si", "done", (hall,), impurities_cm3=1e17)
+    doc = MobilityDocument(data, tmp_path)
+    qtbot.addWidget(doc)
+    assert doc.plot.curves()["Electrons (Hall)"][1] == pytest.approx([1200.0, 825.0])
+    assert doc.table.columnCount() == 9
+    assert [doc.table.item(1, c).text() for c in (7, 8)] == ["1.1", "825"]
+    assert "ionized impurities" in doc.summary.text()
+    rows = mobility_csv(data).splitlines()
+    assert rows[0].endswith(",hall_factor,hall_mobility")
+    assert rows[1].endswith(",1.2,1200")
+    without = MobilityDocument(MobilityData("Si", "done", (plain,)), tmp_path)
+    qtbot.addWidget(without)
+    assert without.table.columnCount() == 7
+
+
+def test_a_temperature_scan(qtbot, tmp_path) -> None:
+    ts = tuple(float(t) for t in range(100, 501, 50))
+    data = MobilityData("Si", "done", (carrier(temperatures=ts), carrier("holes", ts)))
+    doc = MobilityDocument(data, tmp_path)
+    qtbot.addWidget(doc)
+    assert list(doc.plot.curves()["Holes"][0]) == list(ts)
+    assert [t for t, _ in doc.plot.points()["electrons"]] == list(ts)
+    assert doc.table.rowCount() == 18
+    assert doc.table.item(0, 2).text() == "3000"
+
+
 def test_problems_are_shown(qtbot, tmp_path) -> None:
     data = MobilityData("Si", "done", (carrier(converged=False),), notes=("Did not converge.",))
     doc = MobilityDocument(data, tmp_path)
@@ -106,7 +145,8 @@ def test_dialog_fields_round_trip(qtbot, lib) -> None:
     post = PostOptions(
         mobility_carriers="holes", mobility_temperatures=(200.0, 300.0),
         mobility_fine_kspacing=0.035, mobility_window_ev=0.4, phonon_qspacing=0.7,
-        wannier_num_wann=8,
+        wannier_num_wann=8, mobility_hall="z", mobility_concentration_cm3=2.5e17,
+        mobility_impurities_cm3=2.5e17, mobility_impurity_charge=2.0, mobility_sheet_cm2=1e11,
     )  # fmt: skip
     options = CalcOptions(occupations="fixed", properties=("mobility",), post=post)
     dialog.set_options(options)
@@ -116,5 +156,12 @@ def test_dialog_fields_round_trip(qtbot, lib) -> None:
         assert field.isEnabled()
     dialog.mob_temperatures.setText("300, warm")
     assert dialog.post_options().mobility_temperatures == ()
+    dialog.mob_temperatures.setText("100:300:100")
+    assert dialog.post_options().mobility_temperatures == (100.0, 200.0, 300.0)
+    dialog.mob_impurities.setText("many")
+    issues = {i.code for i in mobility_issues(dialog.calculation(), dialog.post_options())}
+    assert "mobility.impurities" in issues
+    assert not dialog.mob_impurities.parentWidget().isHidden()
+    assert dialog.mob_sheet.parentWidget().isHidden()
     dialog.set_options(dataclasses.replace(options, properties=("bands",)))
     assert not dialog.mob_fine.isEnabled()

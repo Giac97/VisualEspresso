@@ -111,7 +111,7 @@ structure), each step in its own directory. More properties use other programs:
 | `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
 | `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators; `conda create -n yambo -c conda-forge yambo` |
 | `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
-| `mobility` | electron and hole mobilities limited by phonons | `ph.x`, `epw.x` | semiconductors without spin polarization; adds the phonon steps; compare meshes |
+| `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
 Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or

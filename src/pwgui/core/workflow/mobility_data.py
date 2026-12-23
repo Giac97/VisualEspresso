@@ -12,9 +12,10 @@ import numpy as np
 from pwgui.core.qe import epw
 from pwgui.core.qe.epw import CARRIERS, Mobility
 from pwgui.core.qe.options import occupied_bands
-from pwgui.core.qe.phonon import charge_sum
+from pwgui.core.qe.phonon import charge_sum, read_dielectric
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX
 from pwgui.core.qe.wannier import read_wout
+from pwgui.core.structure.model import Structure
 from pwgui.core.structure.symmetry import crystal_rotations
 from pwgui.core.workflow.model import Workflow
 from pwgui.errors import PwguiError, WorkflowError
@@ -29,6 +30,7 @@ class MobilityData:
     carriers: tuple[Mobility, ...] = ()
     fine_mesh: tuple[int, int, int] | None = None
     notes: tuple[str, ...] = ()
+    impurities_cm3: float = 0.0  # ionized impurities besides the phonons
     error: str = ""
 
 
@@ -49,7 +51,13 @@ MAX_CHARGE_SUM = 0.05
 MAX_TENSOR_ASYMMETRY = 0.1
 #: the carriers' conductivity mass on the fine mesh may differ by this fraction from a dense mesh's
 MAX_MASS_ERROR = 0.1
+#: Hall factors outside this range come from a mesh that does not sample the carriers
+HALL_RANGE = (0.2, 5.0)
 _DENSE_POINTS = 48
+#: fine mesh points may lie this many screening wavevectors apart
+MAX_SCREENING_SPACING = 2.0
+#: carriers reach this many k_B T beyond the Fermi level
+_TAIL_KT = 5.0
 #: points per direction for the symmetry check (a denser fine mesh finds nothing more)
 _CHECK_POINTS = 24
 
@@ -74,9 +82,16 @@ def _band_notes(
     coldest = float(np.min(result.temperatures))
     if max(mesh) < _DENSE_POINTS:
         n1, n2, n3 = (max(1, round(n * _DENSE_POINTS / max(mesh))) for n in mesh)
+        n3 = 1 if result.slab else n3
         fine, dense = (
             epw.conductivity_mass(
-                h, np.asarray(root.structure.cell), m, occupied, result.carrier, coldest
+                h,
+                np.asarray(root.structure.cell),
+                m,
+                occupied,
+                result.carrier,
+                coldest,
+                2 if result.slab else 3,
             )
             for m in (mesh, (n1, n2, n3))
         )
@@ -103,6 +118,33 @@ def _band_notes(
             "denser coarse meshes (Wannier k-spacing, phonon q-spacing)."
         )
     return notes
+
+
+def _impurity_notes(
+    structure: Structure, steps: Path, found: list[Mobility], mesh: tuple[int, int, int]
+) -> list[str]:
+    """Whether the fine mesh resolves the small angles by which screened impurities scatter."""
+    try:
+        dielectric = next(
+            (d for p in sorted((steps / "q2r").glob("*.fc")) if (d := read_dielectric(p))), None
+        )
+    except (OSError, PwguiError):
+        return []
+    if dielectric is None:
+        return []
+    epsilon = float(np.trace(dielectric.epsilon)) / 3
+    reciprocal = 2 * np.pi * np.linalg.inv(np.asarray(structure.cell, float)).T
+    spacing = float(np.max(np.linalg.norm(reciprocal, axis=1) / np.array(mesh)))
+    n = max(m.concentration_cm3 for m in found)
+    coldest = min(float(np.min(m.temperatures)) for m in found)
+    screening = epw.screening_wavevector(n, coldest, epsilon)
+    if spacing <= MAX_SCREENING_SPACING * screening:
+        return []
+    return [
+        f"The fine mesh ({spacing:.2g} Å⁻¹ between points) does not resolve the small angles by "
+        f"which screened impurities scatter (about {screening:.2g} Å⁻¹ at {coldest:g} K): their "
+        "effect is probably underestimated. Compare with a finer mesh."
+    ]
 
 
 def _wannier_unconverged(epw_dir: Path) -> bool:
@@ -134,6 +176,7 @@ def load_mobility(workdir: str | Path) -> MobilityData:
     found: list[Mobility] = []
     notes: list[str] = []
     mesh: tuple[int, int, int] | None = None
+    impurities = 0.0
     for step in wanted:
         state = states.get(step.name, "pending")
         if state != "done":
@@ -158,6 +201,9 @@ def load_mobility(workdir: str | Path) -> MobilityData:
             np.asarray(data["serta"], float),
             int(data["iterations"]),
             bool(data["converged"]),
+            bool(data.get("slab", False)),
+            str(data.get("hall_axis", "")),
+            np.asarray(data["hall_factor"], float) if "hall_factor" in data else None,
         )
         found.append(result)
         inp = stepdir / step.input_name
@@ -177,7 +223,30 @@ def load_mobility(workdir: str | Path) -> MobilityData:
                 "meshes."
             )
         notes += _band_notes(workflow, steps, result, mesh)
+        if result.hall_factor is not None:
+            low, high = HALL_RANGE
+            bad = [
+                f"{r:.2g} at {t:g} K"
+                for r, t in zip(result.hall_factor, result.temperatures, strict=True)
+                if not low < r < high
+            ]
+            if bad:
+                notes.append(
+                    f"The Hall factor of the {result.carrier} ({', '.join(bad)}) should be near 1: "
+                    "the fine mesh does not sample the carriers. Use a smaller fine mesh spacing."
+                )
+        impurities = max(impurities, _value(inp, "ii_n") or 0.0)
         edge, window = _value(inp, "fermi_energy"), _value(inp, "fsthick")
+        if edge is not None and window is not None:
+            sign = -1.0 if result.carrier == "holes" else 1.0
+            inside = sign * (result.fermi_ev - edge)
+            need = float(np.max(inside + _TAIL_KT * epw.KB_EV * result.temperatures))
+            if np.max(inside) > 0 and need > window:
+                notes.append(
+                    f"The Fermi level lies {np.max(inside):.2f} eV inside the band of the "
+                    f"{result.carrier}: the energy window ({window:g} eV) cuts off carriers, use "
+                    f"at least {need:.2f} eV."
+                )
         frozen = _value(steps / "epw" / step.input_name, "dis_froz_max")
         if edge is None or window is None or frozen is None or result.carrier == "holes":
             continue
@@ -187,6 +256,8 @@ def load_mobility(workdir: str | Path) -> MobilityData:
                 f"the electrons' window ends at {edge + window:.2f} eV: check the bands with the "
                 "Wannier functions property."
             )
+    if impurities and found and mesh is not None:
+        notes += _impurity_notes(structure, steps, found, mesh)
     charge = charge_sum(steps / "ph") if found else None
     if charge is not None and abs(charge) > MAX_CHARGE_SUM:
         notes.insert(
@@ -204,7 +275,7 @@ def load_mobility(workdir: str | Path) -> MobilityData:
     worst = next((s for s in ("failed", "running", "pending", "skipped", "cancelled", "timeout")
                   if any(states.get(w.name, "pending") == s for w in wanted)), "done")  # fmt: skip
     error = "" if found else " ".join(notes)
-    return MobilityData(workflow.name, worst, tuple(found), mesh, tuple(notes), error)
+    return MobilityData(workflow.name, worst, tuple(found), mesh, tuple(notes), impurities, error)
 
 
 def mobility_csv(data: MobilityData) -> str:
@@ -212,10 +283,14 @@ def mobility_csv(data: MobilityData) -> str:
     if not data.carriers:
         raise WorkflowError(f"{data.name}: no mobility to export.")
     axes = [a + b for a in "xyz" for b in "xyz"]
-    lines = ["carrier,temperature_k,fermi_ev,mobility,mobility_serta," + ",".join(axes)]
+    head = "carrier,temperature_k,fermi_ev,mobility,mobility_serta," + ",".join(axes)
+    hall = any(m.hall_factor is not None for m in data.carriers)
+    lines = [head + (",hall_factor,hall_mobility" if hall else "")]
     for m in data.carriers:
         for i, t in enumerate(m.temperatures):
             values = [t, m.fermi_ev[i], m.average[i], m.average_serta[i], *m.bte[i].ravel()]
+            if m.hall_factor is not None and m.hall_mobility is not None:
+                values += [m.hall_factor[i], m.hall_mobility[i]]
             lines.append(m.carrier + "," + ",".join(f"{v:.6g}" for v in values))
     return "\n".join(lines) + "\n"
 

@@ -408,7 +408,11 @@ def _bse(stepdir: Path) -> dict[str, Any]:
 
 
 def _mobility(stepdir: Path, step: Step) -> dict[str, Any]:
-    found = epw.read_mobility(stepdir / step.output_name)
+    found = epw.read_mobility(
+        stepdir / step.output_name,
+        str(step.options.get("mobility_hall") or ""),
+        bool(step.options.get("slab", False)),
+    )
     write_step_results(
         stepdir,
         "mobility",
@@ -421,6 +425,9 @@ def _mobility(stepdir: Path, step: Step) -> dict[str, Any]:
             "serta": found.serta,
             "iterations": found.iterations,
             "converged": found.converged,
+            "slab": found.slab,
+            "hall_axis": found.hall_axis,
+            **({"hall_factor": found.hall_factor} if found.hall_factor is not None else {}),
         },
     )
     return {

@@ -27,13 +27,22 @@ from pwgui.gui.workers import run_in_background
 _NAMES = {"electrons": "Electrons", "holes": "Holes"}
 
 
+_LABELLED = 3
+
+
+def _number(value: float) -> str:
+    return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.4g}"
+
+
 def mobility_summary(data: MobilityData) -> str:
     if not data.carriers:
         return data.error
     parts = [
-        f"{_NAMES[m.carrier]} {m.average[0]:.4g} cm²/Vs at {m.temperatures[0]:g} K"
+        f"{_NAMES[m.carrier]} {_number(m.average[0])} cm²/Vs at {m.temperatures[0]:g} K"
         for m in data.carriers
     ]
+    if data.impurities_cm3:
+        parts.append(f"with {data.impurities_cm3:.3g} ionized impurities per cm³")
     if data.fine_mesh is not None:
         parts.append("fine mesh " + "×".join(str(n) for n in data.fine_mesh))
     return "  ·  ".join(parts)
@@ -51,16 +60,22 @@ class MobilityDocument(QWidget):
         self.summary = QLabel(mobility_summary(data), self)
         self.summary.setWordWrap(True)
         self.plot = CurvesPlot("Mobility", "Temperature (K)", "Mobility (cm²/Vs)", self)
+        self.hall = any(m.hall_factor is not None for m in data.carriers)
         headers = ["Carrier", "T (K)", "Mobility", "SERTA", "xx", "yy", "zz"]
+        if self.hall:
+            headers += ["Hall factor", "Hall mobility"]
         self.table = QTableWidget(0, len(headers), self)
         self.table.setHorizontalHeaderLabels(headers)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setMaximumHeight(240)
+        limits = "limited by phonons only: defects and impurities lower real mobilities."
+        if data.impurities_cm3:
+            limits = "limited by phonons and ionized impurities."
         note = QLabel(
-            "In cm²/Vs, averaged over directions, limited by phonons only: defects and "
-            "impurities lower real mobilities. SERTA is the relaxation time approximation. "
+            f"In cm²/Vs, averaged over directions, {limits} SERTA is the relaxation time "
+            "approximation. "
             "Mobilities converge slowly with the fine mesh: compare two before you trust one.",
             self,
         )
@@ -95,7 +110,9 @@ class MobilityDocument(QWidget):
                 row = self.table.rowCount()
                 self.table.insertRow(row)
                 values = [m.average[i], m.average_serta[i], *np.diag(m.bte[i])]
-                texts = [_NAMES[m.carrier], f"{t:g}", *(f"{v:.4g}" for v in values)]
+                texts = [_NAMES[m.carrier], f"{t:g}", *(_number(v) for v in values)]
+                if m.hall_factor is not None and m.hall_mobility is not None:
+                    texts += [f"{m.hall_factor[i]:.3g}", _number(m.hall_mobility[i])]
                 for c, text in enumerate(texts):
                     self.table.setItem(row, c, QTableWidgetItem(text))
 
@@ -107,12 +124,20 @@ class MobilityDocument(QWidget):
             curves.append(
                 Curve(f"{name} (SERTA)", m.temperatures, m.average_serta, color=color, dashed=True)
             )
+            if m.hall_mobility is not None:
+                curves.append(
+                    Curve(f"{name} (Hall)", m.temperatures, m.hall_mobility, color=color + 2)
+                )
         self.plot.set_curves(curves)
         if curves:
+            # the numbers of a scan are in the table: beside its points they would overlap
+            few = max(len(m.temperatures) for m in self.data.carriers) <= _LABELLED
             for m in self.data.carriers:  # one temperature is no line
                 spots = [(float(t), float(v)) for t, v in
                          zip(m.temperatures, m.average, strict=True)]  # fmt: skip
-                self.plot.set_points(m.carrier, spots, [f"{v:.4g}" for _, v in spots])
+                self.plot.set_points(
+                    m.carrier, spots, [_number(v) if few else "" for _, v in spots]
+                )
             ts = [float(t) for m in self.data.carriers for t in m.temperatures]
             top = max(float(np.max(c.ys)) for c in curves)
             pad = max(20.0, 0.05 * (max(ts) - min(ts)))

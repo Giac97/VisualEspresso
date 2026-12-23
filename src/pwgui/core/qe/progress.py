@@ -218,6 +218,7 @@ class EpwParser(StepParser):
         self._diagonal: list[float] = []
         self._mobility: dict[int, float] = {}
         self._change: dict[int, float] = {}
+        self._field = False
 
     def feed(self, line: str) -> None:
         if "<--" in line:
@@ -247,6 +248,10 @@ class EpwParser(StepParser):
             self._iteration = 0
         elif m := self._ITERATION.match(line):
             self._iteration = int(m[1])
+            if self._iteration == 1 and max(self._mobility, default=0) > 1:
+                # with a magnetic field EPW solves the equation once more
+                self._field = True
+                self._mobility, self._change = {}, {}
         elif self._iteration is not None:
             self._feed_mobility(self._iteration, line)
 
@@ -271,6 +276,7 @@ class EpwParser(StepParser):
             return dataclasses.replace(self._now, series=spread)
         last = max(self._mobility)
         what = f"Boltzmann equation, iteration {last}" if last else "relaxation time approximation"
+        what += " with a magnetic field" if self._field else ""
         title = f"Mobility at {self._temperature:g} K"
         label = "Mobility (cm²/Vs)"
         series = [

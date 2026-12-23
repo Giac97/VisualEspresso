@@ -113,6 +113,21 @@ def test_the_number_of_functions_is_counted_from_the_pseudopotentials(lib, tmp_p
     upf.write_text(upf.read_text().replace('l="1" occupation="2.0"', 'l="1" occupation="-1.0"'))
     assert chi_count(calc) == 2
     assert chi_count(si_calc(lib)) is None  # a header without wavefunctions
+    # fully relativistic: p1/2 and p3/2 are listed apart, but are still three functions
+    tags = "".join(
+        f'<PP_CHI.{i} l="{ell}" occupation="1.0"></PP_CHI.{i}>'
+        for i, ell in ((1, 0), (2, 1), (3, 1))
+    ) + "".join(
+        f'<PP_RELWFC.{i} index="{i}" lchi="{ell}" jchi="{j}" nn="1"/>'
+        for i, ell, j in ((1, 0, 0.5), (2, 1, 1.5), (3, 1, 0.5))
+    )
+    upf.write_text(tags)
+    assert chi_count(calc) == 8
+    spinors = dataclasses.replace(calc, parameters=si_calc(lib, spin="soc").parameters)
+    setup, _ = wannier_setup(spinors, PostOptions(), coupling=True)
+    assert setup is not None
+    assert setup.num_wann == 16
+    assert wannier_setup(spinors, PostOptions())[0] is None  # Wannier90's own steps: no spin
 
 
 def test_explicit_projections_and_spin_and_dimensionality(lib) -> None:

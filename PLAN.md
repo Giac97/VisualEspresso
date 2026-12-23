@@ -692,6 +692,9 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     outputs put aside, and nothing starts before the user has seen both lists. A new directory
     would have copied or repeated hours of finished work. An SCF that does not converge now fails its
     workflow step, although pw.x exits normally.
+51. **Slab mobilities move the layer to z = 0** (2026-12-23, M6 WP12), where Wannier90 can localize its
+    functions, and need the 2D Coulomb cutoff, set by the user. EPW runs with spin–orbit coupling but
+    not with magnetism. Impurities are ionized dopants at a density the user gives.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

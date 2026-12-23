@@ -56,8 +56,98 @@ def test_refusals(lib) -> None:
     for key in ("nosym", "noinv", "nosym_evc"):
         without = si_calc(lib, overrides={"system": {key: True}})
         assert codes(without) == {"mobility.nosym": "error"}
+    magnet = si_calc(lib, spin="noncollinear", per_kind={"starting_magnetization": {"Si": 0.5}})
+    assert codes(magnet) == {"mobility.spin": "error"}
+
+
+def layer(axis=2):
     slab = fcc111("Si", (1, 1, 2), a=5.0, vacuum=8.0)
-    assert codes(si_calc(lib, slab)) == {"mobility.periodic": "error"}
+    slab.pbc = [True, True, False]
+    if axis != 2:
+        slab.rotate(90, "y", rotate_cell=True)
+    return slab
+
+
+CUTOFF = {"system": {"assume_isolated": "2D"}}
+
+
+def test_slabs(lib) -> None:
+    """Vacuum along z and the 2D Coulomb cutoff; densities are per area."""
+    calc = si_calc(lib, layer(), overrides=CUTOFF)
+    assert codes(calc) == {}
+    assert codes(si_calc(lib, layer())) == {"mobility.cutoff_2d": "error"}
+    assert codes(si_calc(lib, layer(axis=0), overrides=CUTOFF)) == {"mobility.periodic": "error"}
+    assert codes(calc, mobility_sheet_cm2=0.0) == {"mobility.concentration": "error"}
+    assert codes(calc, mobility_hall="z") == {}
+    assert codes(calc, mobility_hall="x") == {"mobility.hall": "error"}
+    assert codes(calc, mobility_impurities_cm3=1e17) == {"mobility.impurities_2d": "error"}
+    setup, _ = epw.epw_setup(calc, POST)
+    assert setup is not None
+    assert setup.mesh[2] == 1
+    assert "system_2d = 'dipole_sp'" in epw.coupling_text(calc, POST, setup, "out", None)
+    text = epw.mobility_text(calc, POST, setup, "holes", 1.0, "./out")
+    for line in ("system_2d = 'dipole_sp'", "ncarrier = -10000000000.0", "nkf3 = 1", "nqf3 = 1"):
+        assert line in text
+
+
+def test_a_layer_moves_to_the_origin(lib) -> None:
+    calc = si_calc(lib, layer(), overrides=CUTOFF)
+    moved = epw.layer_root(calc)
+    z = moved.structure.positions[:, 2]
+    assert z.max() == pytest.approx(-z.min())
+    assert np.ptp(z) == pytest.approx(np.ptp(calc.structure.positions[:, 2]))
+    assert moved.structure.positions[:, :2] == pytest.approx(calc.structure.positions[:, :2])
+    assert epw.layer_root(moved) is moved  # reading the settings back and planning again
+    # a layer cut by the cell's boundary is already around z = 0
+    wrapped = moved.structure.to_ase()
+    wrapped.wrap(pbc=True)
+    split = epw.layer_root(si_calc(lib, wrapped, overrides=CUTOFF))
+    assert np.ptp(split.structure.positions[:, 2]) > 15
+    bulk_calc = si_calc(lib)
+    assert epw.layer_root(bulk_calc) is bulk_calc
+    field = {**CUTOFF, "control": {"tefield": True, "dipfield": True}}
+    assert codes(si_calc(lib, layer(), overrides=field)) == {"mobility.dipole": "error"}
+
+
+def test_spin_orbit(lib) -> None:
+    """Spinors: every band holds one electron, and there are twice as many functions."""
+    calc = si_calc(lib, spin="soc")
+    assert codes(calc, wannier_num_wann=16) == {}
+    assert codes(calc) == {"mobility.num_wann": "error"}  # 8 occupied bands
+    setup, _ = epw.epw_setup(calc, dataclasses.replace(POST, wannier_num_wann=16))
+    assert setup is not None
+    assert setup.num_bands == 24
+
+
+def test_hall_and_impurities(lib) -> None:
+    calc = si_calc(lib)
+    setup, _ = epw.epw_setup(calc, POST)
+    assert setup is not None
+    plain = epw.mobility_text(calc, POST, setup, "electrons", 6.0, "./out")
+    assert "bfield" not in plain
+    assert "ii_" not in plain
+    assert "system_2d" not in plain
+    post = dataclasses.replace(
+        POST, mobility_hall="y", mobility_impurities_cm3=1e17, mobility_impurity_charge=2.0,
+        mobility_concentration_cm3=2e17,
+    )  # fmt: skip
+    text = epw.mobility_text(calc, post, setup, "holes", 6.0, "./out")
+    for line in ("bfieldy = 1.0d-10", "ii_g = .true.", "ii_scattering = .true.", "ii_n = 1.0d17",
+                 "ii_charge = 2.0", "ncarrier = -2.0d17"):  # fmt: skip
+        assert line in text
+    # neither changes the coupling, so a retry keeps that step
+    assert epw.coupling_text(calc, post, setup, "out", None) == epw.coupling_text(
+        calc, POST, setup, "out", None
+    )
+    assert epw.mobility_issues(calc, post) == []
+    for bad, code, level in (
+        ({"mobility_hall": "q"}, "mobility.hall", "error"),
+        ({"mobility_impurities_cm3": -1.0}, "mobility.impurities", "error"),
+        ({"mobility_impurity_charge": 0.0}, "mobility.impurity_charge", "error"),
+        ({"mobility_impurity_charge": 1.0}, "mobility.neutrality", "warning"),
+    ):
+        found = epw.mobility_issues(calc, dataclasses.replace(post, **bad))
+        assert [(i.code, i.level) for i in found] == [(code, level)]
     assert codes(si_calc(lib), wannier_num_wann=4) == {"mobility.num_wann": "error"}
     assert codes(si_calc(lib), wannier_num_wann=None) == {"wannier.num_wann": "error"}
 
@@ -279,6 +369,71 @@ def test_reads_the_solution(tmp_path) -> None:
     path.write_text(output("Hole", message))
     found = epw.read_mobility(path)
     assert (found.carrier, found.converged) == ("holes", False)
+
+
+# EPW 5.9 (print_hall), holes and electrons: the field is along z
+HALL = """     Summary and Hall factor
+     BTE in the self-energy relaxation time approximation (SERTA)
+     Mobility tensor without magnetic field     | Hall mobility [cm^2/Vs]
+       0.19848E+03   0.35500E-21   0.47648E-14  |   0.38024E-08   0.91896E+02  -0.39841E-10
+       0.28400E-21   0.19848E+03  -0.35500E-22  |  -0.91896E+02  -0.13149E-21  -0.63745E-09
+      -0.47648E-14  -0.35500E-22   0.19848E+03  |   0.25100E-08   0.27887E-09   0.79850E-07
+     Hall factor
+       0.191571E-10    0.462992E+00   -0.200726E-12
+      -0.462992E+00    0.165620E-24   -0.321159E-11
+       0.126457E-10    0.140501E-11    0.402300E-09
+     BTE
+     Mobility tensor without magnetic field     | Hall mobility [cm^2/Vs]
+       0.25675E+03   0.00000E+00   0.47648E-14  |  -0.45428E-03   0.12639E+03  -0.17248E-08
+       0.42600E-21   0.25675E+03   0.00000E+00  |  -0.12639E+03  -0.45428E-03   0.24638E-09
+       0.47648E-14  -0.28400E-21   0.25675E+03  |  -0.27104E-08  -0.42549E-14   0.27984E-05
+     Hall factor
+      -0.176938E-05    0.492280E+00   -0.671778E-11
+      -0.492280E+00   -0.176936E-05    0.959629E-12
+      -0.105566E-10   -0.165721E-16    0.108994E-07
+"""
+
+
+def test_hall_factor(tmp_path) -> None:
+    path = tmp_path / "epw.out"
+    path.write_text(output("Hole") + HALL)
+    found = epw.read_mobility(path, "z")
+    assert found.hall_factor == pytest.approx([0.49228])
+    # the drift mobility without the field, not the last table's
+    assert found.average == pytest.approx([256.75])
+    assert found.average_serta == pytest.approx([198.48])
+    assert found.hall_mobility == pytest.approx([0.49228 * 256.75])
+    assert epw.read_mobility(path, "x").hall_factor == pytest.approx([0.0], abs=1e-9)
+    # electrons turn the other way: their normal Hall factor is positive too
+    path.write_text(output() + HALL.replace("0.492280", "x").replace("-x", "0.492280")
+                    .replace(" x", "-0.492280"))  # fmt: skip
+    assert epw.read_mobility(path, "z").hall_factor == pytest.approx([0.49228])
+    # a slab's mobility is that in its plane; EPW writes 1 across it
+    path.write_text(output("Hole") + HALL.replace("0.25675E+03  |  -0.27", "0.10000E+01  |  -0.27"))
+    slab = epw.read_mobility(path, "z", slab=True)
+    assert (slab.average[0], slab.bte[0, 2, 2]) == (pytest.approx(256.75), 0.0)
+    # EPW's limit is below rounding: its complaint counts only if the error does
+    failed = "     The iteration reached the maximum but did not converge.\n"
+    field = "     Start solving iterative Boltzmann Transport Equation with B-field\n"
+    for error, fine in (("0.109992E-10", True), ("0.109992E-02", False)):
+        end = f"     Iteration number:       101\n   {error}    Max error\n{failed}"
+        path.write_text(output("Hole") + field + end + HALL)
+        found = epw.read_mobility(path, "z")
+        assert (found.converged, found.iterations) == (fine, 2)
+    path.write_text(output("Hole", failed) + field + HALL)
+    assert not epw.read_mobility(path, "z").converged
+    path.write_text(output("Hole"))
+    assert epw.read_mobility(path).hall_mobility is None
+    with pytest.raises(epw.EpwError, match="Hall"):
+        epw.read_mobility(path, "z")
+    path.write_text(output("Hole") + HALL[: HALL.rindex("Hall factor")])
+    with pytest.raises(epw.EpwError):
+        epw.read_mobility(path, "z")
+
+
+def test_screening_wavevector() -> None:
+    """The Debye length of silicon with 1e17 carriers per cm³ at 300 K is 13 nm."""
+    assert 1 / epw.screening_wavevector(1e17, 300.0, 11.7) == pytest.approx(129.3, rel=0.01)
 
 
 def test_asymmetry_of_the_tensor() -> None:

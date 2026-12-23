@@ -101,7 +101,9 @@ from pwgui.core.qe.options import (
     StudyKind,
     build_pw,
     cutoffs,
+    format_temperatures,
     options_from,
+    parse_temperatures,
     prefer_norm_conserving,
     pseudo_functional,
     with_leftovers,
@@ -518,6 +520,13 @@ class CalculationSetupDialog(QDialog):
         return widget
 
     @staticmethod
+    def _show_row(form: QFormLayout, widget: QWidget, visible: bool) -> None:
+        """Show or hide a row that :meth:`_field` added with a key."""
+        holder = widget.parentWidget()
+        if holder is not None:
+            form.setRowVisible(holder, visible)
+
+    @staticmethod
     def _page(*widgets: QWidget | QFormLayout) -> QWidget:
         """A section: its forms at a readable width, scrolling when taller than the dialog (the
         dialog would otherwise be as tall as its tallest section, and leave the screen)."""
@@ -547,15 +556,18 @@ class CalculationSetupDialog(QDialog):
     def _temperatures(edit: QLineEdit) -> tuple[float, ...]:
         """The temperatures typed (K); none if an entry is not a number, which becomes an issue
         (a dropped entry would go unnoticed)."""
-        values: list[float] = []
-        for part in edit.text().replace(";", ",").split(","):
-            if not part.strip():
-                continue
-            try:
-                values.append(float(part))
-            except ValueError:
-                return ()
-        return tuple(values)
+        try:
+            return parse_temperatures(edit.text())
+        except ValueError:
+            return ()
+
+    @staticmethod
+    def _density(edit: QLineEdit) -> float:
+        """A density such as 1e17; −1 if it is no number, which becomes an issue."""
+        try:
+            return float(edit.text() or 0)
+        except ValueError:
+            return -1.0
 
     @staticmethod
     def _note(text: str) -> QLabel:
@@ -1359,9 +1371,8 @@ class CalculationSetupDialog(QDialog):
         self.mob_carriers.addItem("Electrons", "electrons")
         self.mob_carriers.addItem("Holes", "holes")
         self._field(form, "Carriers", self.mob_carriers, "mobility.carriers")
-        self.mob_temperatures = QLineEdit(
-            ", ".join(f"{t:g}" for t in defaults.mobility_temperatures), self
-        )
+        self.mob_temperatures = QLineEdit(format_temperatures(defaults.mobility_temperatures), self)
+        self.mob_temperatures.setToolTip("A list (100, 300) or a range with its step (100:500:50).")
         self._field(form, "Temperatures (K)", self.mob_temperatures, "mobility.t")
         self.mob_fine = _dspin(0.005, 1.0, defaults.mobility_fine_kspacing, 0.01, 3, self)
         self.mob_fine.setToolTip(
@@ -1371,12 +1382,35 @@ class CalculationSetupDialog(QDialog):
         self._field(form, "Fine mesh spacing (Å⁻¹)", self.mob_fine, "mobility.fine")
         self.mob_window = _dspin(0.05, 5.0, defaults.mobility_window_ev, 0.05, 2, self)
         self._field(form, "Window at the band edge (eV)", self.mob_window, "mobility.window")
+        slab = sum(map(bool, self.structure.pbc)) == 2
+        self.mob_density = QLineEdit(f"{defaults.mobility_concentration_cm3:g}", self)
+        self.mob_sheet = QLineEdit(f"{defaults.mobility_sheet_cm2:g}", self)
+        self._field(form, "Carriers (cm⁻³)", self.mob_density, "mobility.concentration")
+        self._field(form, "Carriers (cm⁻²)", self.mob_sheet, "mobility.sheet")
+        self._show_row(form, self.mob_density, not slab)
+        self._show_row(form, self.mob_sheet, slab)
+        self.mob_hall = QComboBox(self)
+        self.mob_hall.addItem("No", "")
+        for axis in "xyz":
+            self.mob_hall.addItem(f"Magnetic field along {axis}", axis)
+        self._field(form, "Hall mobility", self.mob_hall, "mobility.hall")
+        self.mob_impurities = QLineEdit(f"{defaults.mobility_impurities_cm3:g}", self)
+        self.mob_impurities.setToolTip(
+            "Ionized dopants scatter the carriers too. 0: phonons only. If every carrier comes "
+            "from a dopant, this is the carriers' density."
+        )
+        self._field(form, "Ionized impurities (cm⁻³)", self.mob_impurities, "mobility.impurities")
+        self.mob_charge = _dspin(0.0, 10.0, defaults.mobility_impurity_charge, 1.0, 1, self)
+        self._field(form, "Impurity charge (e)", self.mob_charge, "mobility.impurity_charge")
+        self._show_row(form, self.mob_impurities, not slab)
+        self._show_row(form, self.mob_charge, not slab)
         column.addLayout(form)
         column.addWidget(
             self._note(
-                "Limited by phonons only: electron-phonon coupling on the phonons' q-mesh and the "
+                "Limited by phonons: electron-phonon coupling on the phonons' q-mesh and the "
                 "Wannier functions' k-mesh (set above), interpolated to the fine mesh, then the "
-                "Boltzmann equation. For semiconductors without spin polarization. Takes hours."
+                "Boltzmann equation. For nonmagnetic semiconductors; a slab needs its vacuum "
+                "along z and assume_isolated = '2D' (Expert). Takes hours."
             )
         )
         self.mob_form = form
@@ -2023,6 +2057,11 @@ class CalculationSetupDialog(QDialog):
             mobility_temperatures=self._temperatures(self.mob_temperatures),
             mobility_fine_kspacing=self.mob_fine.value(),
             mobility_window_ev=self.mob_window.value(),
+            mobility_concentration_cm3=self._density(self.mob_density),
+            mobility_sheet_cm2=self._density(self.mob_sheet),
+            mobility_hall=self.mob_hall.currentData(),
+            mobility_impurities_cm3=self._density(self.mob_impurities),
+            mobility_impurity_charge=self.mob_charge.value(),
             bse_valence=self.bse_valence.value(),
             bse_conduction=self.bse_conduction.value(),
             bse_solver=self.bse_solver.currentData(),
@@ -2278,9 +2317,14 @@ class CalculationSetupDialog(QDialog):
         self.gw_terminator.setChecked(post.gw_terminator)
         self.gw_check.setChecked(post.gw_check)
         self._select(self.mob_carriers, post.mobility_carriers)
-        self.mob_temperatures.setText(", ".join(f"{t:g}" for t in post.mobility_temperatures))
+        self.mob_temperatures.setText(format_temperatures(post.mobility_temperatures))
         self.mob_fine.setValue(post.mobility_fine_kspacing)
         self.mob_window.setValue(post.mobility_window_ev)
+        self.mob_density.setText(f"{post.mobility_concentration_cm3:.10g}")
+        self.mob_sheet.setText(f"{post.mobility_sheet_cm2:.10g}")
+        self._select(self.mob_hall, post.mobility_hall)
+        self.mob_impurities.setText(f"{post.mobility_impurities_cm3:.10g}")
+        self.mob_charge.setValue(post.mobility_impurity_charge)
         self.bse_valence.setValue(post.bse_valence)
         self.bse_conduction.setValue(post.bse_conduction)
         self._select(self.bse_solver, post.bse_solver)
@@ -2289,7 +2333,7 @@ class CalculationSetupDialog(QDialog):
         self.tr_kspacing.setValue(post.transport_kspacing)
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)
-        self.tr_temperatures.setText(", ".join(f"{t:g}" for t in post.transport_temperatures))
+        self.tr_temperatures.setText(format_temperatures(post.transport_temperatures))
         self.td_itermax.setValue(post.tddfpt_itermax)
         self.td_wmax.setValue(post.tddfpt_wmax_ev)
         self.td_step.setValue(post.tddfpt_step_ev)

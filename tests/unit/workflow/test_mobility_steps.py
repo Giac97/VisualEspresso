@@ -2,6 +2,7 @@
 """The mobility property (M6 WP9): steps, links, replayed runs, failures, resuming and the CLI."""
 
 import dataclasses
+import gzip
 import json
 import sys
 from pathlib import Path
@@ -159,6 +160,19 @@ def test_results(lib, fake_qe, post_run, tmp_path, monkeypatch) -> None:
     assert any("fine mesh is too coarse for the electrons" in n for n in data.notes)
     # 4×4×4 k-points in the SCF: silicon's Born charges are far from 0
     assert any("Born charges add up" in n for n in data.notes)
+    # impurities (WP12), as a run with them would have left its input
+    assert not any("impurities" in n for n in data.notes)
+    inp = steps / "mob_electrons" / "epw.in"
+    results = steps / "mob_electrons" / "results.json.gz"
+    for density, resolved in ((1e17, False), (1e21, True)):
+        inp.write_text(text.replace("  temps", f"  ii_n = {density:e}\n  temps", 1))
+        stored = json.loads(gzip.decompress(results.read_bytes()))
+        body = stored if "concentration_cm3" in stored else stored["data"]
+        body["concentration_cm3"] = density
+        results.write_bytes(gzip.compress(json.dumps(stored).encode()))
+        doped = load_mobility(tmp_path / "wf")
+        assert doped.impurities_cm3 == density
+        assert any("impurities scatter" in n for n in doped.notes) is not resolved
     assert mobility_csv(data).count("\n") == 5
     assert mobility_csv(data).startswith("carrier,temperature_k")
 

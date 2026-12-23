@@ -218,9 +218,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--mobility-temperatures",
-        default="300",
+        type=_temperatures,
+        default=(300.0,),
         metavar="T,T,…",
-        help="mobility: temperatures in K (300)",
+        help="mobility: temperatures in K (300), also as ranges 100:500:50",
     )
     properties.add_argument(
         "--mobility-fine-kspacing",
@@ -236,6 +237,32 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.3,
         metavar="EV",
         help="mobility: states this close to the band edge are included (0.3)",
+    )
+    properties.add_argument(
+        "--mobility-concentration",
+        type=float,
+        metavar="N",
+        help="mobility: carriers per cm³ (1e13), per cm² for a slab (1e10)",
+    )
+    properties.add_argument(
+        "--mobility-hall",
+        choices=("x", "y", "z"),
+        default="",
+        help="mobility: also the Hall factor and mobility in a magnetic field along this axis",
+    )
+    properties.add_argument(
+        "--mobility-impurities",
+        type=float,
+        default=0.0,
+        metavar="N",
+        help="mobility: ionized impurities per cm³ that scatter the carriers too (0)",
+    )
+    properties.add_argument(
+        "--mobility-impurity-charge",
+        type=float,
+        default=1.0,
+        metavar="E",
+        help="mobility: charge of an ionized impurity (1)",
     )
     properties.add_argument(
         "--bse-range",
@@ -304,9 +331,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--transport-temperatures",
-        default="300,500,700",
+        type=_temperatures,
+        default=(300.0, 500.0, 700.0),
         metavar="T,T,…",
-        help="transport: temperatures in K (300,500,700)",
+        help="transport: temperatures in K (300,500,700), also as ranges 100:900:100",
     )
     properties.add_argument(
         "--transport-kspacing",
@@ -837,6 +865,15 @@ def _cmd_config(args: argparse.Namespace) -> int:
     for name, profile in sorted(effective.clusters.items()):
         print(f"# cluster {name}: {profile.host} ({profile.workroot})")
     return 0
+
+
+def _temperatures(text: str) -> tuple[float, ...]:
+    from pwgui.core.qe.options import parse_temperatures
+
+    try:
+        return parse_temperatures(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def _numbers(text: str, what: str) -> list[float]:
@@ -1430,6 +1467,7 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
     from pwgui.core.qe.options import PostOptions
 
     projections = tuple(s.strip() for s in (args.wannier_projections or "").split(";") if s.strip())
+    defaults = PostOptions()
     post = PostOptions(
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
@@ -1446,15 +1484,21 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         gw_conduction=args.gw_range[1],
         gw_check=args.gw_check,
         mobility_carriers=args.mobility_carriers,
-        mobility_temperatures=tuple(float(t) for t in args.mobility_temperatures.split(",")),
+        mobility_temperatures=args.mobility_temperatures,
         mobility_fine_kspacing=args.mobility_fine_kspacing,
         mobility_window_ev=args.mobility_window,
+        mobility_concentration_cm3=args.mobility_concentration
+        or defaults.mobility_concentration_cm3,
+        mobility_sheet_cm2=args.mobility_concentration or defaults.mobility_sheet_cm2,
+        mobility_hall=args.mobility_hall,
+        mobility_impurities_cm3=args.mobility_impurities,
+        mobility_impurity_charge=args.mobility_impurity_charge,
         bse_valence=args.bse_range[0],
         bse_conduction=args.bse_range[1],
         bse_solver=args.bse_solver,
         bse_wmax_ev=args.bse_wmax,
         bse_broadening_ev=args.bse_broadening,
-        transport_temperatures=tuple(float(t) for t in args.transport_temperatures.split(",")),
+        transport_temperatures=args.transport_temperatures,
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
         tddfpt_itermax=args.tddfpt_iterations,
         tddfpt_wmax_ev=args.tddfpt_wmax,
@@ -1678,11 +1722,18 @@ def _print_mobility(workdir: Path) -> None:
         print(f"Mobility: {data.error}", file=sys.stderr)
         return
     mesh = "x".join(str(n) for n in data.fine_mesh) if data.fine_mesh else "?"
-    print(f"Phonon-limited mobility (EPW, {mesh} fine mesh), cm²/Vs averaged over directions")
-    print("  carrier       T (K)    mobility       SERTA")
+    limits = "Phonon-limited mobility"
+    if data.impurities_cm3:
+        limits = f"Mobility with phonons and {data.impurities_cm3:.3g} ionized impurities per cm³"
+    print(f"{limits} (EPW, {mesh} fine mesh), cm²/Vs averaged over directions")
+    hall = any(m.hall_factor is not None for m in data.carriers)
+    print("  carrier       T (K)    mobility       SERTA" + ("  Hall fact.  Hall mob." * hall))
     for m in data.carriers:
-        for t, value, serta in zip(m.temperatures, m.average, m.average_serta, strict=True):
-            print(f"  {m.carrier:<10} {t:8.1f} {value:11.4g} {serta:11.4g}")
+        for i, t in enumerate(m.temperatures):
+            line = f"  {m.carrier:<10} {t:8.1f} {m.average[i]:11.4g} {m.average_serta[i]:11.4g}"
+            if m.hall_factor is not None and m.hall_mobility is not None:
+                line += f" {m.hall_factor[i]:11.3g} {m.hall_mobility[i]:10.4g}"
+            print(line)
     for note in data.notes:
         print(f"note: {note}", file=sys.stderr)
 
