@@ -618,6 +618,7 @@ class MainWindow(QMainWindow):
         for text, ms in [
             ("Phonons (DFPT)", "M6"),
             ("Transition State (NEB)", "M6"),
+            ("Implicit Solvation (Environ)", "M6"),
         ]:
             workflows.addAction(self._planned(text, ms))
 

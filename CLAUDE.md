@@ -7,19 +7,17 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M4, Remote execution** (WP1–WP5 done; WP6 acceptance left) (Slurm over SSH, PWGui's supervisor on the
-  cluster, local mirror of each remote job). Its plan is [`docs/implementation/M4.md`](docs/implementation/M4.md).
-  **M5** (convergence, EOS, elastic constants, hp.x U, code registry, then Wannier90, optics,
-  Bader, BoltzTraP2, Environ; [`M5.md`](docs/implementation/M5.md)) is done up to WP6 and
-  resumes after M4 with **WP6a** (ab initio atomistic thermodynamics: phase
-  diagrams of chosen structures, planned 2026-12-22), then WP7 (Wannier90: built). Follow each plan's work-package order and its decisions; if the
+- Current milestone: **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
+  moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
+  **M4, Remote execution** (Slurm over SSH, PWGui's supervisor on the cluster, local mirror of
+  each remote job; [`M4.md`](docs/implementation/M4.md)) is built (WP1–WP5) and tested against
+  offline fakes; its WP6 acceptance on a real cluster is still open (`pytest -m cluster`,
+  needs an interactive login). Follow each plan's work-package order and its decisions; if the
   implementation has to deviate, update the plan in the same change. M0–M3
   ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md)) are done,
-  except the first CI run on GitHub.
-- Execution is local, plus **exported input decks** (`pwgui export`). **M4 (remote execution on Slurm
-  over SSH) is in progress** (WP1–WP4 done 2026-12-22); its plan is
-  [`docs/implementation/M4.md`](docs/implementation/M4.md). SSH and scheduler code lives in `core/remote/`
-  as that plan says; no PBS or other schedulers yet.
+  except the first CI run on GitHub. Next: M6 (phonons, NEB, Environ, Yambo).
+- Execution is local or on a Slurm cluster over SSH (`core/remote/`, no PBS or other schedulers
+  yet), plus **exported input decks** (`pwgui export`).
 
 ## Commands
 ```bash
@@ -40,7 +38,8 @@ pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wa
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
-pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks)
+pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
+                                   # `-m wannier90|bader|boltztrap2` select tests that need those codes (each skips without its program)
 pwgui cluster connect NAME; PWGUI_TEST_CLUSTER=NAME PWGUI_TEST_PSEUDO_DIR=DIR pytest -m cluster   # M4 acceptance on a real Slurm cluster (interactive login, minutes to hours)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format

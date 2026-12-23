@@ -637,6 +637,9 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 39. **Transport (2026-12-23), M5 WP10.** BoltzTraP2 reads the nscf run's QE XML directly (its
     own loader), so no conversion layer exists; the nscf keeps pw.x's symmetry. Coefficients stay
     per relaxation time and are labelled so: PWGui does not offer a τ.
+40. **Environ moves to M6 (2026-12-23), M5 WP11, by D9.** The dev machine's pw.x has no Environ,
+    so no `environ.in` writer can be checked against a real run. The menu keeps a disabled
+    "Implicit Solvation (Environ)" action. M5 closes with WP1–WP10 and WP12.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

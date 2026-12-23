@@ -4,24 +4,30 @@ A graphical environment for [Quantum ESPRESSO](https://www.quantum-espresso.org)
 structures, set up `pw.x` calculations with sensible defaults, run them, analyze the results, and export
 ready-to-run input decks for use on other machines.
 
-> **Status: pre-alpha (milestone M3, builders and databases, locally).** The core works end to end
-> for `pw.x` and its post-processing programs:
+> **Status: pre-alpha (milestone M5, properties and codes on QE; M4's cluster runs are not yet
+> accepted on a real cluster).** The core works end to end for `pw.x` and its post-processing
+> programs:
 > - a schema-driven input writer and validator, built from QE's own `.def` files;
 > - a pseudopotential library;
 > - local runs with results parsing;
 > - workflows: band structures, DOS and PDOS, densities and work functions from one calculation;
 > - structure builders (crystals, supercells, slabs, defects, adsorbates) and OPTIMADE database search;
 > - portable input decks;
-> - a project store.
+> - a project store;
+> - convergence tests, equations of state, elastic constants and phase diagrams;
+> - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges and BoltzTraP2 transport;
+> - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
 > live monitoring, results, band structure and DOS plots, volumetric data, projects and deck export. Start with the tutorials:
 > - [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md);
 > - [Band structure and DOS of silicon](docs/tutorial/silicon-bands-and-dos.md);
-> - [Work function of Pt(111) with oxygen](docs/tutorial/pt111-oxygen-work-function.md).
+> - [Work function of Pt(111) with oxygen](docs/tutorial/pt111-oxygen-work-function.md);
+> - [Elastic constants of aluminium](docs/tutorial/aluminium-elastic-constants.md);
+> - [Wannier functions of silicon](docs/tutorial/silicon-wannier-functions.md).
 >
-> See [`PLAN.md`](PLAN.md) for the roadmap, and [`M1.md`](docs/implementation/M1.md) and
-> [`M2.md`](docs/implementation/M2.md) for what is built.
+> See [`PLAN.md`](PLAN.md) for the roadmap, and the per-milestone notes in
+> [`docs/implementation/`](docs/implementation/) for what is built.
 
 ## Install (development)
 
@@ -79,11 +85,33 @@ pwgui search --provider mp --get mp-126 -o pt.cif   # fetch one entry
 pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands, DOS and PDOS
 pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`
 pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order
+pwgui run al.cif --study convergence|eos|elastic   # scans: cutoffs and k, E(V), elastic constants
+pwgui run si.cif --properties wannier,optics,transport   # codes beyond pw.x (see below)
+pwgui codes                          # which of them are installed, with versions
+pwgui cluster add lab --host login.example.org   # a Slurm cluster over SSH; `cluster connect lab`
+                                     # then Run on it from the GUI; `jobs sync|fetch|cancel` from the CLI
+pwgui thermo Study.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --temperature 300:900   # phase diagram
 ```
 
 Properties are `bands`, `dos`, `pdos`, `charge_density`, `spin_density`, `elf` and
 `work_function`. They run after the calculation as one workflow (after a relaxation, on its final
-structure), each step in its own directory.
+structure), each step in its own directory. More properties use other programs:
+
+| Property | Computes | Program | Needs |
+|---|---|---|---|
+| `hubbard` | U by linear response | `hp.x` | QE ≥ 7.3 |
+| `wannier` | Wannier functions, interpolated bands | Wannier90 + `pw2wannier90.x` | `conda install -c conda-forge wannier90` |
+| `optics` | ε(ω), loss function (independent particles) | `epsilon.x` | norm-conserving files |
+| `tddfpt` | absorption of a molecule (TDDFT) | `turbo_lanczos.x` | Γ only, no PAW |
+| `eels` | loss function at a momentum q | `turbo_eels.x` | norm-conserving, insulators |
+| `bader` | Bader charges | `bader` | `conda install -c conda-forge bader`; PAW for the all-electron partition |
+| `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
+
+Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
+Preferences → Codes. A missing program disables only the properties that need it.
+
+Studies (`--study`) run scans as variant steps of one workflow: `convergence` (cutoff and
+k-spacing), `eos` (E(V), Birch–Murnaghan fit) and `elastic` (C₍ᵢⱼ₎, moduli, stability).
 
 A deck runs unchanged with `bash deck/run.sh` on the machine that wrote it. Elsewhere, override the
 defaults (`PW=pw.x MPIRUN=mpirun NP=8 bash run.sh`), or edit the lines marked `EDIT` in `job.slurm` and
@@ -149,6 +177,16 @@ pwgui-gui            # or: python -m pwgui.gui
   structure. Right-click items to open, clone, rename or delete them, or to open a work directory.
   The Properties panel shows the selected calculation's results. **File → Open Recent** lists
   recent projects, and the last one reopens at start (Preferences).
+- **Calculation → Convergence Test / Equation of State / Elastic Constants** run the scans, and the
+  Analysis menu shows each result (a convergence plot suggests cutoffs and k-spacing, with *Use
+  These Values*; an E(V) fit; the C₍ᵢⱼ₎ matrix with moduli and stability). **Analysis → Wannier
+  Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients** and
+  **Hubbard U** read the matching property's results. **Analysis → Phase Diagram** builds an ab
+  initio thermodynamics diagram from finished runs (Reuter–Scheffler).
+- **Run on** in the setup dialog lists the clusters of **Preferences → Clusters**: the job is
+  staged and submitted to Slurm over SSH, monitored with the same plots, and mirrored into the
+  project. Closing the GUI is safe; reopening finds the job again. Background polling never opens
+  a login; only Connect does.
 - Runs are detached: quitting can leave them running. Reopening the project picks them up again (or
   records them, if they finished meanwhile). **Preferences → Parallel jobs** sets how many run at once.
 
