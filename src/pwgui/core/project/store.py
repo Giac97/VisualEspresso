@@ -812,6 +812,11 @@ class Project:
 
         root = workflow.root
         self.add_structure(root.structure)
+        ends = {
+            s.name: self.add_structure(Structure.from_dict(s.options["structure"]))
+            for s in workflow.steps
+            if s.kind == "final"
+        }
         wf_id = str(_uuid.uuid4())
         workdir = self.workflow_dir(wf_id)
         workdir.mkdir(parents=True, exist_ok=True)
@@ -831,6 +836,9 @@ class Project:
                 ),
             )
             for step in workflow.steps:
+                structure_id = root.structure.id
+                if step.kind == "final":  # the other end of a transition-state search
+                    structure_id = ends[step.name]
                 # the root's input is known; the other steps are rendered when they run
                 data = root.to_dict(md5=md5) if step.parent is None else {"step": step.to_dict()}
                 self._conn.execute(
@@ -839,7 +847,7 @@ class Project:
                     "VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
                     (
                         str(_uuid.uuid4()),
-                        root.structure.id,
+                        structure_id,
                         step.program,
                         _step_label(label, step.name),
                         json.dumps(data),
@@ -992,7 +1000,8 @@ class Project:
         (the root's final structure is stored, as for a single run), the others their state."""
         record = self.get_workflow(workflow_id)
         steps = {c.step: c for c in self.workflow_steps(workflow_id)}
-        root = record.step_names[0] if record.step_names else None
+        ends = set(record.step_names[:1])  # whose final structures are stored
+        ends |= {str(s["name"]) for s in record.recipe.get("steps", []) if s.get("kind") == "final"}
         for name, state in check.steps.items():
             calc = steps.get(name)
             if calc is None:
@@ -1004,7 +1013,7 @@ class Project:
                     outcome.run,
                     outcome.results,
                     outcome.diagnoses,
-                    final_structure=name == root,
+                    final_structure=name in ends,
                     analysis=outcome.analysis,
                     analysis_error=outcome.analysis_error,
                 )

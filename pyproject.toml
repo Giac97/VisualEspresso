@@ -29,12 +29,12 @@ dependencies = [
     "ase>=3.23",
     "spglib>=2.1",
     "platformdirs>=4",
+    "scipy>=1.10",        # pairing the atoms of a NEB path's ends (ASE needs it too)
 ]
 
 [project.optional-dependencies]
 builders = [
     "pymatgen>=2025.1",   # surface slabs (M3 decision D1)
-    "scipy>=1.10",        # adsorption sites (Delaunay); also a pymatgen dependency
 ]
 gui = [
     "PySide6>=6.6",

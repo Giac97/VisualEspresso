@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP4 (phonons, resume, vibrations, F_vib in phase diagrams) done, NEB, Environ, Yambo and EPW to come
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) done, Environ, Yambo and EPW to come
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -39,6 +39,7 @@ pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzT
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
+pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -260,6 +261,20 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   view: dispose them.
 - GUI document `gui/documents/phonons.py`: tests read `band_plot`, `dos_plot`, `thermo_plot`.
 
+## Transition states (`core/qe/neb.py`, M6 WP5)
+- Study `neb` = `initial` → `final` (the root's calculation on `options["structure"]`) → `neb`
+  (neb.x). The band reads both final structures at run time (positions only: labels, moments and
+  constraints are the initial structure's), so it is `provisional` below relaxations.
+- Pairing and interpolation are `core/structure/path.py`; PWGui writes every image, neb.x
+  interpolates nothing. `num_of_images` ≥ 4.
+- neb.x out of steps prints `JOB DONE` and exits 1: `diagnose_post` reads `neb.out`. Resuming
+  writes `restart_mode = 'restart'` if `<prefix>.path` is complete; `nstep_path` counts the
+  steps of all runs. `.path` is in Ha and bohr, `.dat`/`.int` in eV relative to image 1.
+- The starting moments decide the magnetic state of every image: H + H₂ started at 1 μB per atom stays
+  high-spin.
+- GUI document `gui/documents/neb.py` (one of `STUDY_DOCUMENTS`; owns a 3D view: dispose it);
+  tests read `profile_plot`, `error_plot`, `table` and `view`.
+
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
   (valence + core, the `-ref` partition), else `plot_num 0` (valence pseudo-density, approximate
@@ -346,7 +361,7 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   constants in `pwgui/units.py`. Those constants are QE's own values, not CODATA from ASE.
 - Validation problems are `Issue(level, code, message, where)`. Tests assert on the stable `code`, never on the
   message wording. Writers refuse to emit input when there are error-level issues, unless `force=True`.
-- Dependencies: keep the core light (numpy, ase, spglib, platformdirs). Heavy or optional packages (pymatgen,
+- Dependencies: keep the core light (numpy, scipy, ase, spglib, platformdirs). Heavy or optional packages (pymatgen,
   PySide6, pyvista, phonopy) go in extras and are imported lazily.
 - Error messages for users name the file, variable or kind involved and suggest a fix.
 

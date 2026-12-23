@@ -294,11 +294,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--study",
-        choices=["convergence", "eos", "elastic"],
+        choices=["convergence", "eos", "elastic", "neb"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
         "mesh; the dual too with --scan) prints the suggested values; eos (volumes around the "
         "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit; "
-        "elastic (strain patterns of the Laue class in the standard frame) prints Cij and moduli",
+        "elastic (strain patterns of the Laue class in the standard frame) prints Cij and moduli; "
+        "neb (a transition state between the structure and --final, with neb.x) prints the barrier",
+    )
+    properties.add_argument(
+        "--final", type=Path, metavar="FILE", help="neb: structure at the other end of the path"
+    )
+    properties.add_argument(
+        "--images", type=int, default=7, metavar="N", help="neb: images, both ends included (7)"
+    )
+    properties.add_argument(
+        "--no-climbing", action="store_true", help="neb: no image climbs to the saddle point"
+    )
+    properties.add_argument(
+        "--interpolation",
+        choices=["idpp", "linear"],
+        default="idpp",
+        help="neb: first guess of the path (idpp keeps atoms apart)",
+    )
+    properties.add_argument(
+        "--path-threshold",
+        type=float,
+        default=0.05,
+        metavar="F",
+        help="neb: largest force across the path at convergence, eV/Å (0.05)",
+    )
+    properties.add_argument(
+        "--path-steps", type=int, default=100, metavar="N", help="neb: most path steps (100)"
+    )
+    properties.add_argument(
+        "--keep-order",
+        action="store_true",
+        help="neb: pair the atoms of the two ends by their order, not by distance",
     )
     properties.add_argument(
         "--strains",
@@ -1336,7 +1367,8 @@ def _scan_options(text: str | None) -> ScanOptions:
 
 def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
     """The options a study needs from the command line (precision, k-spacing, scan)."""
-    from pwgui.core.qe.options import CalcOptions
+    from pwgui.core.qe.options import CalcOptions, NebOptions
+    from pwgui.core.structure.io import read_structure
 
     return CalcOptions(
         precision=args.precision,
@@ -1347,6 +1379,17 @@ def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
             volume_range=args.volume_range,
             volume_points=args.volume_points,
             strain_magnitudes=tuple(_numbers(args.strains, "--strains")),
+            neb=NebOptions(
+                images=args.images,
+                climbing=not args.no_climbing,
+                interpolation=args.interpolation,
+                fmax_ev_ang=args.path_threshold,
+                max_steps=args.path_steps,
+            ),
+            neb_final=read_structure(args.final, vacuum=args.vacuum)
+            if args.final is not None
+            else None,
+            neb_keep_order=args.keep_order,
         ),
     )
 
@@ -1415,6 +1458,8 @@ def _run_workflow(
         _print_eos(job.workdir)
     elif workflow.study is not None and workflow.study.kind == "elastic":
         _print_elastic(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "neb":
+        _print_neb(job.workdir)
     if any(s.kind == "hp" for s in workflow.steps):
         _print_hubbard(job.workdir)
     if any(s.kind == "matdyn" for s in workflow.steps):
@@ -1543,6 +1588,26 @@ def _print_elastic(workdir: Path) -> None:
         print(f"note: {note}", file=sys.stderr)
 
 
+def _print_neb(workdir: Path) -> None:
+    from pwgui.core.workflow.neb_data import load_neb
+
+    data = load_neb(workdir)
+    band = data.band
+    if band is not None:
+        print(f"{'image':>5} {'path':>7} {'E - E1 (eV)':>12} {'error (eV/Å)':>13}")
+        rows = zip(band.coordinate, band.relative_ev, band.errors_ev_ang, strict=True)
+        for i, (x, energy, error) in enumerate(rows):
+            mark = "  saddle" if i == band.saddle else ""
+            print(f"{i + 1:5d} {x:7.4f} {energy:12.4f} {error:13.4f}{mark}")
+        if band.saddle is None:
+            print("no barrier: an end of the path is its highest point")
+        else:
+            print(f"barrier: {band.forward_ev:.3f} eV forward, {band.backward_ev:.3f} eV backward")
+        print(f"reaction energy: {band.reaction_ev:+.3f} eV")
+    for note in data.notes:
+        print(note)
+
+
 def _print_eos(workdir: Path) -> None:
     import numpy as np
 
@@ -1595,9 +1660,11 @@ def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2)
 
 
 def _print_steps(job: WorkflowJob) -> None:
+    from pwgui.core.qe.post_diagnose import diagnose_post
+
     info = job.info()
     print(f"{info.get('name') or job.workdir.name}: workflow {job.status()}  ({job.workdir})")
-    progress = job.ph_progress()
+    progress = job.long_step_progress()
     entries = info.get("steps", {})
     for name, state in job.step_states().items():
         entry = entries.get(name, {})
@@ -1606,6 +1673,9 @@ def _print_steps(job: WorkflowJob) -> None:
         if state == "running" and progress:
             detail = progress
         print(f"  {name:<10} {entry.get('program', ''):<10} {state:<11} {detail}".rstrip())
+        if result is not None and entry.get("program") != "pw.x":
+            for d in diagnose_post(result):
+                print(f"    {d.message} {d.suggestion}")
 
 
 def _record_workflow(project: Project, workflow_id: str) -> None:

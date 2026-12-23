@@ -32,6 +32,8 @@ StepKind = Literal[
     "pw",
     "scf",
     "variant",
+    "final",
+    "neb",
     "bands",
     "nscf",
     "dos",
@@ -60,6 +62,10 @@ PROGRAMS: Mapping[StepKind, str] = {
     "pw": "pw.x",  # the root calculation, as given
     "scf": "pw.x",  # an SCF on the parent's final structure (after a relaxation)
     "variant": "pw.x",  # the parent rerun with changes (core.workflow.variants), from scratch
+    # a transition state (M6 WP5): the root's calculation on the other end of the path, whose
+    # structure is in the step's options, then neb.x between the two final structures
+    "final": "pw.x",
+    "neb": "neb.x",
     "bands": "pw.x",
     "nscf": "pw.x",
     "dos": "dos.x",

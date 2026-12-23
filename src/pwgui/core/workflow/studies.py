@@ -37,8 +37,10 @@ from pwgui.core.qe.options import CalcOptions, ScanParameter
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.edit import volume_scaled
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.path import match_final
 from pwgui.core.structure.symmetry import internal_degrees_of_freedom, standard_frame
 from pwgui.core.workflow.model import Step, Study, Workflow
+from pwgui.core.workflow.neb_data import NebData, load_neb
 from pwgui.core.workflow.variants import VariantOptions
 from pwgui.errors import StructureError, WorkflowError
 
@@ -147,7 +149,35 @@ def plan_study(calc: PwCalculation, options: CalcOptions, name: str = "") -> Wor
         return _plan_eos(calc, options, label)
     if study == "elastic":
         return _plan_elastic(calc, options, label)
-    raise WorkflowError(f"The {study} study is not available yet.")
+    return _plan_neb(calc, options, label)
+
+
+def _plan_neb(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow:
+    """Both ends by the same calculation (relaxed, or as they are), then neb.x between them."""
+    calculation = _starting_calculation(calc, "A transition-state search")
+    if calculation == "vc-relax":
+        raise WorkflowError(
+            "A path moves atoms in a fixed cell: relax the ends at fixed cell (relax), or use "
+            "them as they are (scf)."
+        )
+    scan = options.scan
+    if scan.neb_final is None:
+        raise WorkflowError("Choose the final structure of the path.")
+    try:
+        final = match_final(calc.structure, scan.neb_final, scan.neb_keep_order)
+    except StructureError as exc:
+        raise WorkflowError(str(exc)) from None
+    settings = dataclasses.asdict(scan.neb)
+    return Workflow(
+        label,
+        calc,
+        (
+            Step("initial", "pw"),
+            Step("final", "final", "initial", {"structure": final.to_dict()}),
+            Step("neb", "neb", "final", settings),
+        ),
+        Study("neb", settings),
+    )
 
 
 def _plan_convergence(calc: PwCalculation, options: CalcOptions, label: str) -> Workflow:
@@ -611,7 +641,7 @@ def load_elastic(workdir: str | Path) -> ElasticData:
     )
 
 
-def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData:
+def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData | NebData:
     """The study in a workflow folder, by its kind. Raises WorkflowError for a workflow
     without a study (or one whose results cannot be shown yet)."""
     kind = study_kind(workdir)
@@ -621,6 +651,8 @@ def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData:
         return load_eos(workdir)
     if kind == "elastic":
         return load_elastic(workdir)
+    if kind == "neb":
+        return load_neb(workdir)
     raise WorkflowError(
         f"{workdir}: not a study" if kind is None else f"{workdir}: {kind} results come later."
     )

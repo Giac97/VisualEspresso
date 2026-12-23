@@ -82,6 +82,7 @@ from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, attach_workflow,
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.path import match_final
 from pwgui.core.structure.surface import builders_available
 from pwgui.core.thermo.phases import PhaseDiagramSpec, ThermoError, build_system, candidates
 from pwgui.core.thermo.references import missing_references, reference_calculation
@@ -90,6 +91,7 @@ from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
+from pwgui.core.workflow.neb_data import NebData
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
 from pwgui.core.workflow.phonon_data import PhononData, load_phonons
 from pwgui.core.workflow.studies import (
@@ -124,6 +126,7 @@ from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
+from pwgui.gui.documents.neb import NebDocument
 from pwgui.gui.documents.optics import OpticsDocument
 from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
 from pwgui.gui.documents.phonons import PhononDocument
@@ -180,6 +183,8 @@ NO_PARENT_BUILDERS = frozenset({"crystal", "molecule"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
 PROJECT_FILTER = "PWGui projects (*.pwgui)"
+#: a project's latest structures offered as the other end of a path
+MAX_FINALS = 50
 STRUCTURE_FILTERS = ";;".join(
     [
         "Structure files (*.cif *.vasp POSCAR* CONTCAR* *.xyz *.extxyz *.pwi *.in *.xsf *.pdb)",
@@ -471,6 +476,12 @@ class MainWindow(QMainWindow):
             tip="C_ij and moduli of the elastic-constant study selected in the project tree or "
             "monitored",
         )
+        self.act_neb_results = self._action(
+            "&Transition State",
+            self.show_study,
+            tip="Path and barrier of the transition-state search selected in the project tree or "
+            "monitored",
+        )
         self.act_hubbard_results = self._action(
             "&Hubbard U",
             self.show_hubbard,
@@ -636,8 +647,12 @@ class MainWindow(QMainWindow):
         self.act_elastic.triggered.connect(
             partial(self.new_calculation, calculation_type="elastic")
         )
+        self.act_neb = workflows.addAction("&Transition State (NEB)…")
+        self.act_neb.setToolTip(
+            "The minimum-energy path between this structure and another one, and its barrier"
+        )
+        self.act_neb.triggered.connect(partial(self.new_calculation, calculation_type="neb"))
         for text, ms in [
-            ("Transition State (NEB)", "M6"),
             ("Implicit Solvation (Environ)", "M6"),
         ]:
             workflows.addAction(self._planned(text, ms))
@@ -647,6 +662,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_convergence_results)
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
+        analysis.addAction(self.act_neb_results)
         analysis.addAction(self.act_hubbard_results)
         analysis.addAction(self.act_wannier_results)
         analysis.addAction(self.act_optics_results)
@@ -823,7 +839,7 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
-    def study_documents(self) -> list[StudyDocument | EosDocument | ElasticDocument]:
+    def study_documents(self) -> list[StudyDocument | EosDocument | ElasticDocument | NebDocument]:
         return [
             w
             for i in range(self.documents.count())
@@ -836,8 +852,8 @@ class MainWindow(QMainWindow):
         target = self._workflow_target()
         if target is None:
             self.statusBar().showMessage(
-                "Select a convergence test, equation of state or elastic-constant study in the "
-                "project tree, or show its monitor.",
+                "Select a convergence test, equation of state, elastic-constant study or "
+                "transition-state search in the project tree, or show its monitor.",
                 10000,
             )
             return
@@ -850,9 +866,19 @@ class MainWindow(QMainWindow):
             if doc.workdir == workdir:
                 self.close_tab(self.documents.indexOf(doc))
 
-        def shown(data: ConvergenceData | EosData | ElasticData) -> None:
-            doc: StudyDocument | EosDocument | ElasticDocument
-            if isinstance(data, ElasticData):
+        def shown(data: ConvergenceData | EosData | ElasticData | NebData) -> None:
+            doc: StudyDocument | EosDocument | ElasticDocument | NebDocument
+            if isinstance(data, NebData):
+                if data.band is None:
+                    why = data.notes[0] if data.notes else "no path yet"
+                    self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                    return
+                doc = NebDocument(data, workdir, self)
+                doc.structure_requested.connect(
+                    lambda s: self.open_structure(s, "image of a reaction path")
+                )
+                title = f"NEB: {name}"
+            elif isinstance(data, ElasticData):
                 if not data.points:
                     why = data.notes[0] if data.notes else "no run has finished yet"
                     self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
@@ -1616,6 +1642,7 @@ class MainWindow(QMainWindow):
                 WannierDocument,
                 PhononDocument,
                 VibrationDocument,
+                NebDocument,
             ),
         ):
             widget.dispose()
@@ -1857,6 +1884,7 @@ class MainWindow(QMainWindow):
             dialog.set_calculation(settings, source, notes)
         if revise is not None:
             dialog.set_options(revise(dialog.options()))
+        dialog.add_final_structures(self._final_candidates(doc))
         if calculation_type:
             dialog.set_calculation_type(calculation_type)
         if spec is not None:
@@ -1877,6 +1905,31 @@ class MainWindow(QMainWindow):
                 self.submit_workflow(dialog.workflow_request, spec, name, cluster, nodes)
             else:
                 self.submit_job(calc, spec, name, cluster, nodes)
+
+    def _final_candidates(self, doc: StructureDocument) -> list[tuple[str, Structure]]:
+        """Structures that can be the other end of a path from ``doc``: the same atoms and cell
+        elsewhere, in open documents and in the project."""
+        first = doc.structure
+        found = {d.structure.id: d.structure for d in self.structure_documents() if d is not doc}
+        if self.project is not None:
+            same = [
+                r.id
+                for r in self._project_call(lambda p: p.list_structures()) or []
+                if r.formula == first.formula and r.nat == first.nat and r.id not in found
+            ]
+            for sid in reversed(same[-MAX_FINALS:]):
+                structure = self._project_call(partial(Project.get_structure, structure_id=sid))
+                if structure is not None:
+                    found[sid] = structure
+        out = []
+        for sid, s in found.items():
+            try:
+                match_final(first, s)
+            except StructureError:
+                continue
+            if sid != first.id:
+                out.append((s.label or s.formula, s))
+        return out
 
     def submit_workflow(
         self,
@@ -2859,6 +2912,9 @@ class MainWindow(QMainWindow):
             phonons.restyle()
         for vibrations in self.vibration_documents():
             vibrations.restyle()
+        for study in self.study_documents():
+            if isinstance(study, NebDocument):
+                study.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 
@@ -2947,6 +3003,9 @@ class MainWindow(QMainWindow):
             phonons.dispose()
         for vibrations in self.vibration_documents():
             vibrations.dispose()
+        for study in self.study_documents():
+            if isinstance(study, NebDocument):
+                study.dispose()
         if self.search_dialog is not None:
             self.search_dialog.dispose()
         self.log_panel.uninstall()

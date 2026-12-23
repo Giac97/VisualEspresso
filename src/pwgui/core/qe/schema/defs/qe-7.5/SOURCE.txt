@@ -13,3 +13,4 @@ hp  INPUT_HP.def  sha256=3dbe914a8dc69dd8a8d0b3481f168ecaf11dae3deadf918b2b25f6c
 pw2wannier90  INPUT_pw2wannier90.def  sha256=5e5da23d0c6a6a91dbaa332cd447f676d38c38d1d7ebaf0172a6bbf129350a3a  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_pw2wannier90.def
 q2r  INPUT_Q2R.def  sha256=f4e75989352747c75346e26a75ea27a84c1562d67a9d060c69c63063b4d41e83  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_Q2R.def
 matdyn  INPUT_MATDYN.def  sha256=9b762b89624b9027b9d93bdd6ae380118991d51253479baa72cef4cccfe090d8  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_MATDYN.def
+neb  INPUT_NEB.def  sha256=b25336d51517469455c329039f1d5cee8ca3680c2046e0fb7072468afe1b6f01  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/NEB/Doc/INPUT_NEB.def

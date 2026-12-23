@@ -338,6 +338,11 @@ def _walk(commands: list[Command], b: _Builder, ctx: _Context) -> None:
                 b.intro = clean_text(body.text)
         elif name in TEXT_COMMANDS:
             continue  # descriptive text outside a variable: not needed in the schema
+        elif name == "supercard":  # INPUT_NEB.def: a pair of tags around namelists and cards
+            body = _body(cmd, b)
+            if body is not None:
+                # "eval $card_X" repeats a pw.x card in each image: not a card of this program
+                _walk([c for c in _children(body, b) if c.name != "eval"], b, ctx)
         elif name == "namelist":
             _namelist(cmd, b, ctx)
         elif name in ("var", "dimension", "multidimension"):

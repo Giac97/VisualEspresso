@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import phonon, vibrations
+from pwgui.core.qe import neb, phonon, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -163,6 +163,8 @@ def analyze_step(
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
         return _phonon_bands(stepdir, steps / str(step.parent), kinds)
+    if step.kind == "neb":
+        return _neb(stepdir)
     if step.kind == "ph" and step.options.get("vibrations"):
         return _vibrations(stepdir)
     return None
@@ -211,6 +213,19 @@ def _phonon_bands(stepdir: Path, q2r_dir: Path, kinds: Sequence[str]) -> dict[st
         },
     )
     return summary
+
+
+def _neb(stepdir: Path) -> dict[str, Any]:
+    path = _single(stepdir, "*.path", "neb.x")
+    band = neb.read_band(stepdir, path.stem)
+    return {
+        "kind": "neb",
+        "forward_ev": band.forward_ev,
+        "backward_ev": band.backward_ev,
+        "reaction_ev": band.reaction_ev,
+        "saddle": band.saddle,
+        "steps": band.steps,
+    }
 
 
 def _vibrations(stepdir: Path) -> dict[str, Any]:
@@ -645,6 +660,13 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
         if analysis.get("imaginary"):
             return f"unstable: imaginary modes down to {analysis['min_cm1']:.0f} cm⁻¹"
         return f"phonons up to {analysis['max_cm1']:.0f} cm⁻¹, none imaginary"
+    if kind == "neb":
+        if analysis.get("saddle") is None:
+            return f"no barrier: an end is the highest (ΔE {analysis['reaction_ev']:+.3f} eV)"
+        return (
+            f"barrier {analysis['forward_ev']:.3f} eV forward, {analysis['backward_ev']:.3f} eV "
+            "backward"
+        )
     if kind == "vibrations":
         if analysis.get("imaginary"):
             return f"not a minimum: imaginary modes down to {analysis['min_cm1']:.0f} cm⁻¹"

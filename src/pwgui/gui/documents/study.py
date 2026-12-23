@@ -44,6 +44,7 @@ from pwgui.core.qe.options import ScanParameter
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.studies import ConvergenceData, ElasticData, EosData, eos_structure
 from pwgui.errors import PwguiError
+from pwgui.gui.documents.neb import NebDocument
 from pwgui.gui.plots import Curve, CurvesPlot, SeriesPlot
 
 #: a reference run has ΔE = 0: on the log axis it sits at this floor (meV/atom)
@@ -503,7 +504,7 @@ class ElasticDocument(QWidget):
 
 
 #: every study document (MainWindow keeps one per workflow)
-STUDY_DOCUMENTS = (StudyDocument, EosDocument, ElasticDocument)
+STUDY_DOCUMENTS = (StudyDocument, EosDocument, ElasticDocument, NebDocument)
 
 __all__ = [
     "STUDY_DOCUMENTS",

@@ -73,7 +73,7 @@ def test_an_interrupted_ph_run_is_resumed(tmp_path) -> None:
     wf, cfg, spec = si_run()
     job = submit_workflow(wf, tmp_path / "wf", cfg, spec)
     deadline = time.monotonic() + 400
-    while not job.ph_progress().startswith("q-point 2 of 3, representation 2"):
+    while not job.long_step_progress().startswith("q-point 2 of 3, representation 2"):
         assert not job.finished, job.step_states()
         assert time.monotonic() < deadline
         time.sleep(0.02)

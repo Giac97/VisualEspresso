@@ -35,6 +35,7 @@ FILES = {
     "pw2wannier90": "PP/Doc/INPUT_pw2wannier90.def",
     "q2r": "PHonon/Doc/INPUT_Q2R.def",
     "matdyn": "PHonon/Doc/INPUT_MATDYN.def",
+    "neb": "NEB/Doc/INPUT_NEB.def",
 }
 
 

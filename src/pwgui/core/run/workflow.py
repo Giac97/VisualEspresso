@@ -26,7 +26,7 @@ import shutil
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pwgui.config import Config
 from pwgui.core.codes.registry import program as program_rules
@@ -343,20 +343,20 @@ class WorkflowJob(LocalJob):
             tail = self._step_tails[name] = OutputTail(self.step_output_path(name))
         return tail.read()
 
-    def ph_progress(self) -> str:
-        """How far the running ph.x step got (empty when none runs). Reads its whole output."""
-        from pwgui.core.qe.phonon import PhOutParser
-
+    def long_step_progress(self) -> str:
+        """How far the running ph.x or neb.x step got (else empty). Reads its whole output."""
         current = self.current_step()
-        if current is None or self.info()["steps"][current].get("program") != "ph.x":
+        if current is None:
+            return ""
+        parser = progress_parser(str(self.info()["steps"][current].get("program")))
+        if parser is None:
             return ""
         output = self.step_output_path(current)
-        parser = PhOutParser()
         for path in (*earlier_outputs(output), output):
             if path.exists():
                 for line in path.read_text(errors="replace").splitlines():
                     parser.feed(line)
-        return parser.progress.text() if parser.progress is not None else ""
+        return parser.text()
 
     def flush_step_output(self, name: str) -> list[str]:
         """A step's last line if its output does not end with a newline (once it finished)."""
@@ -388,7 +388,23 @@ class WorkflowJob(LocalJob):
 STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
 #: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF, relaxation and variant
 #: runs; a bands or nscf XML has no total energy and says it did not converge)
-_RESULT_KINDS = frozenset({"pw", "scf", "variant"})
+_RESULT_KINDS = frozenset({"pw", "scf", "variant", "final"})
+
+
+class ProgressParser(Protocol):
+    """Follows the output of a program that runs long."""
+
+    def feed(self, line: str) -> None: ...
+    def text(self) -> str: ...
+
+
+def progress_parser(program: str) -> ProgressParser | None:
+    from pwgui.core.qe.neb import NebOutParser
+    from pwgui.core.qe.phonon import PhOutParser
+
+    if program == "ph.x":
+        return PhOutParser()
+    return NebOutParser() if program == "neb.x" else None
 
 
 @dataclass(frozen=True)
@@ -506,12 +522,14 @@ def supervise_workflow(
     structures: dict[str, Structure] = {}
     fermi: dict[str, float] = {}  # SCF steps' Fermi energies (eV), for Wannier90 steps
     wants_fermi = any(s.kind == "w90" for s in workflow.steps)
+    has_neb = any(s.kind == "neb" for s in workflow.steps)
     stop: str | None = None  # cancelled / timeout: the rest is not run
 
     def remember(step: Step, calc: PwCalculation | None) -> None:
         """What later steps need of a finished one: its final structure and Fermi energy."""
         entry, stepdir = steps[step.name], workdir / STEPS_DIR / step.name
-        if any(c.kind in ("scf", "variant") for c in workflow.children(step.name)):
+        ends = has_neb and step.kind in ("pw", "final")
+        if ends or any(c.kind in ("scf", "variant") for c in workflow.children(step.name)):
             try:
                 if calc is None:
                     raise RunError("no calculation")
@@ -651,6 +669,7 @@ __all__ = [
     "copy_outdir",
     "earlier_outputs",
     "plan_resume",
+    "progress_parser",
     "resume_workflow",
     "step_spec",
     "submit_workflow",

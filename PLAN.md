@@ -667,6 +667,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     PWGui projects out translations and rotations itself (dynmat.x's `zero-dim` sum rule moved
     water's bend by 200 cm⁻¹ at 40 Ry). A phase diagram adds the harmonic free energy of the runs
     whose own workflow computed phonons, and the zero-point energy of gas references.
+45. **Transition states with neb.x; PWGui makes the images** (2026-12-23): both ends run by the same
+    calculation, then neb.x between their final structures. PWGui pairs the atoms and interpolates
+    (IDPP). A run out of steps is resumed from neb.x's own path file. scipy, which ASE already
+    needs, becomes a dependency of its own.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

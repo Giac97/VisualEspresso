@@ -67,6 +67,34 @@ def _phonon_not_converged(run: RunResult) -> bool:
         return False
 
 
+def _neb_stop(run: RunResult) -> Diagnosis | None:
+    """neb.x exits 1 without an error message when it runs out of steps or an SCF fails."""
+    from pwgui.core.qe.neb import parse_output
+
+    if run.stdout_path.name != "neb.out":
+        return None
+    try:
+        parser = parse_output(run.stdout_path.read_text(errors="replace").splitlines())
+    except OSError:
+        return None
+    if parser.scf_failed_image is not None:
+        return Diagnosis(
+            "neb.scf_not_converged",
+            f"The SCF of image {parser.scf_failed_image} did not converge.",
+            "Lower mixing_beta or raise the number of SCF steps; atoms too close in the first "
+            "guess of the path cause this too.",
+        )
+    if parser.out_of_steps:
+        error = parser.iterations[-1].error_ev_ang if parser.iterations else None
+        left = f" (error {error:.3f} eV/Å)" if error is not None else ""
+        return Diagnosis(
+            "neb.not_converged",
+            f"The path did not converge within its steps{left}.",
+            "Resume the workflow: neb.x goes on from the last path.",
+        )
+    return None
+
+
 def diagnose_post(run: RunResult) -> list[Diagnosis]:
     """Diagnoses of a failed dos.x/projwfc.x/pp.x run (empty when nothing matches or it
     succeeded; its summary still carries the crash message)."""
@@ -76,6 +104,8 @@ def diagnose_post(run: RunResult) -> list[Diagnosis]:
     for needle, code, explanation, suggestion in _RULES:
         if needle in text:
             return [Diagnosis(code, f"{explanation} ({text.strip()})", suggestion)]
+    if (stop := _neb_stop(run)) is not None:
+        return [stop]
     if _phonon_not_converged(run):
         return [
             Diagnosis(

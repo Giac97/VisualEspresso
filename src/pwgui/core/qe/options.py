@@ -79,7 +79,7 @@ Property = Literal[
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 #: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
-StudyKind = Literal["convergence", "eos", "elastic"]
+StudyKind = Literal["convergence", "eos", "elastic", "neb"]
 STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
 #: what a convergence test scans
 ScanParameter = Literal["ecutwfc", "ecutrho", "kspacing"]
@@ -239,6 +239,23 @@ class PostOptions:
 
 
 @dataclass(frozen=True)
+class NebOptions:
+    """A transition-state search with neb.x (core.qe.neb); a ``neb`` step's options."""
+
+    images: int = 7  # the two ends included
+    climbing: bool = True
+    interpolation: Literal["idpp", "linear"] = "idpp"
+    fmax_ev_ang: float = 0.05  # largest force across the path
+    max_steps: int = 100
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> NebOptions:
+        """From a step's options (other keys are ignored)."""
+        names = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in names})
+
+
+@dataclass(frozen=True)
 class ScanOptions:
     """Settings of a study (:attr:`CalcOptions.study`). Empty value lists: chosen around the
     calculation's own values (core.workflow.studies)."""
@@ -256,6 +273,10 @@ class ScanOptions:
     relax_ions: bool | None = None
     #: elastic constants: each strain pattern at ± these magnitudes
     strain_magnitudes: tuple[float, ...] = (0.005, 0.01)
+    #: transition state: the other end of the path, and whether its atoms are already in order
+    neb: NebOptions = field(default_factory=NebOptions)
+    neb_final: Structure | None = None
+    neb_keep_order: bool = False
 
 
 @dataclass(frozen=True)
@@ -956,6 +977,7 @@ __all__ = [
     "STUDY_KINDS",
     "CalcOptions",
     "MdOptions",
+    "NebOptions",
     "OptionsError",
     "PostOptions",
     "PrecisionLevel",

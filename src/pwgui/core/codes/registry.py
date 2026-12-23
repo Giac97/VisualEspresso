@@ -84,6 +84,7 @@ CODES: Mapping[str, Code] = {
                 "ph.x",
                 "q2r.x",
                 "matdyn.x",
+                "neb.x",
             ),
             "https://www.quantum-espresso.org",
             "GPL-2.0-or-later",
@@ -143,6 +144,7 @@ PROGRAMS: Mapping[str, Program] = {
         Program("turbo_eels.x", "qe"),
         Program("turbo_spectrum.x", "qe", mpi=False),
         Program("ph.x", "qe", pools=True),
+        Program("neb.x", "qe", pools=True),
         Program("q2r.x", "qe", mpi=False),  # seconds, and little of it is parallel
         Program("matdyn.x", "qe", mpi=False),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it

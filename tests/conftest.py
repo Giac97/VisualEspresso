@@ -134,6 +134,55 @@ def water(tmp_path):
     return make
 
 
+@pytest.fixture
+def h3(tmp_path):
+    """``h3(**changes)``: the workflow of the ``h3-neb`` fixture (H + H2 → H2 + H; its settings in
+    ``tools/make_post_fixtures.py``) with a header-only pseudopotential. Keywords change its
+    ``CalcOptions``; ``neb`` its ``NebOptions``."""
+    from ase import Atoms
+
+    from pwgui.core.qe.options import CalcOptions, NebOptions, ScanOptions, build_pw
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.workflow.recipes import plan_from_options
+
+    pseudos = tmp_path / "h-pseudos"
+    pseudos.mkdir()
+    header = (DATA / "pseudos" / "Si_ONCV_PBE-1.2.upf").read_text()
+    (pseudos / "H.upf").write_text(
+        header.replace('element="Si"', 'element="H"').replace("4.00", "1.00")
+    )
+    lib = PseudoLibrary([pseudos])
+    lib.refresh()
+
+    def end(xs, label):
+        positions = [(x, 2.25, 2.25) for x in xs]
+        atoms = Atoms("H3", positions, cell=[7.5, 4.5, 4.5], pbc=True)
+        return Structure.from_ase(atoms, label=label)
+
+    first = end((0.35, 3.75, 4.519), "H + H2").with_magmoms([0.5] * 3)
+    last = end((2.981, 3.75, 7.148), "H2 + H")
+
+    def make(neb=None, scan=None, **options):
+        bands = NebOptions(**{"images": 5, "fmax_ev_ang": 0.1, **(neb or {})})
+        chosen = {"neb": bands, "neb_final": last, "neb_keep_order": True, **(scan or {})}
+        settings = CalcOptions(
+            **{
+                "precision": "low",
+                "spin": "collinear",
+                "kspacing": 2.0,
+                "study": "neb",
+                "scan": ScanOptions(**chosen),
+                "overrides": {"system": {"ecutwfc": 25.0, "ecutrho": 100.0}},
+                **options,
+            }
+        )
+        calc = build_pw(first, {"H": lib.get("H.upf")}, settings)
+        return plan_from_options(calc, settings, "H + H2")
+
+    return make
+
+
 def _script(path: Path, body: str) -> Path:
     path.write_text("#!/bin/sh\n" + body)
     path.chmod(0o755)
@@ -330,6 +379,29 @@ fi
 echo "     JOB DONE."
 """,
         )
+    # neb.x (M6 WP5): out of steps, it leaves its files, says so with JOB DONE and exits 1
+    _script(
+        d / "neb.x",
+        f"""while [ "$#" -gt 0 ] && [ "$1" != "-in" ]; do shift; done
+grep -q "^BEGIN_PATH_INPUT" "$2" || {{ echo "no path in $2" >&2; exit 3; }}
+if [ "$PWGUI_FAKE_HOLD" = neb.x ]; then
+  echo "     ------------------------------ iteration   1 ------------------------------"
+  echo "     tcpu =      1.0    self-consistency for image   2"
+  sleep 30
+fi
+if [ "$PWGUI_FAKE_FAIL" = neb.x ]; then
+  src="$PWGUI_FAKE_STEPS/neb"
+  cp "$src"/pwgui.* .
+  sed '/convergence achieved/,$d' "$src/neb.out"
+  echo "     neb: reached the maximum number of steps"
+  echo "Note: The following floating-point exceptions are signalling: IEEE_DENORMAL" >&2
+  echo "     JOB DONE."
+  exit 1
+fi
+{replay_steps("neb.out")}
+echo "     JOB DONE."
+""",
+    )
     # q2r.x and matdyn.x (M6 WP1) read the file the step above wrote, by its relative path
     for program, needs in (("q2r.x", "fildyn"), ("matdyn.x", "flfrc")):
         _script(

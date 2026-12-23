@@ -41,14 +41,14 @@ from make_pw_out_fixtures import FE, SI, check_private
 
 from pwgui.config import Config
 from pwgui.core.qe.kpoints import KGamma
-from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.options import CalcOptions, NebOptions, PostOptions, ScanOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.export import export_workflow_deck
 from pwgui.core.run.local import RunSpec, run_environment
 from pwgui.core.run.workflow import submit_workflow
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Workflow
-from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.core.workflow.recipes import plan_from_options, plan_workflow
 
 ROOT = Path(__file__).resolve().parents[1]
 #: pslibrary 1.0.0 PAW files (tools/fetch_test_pseudos.py)
@@ -95,9 +95,13 @@ KEEP = (
     "*.phdos",
     # vibrations (h2o-vibrations): ph.x's matrix at Γ
     "pwgui.dyn",
+    # the reaction path (h3-neb): images, energies, interpolated profile
+    "pwgui.path",
+    "pwgui.dat",
+    "pwgui.int",
 )
 #: steps whose XML is kept
-KEEP_XML = ("scf", "bands", "wbands", "tnscf")
+KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final")
 
 
 def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
@@ -318,7 +322,35 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         pseudos = {"O": lib.get(OXYGEN_NC), "H": lib.get(HYDROGEN)}
         return plan_workflow(build_pw(s, pseudos, options), ["vibrations"], name="H2O")
 
+    def h3_neb() -> Workflow:
+        # H + H2 -> H2 + H on a line; the ends are relaxed (at these settings), so the deck can
+        # hold neb.x's input. The far atom sits between the molecule and its periodic image.
+        cell = [7.5, 4.5, 4.5]
+        ends = [
+            Structure.from_ase(
+                Atoms("H3", [(x, 2.25, 2.25) for x in xs], cell=cell, pbc=True), label=label
+            )
+            for xs, label in (((0.35, 3.75, 4.519), "H + H2"), ((2.981, 3.75, 7.148), "H2 + H"))
+        ]
+        options = CalcOptions(
+            precision="low",
+            spin="collinear",
+            kspacing=2.0,
+            study="neb",
+            # by distance, the far atom would pair with its neighbour across the cell boundary
+            scan=ScanOptions(
+                neb=NebOptions(images=5, fmax_ev_ang=0.1),
+                neb_final=ends[1],
+                neb_keep_order=True,
+            ),
+            overrides={"system": {"ecutwfc": 25.0, "ecutrho": 100.0}},
+        )
+        first = ends[0].with_magmoms([0.5, 0.5, 0.5])
+        calc = build_pw(first, {"H": lib.get(HYDROGEN)}, options)
+        return plan_from_options(calc, options, "H + H2")
+
     return {
+        "h3-neb": h3_neb,
         "h2o-vibrations": h2o_vibrations,
         "si-phonons": si_phonons,
         "si-transport": si_transport,

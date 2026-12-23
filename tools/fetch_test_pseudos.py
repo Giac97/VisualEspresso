@@ -46,6 +46,10 @@ FILES = {
     "Cl.pbe-n-kjpaw_psl.1.0.0.UPF": (
         "74008956dde5d235330a1561c180273fc78996eed51dca09039362f89a0988ab"
     ),
+    #: pinned 2026-12-23 (M6 WP5): H + H2 for neb.x
+    "H.pbe-kjpaw_psl.1.0.0.UPF": (
+        "dd48be99c7a91c4163ed123cdac938af189a9f62f382c41e3f664d00a586839d"
+    ),
 }
 
 

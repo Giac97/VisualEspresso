@@ -373,6 +373,9 @@ class PhOutParser:
         elif m := self._IRREP.match(line):
             self.progress = dataclasses.replace(self.progress, irrep=int(m[1]))
 
+    def text(self) -> str:
+        return self.progress.text() if self.progress is not None else ""
+
     def _index(self, q: tuple[float, ...]) -> int:
         for i, point in self._points.items():
             if all(abs(a - b) < 1e-5 for a, b in zip(q, point, strict=True)):

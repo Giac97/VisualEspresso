@@ -31,6 +31,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDoubleValidator, QGuiApplication, QStandardItemModel
 from PySide6.QtWidgets import (
@@ -39,6 +40,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -81,6 +83,7 @@ from pwgui.core.qe.fortran import format_value
 from pwgui.core.qe.hp import default_manifolds, q_mesh
 from pwgui.core.qe.kpath import KPathError, kpath, pretty_label
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
+from pwgui.core.qe.neb import MIN_DISPLACEMENT_ANG, MIN_IMAGES
 from pwgui.core.qe.options import (
     DEFAULT_DEGAUSS_EV,
     DEFAULT_DOS_STEP_EV,
@@ -88,6 +91,7 @@ from pwgui.core.qe.options import (
     PROPERTIES,
     CalcOptions,
     MdOptions,
+    NebOptions,
     PostOptions,
     Property,
     RelaxOptions,
@@ -117,7 +121,9 @@ from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.remote.runtime import package_hash
 from pwgui.core.remote.slurm import batch_script, parse_slurm_time
 from pwgui.core.run.local import RunSpec
+from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.path import match_final
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import (
     plan_from_options,
@@ -126,7 +132,7 @@ from pwgui.core.workflow.recipes import (
     unavailable_properties,
 )
 from pwgui.core.workflow.render import RenderedStep, render_all
-from pwgui.errors import ConfigError, PwguiError, RemoteError, SchemaError
+from pwgui.errors import ConfigError, PwguiError, RemoteError, SchemaError, StructureError
 from pwgui.gui.export import ask_export_directory, export_in_background
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
@@ -146,7 +152,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("elastic", "Elastic constants (strain patterns, stress–strain fit)", None),
     ("phonons", "Phonons (an SCF, then DFPT)", None),
     ("vibrations", "Vibrations of a molecule (an SCF, then DFPT)", None),
-    ("neb", "Transition state (NEB)", "M6"),
+    ("neb", "Transition state (NEB, two structures)", None),
 ]
 #: calculation types that are an SCF with properties ticked (one model: CalcOptions.properties)
 SHORTCUTS: dict[str, tuple[Property, ...]] = {
@@ -199,6 +205,7 @@ STUDY_TYPES: dict[str, StudyKind] = {
     "convergence": "convergence",
     "eos": "eos",
     "elastic": "elastic",
+    "neb": "neb",
 }
 #: studies of a structure at its equilibrium: they may start from a relaxation
 EQUILIBRIUM_STUDIES = {"eos", "elastic"}
@@ -207,6 +214,15 @@ STUDY_STARTS = [
     ("scf", "This structure as it is (scf)"),
     ("relax", "A relaxation of the ions (relax)"),
     ("vc-relax", "A relaxation of ions and cell (vc-relax)"),
+]
+#: the two ends of a path (its root calculation)
+NEB_ENDS = [
+    ("relax", "Relax both ends first (relax)"),
+    ("scf", "Use the ends as they are (scf)"),
+]
+NEB_INTERPOLATIONS = [
+    ("idpp", "IDPP (keeps atoms apart)"),
+    ("linear", "Straight line"),
 ]
 STUDY_RELAX = [
     ("auto", "When symmetry leaves them free"),
@@ -585,6 +601,50 @@ class CalculationSetupDialog(QDialog):
                 "strain: the C_ij matrix, bulk and shear moduli, and Born stability."
             )
         )
+        self.neb_box = QGroupBox("Transition state")
+        neb_form = QFormLayout(self.neb_box)
+        self.neb_final = QComboBox(self)
+        self.neb_final.addItem("Choose the final structure…", None)
+        self.neb_final.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._neb_finals: list[Structure] = []
+        self.neb_file = QPushButton("From File…", self)
+        self.neb_file.setAutoDefault(False)
+        self.neb_file.clicked.connect(self._choose_final_file)
+        row = QHBoxLayout()
+        row.addWidget(self.neb_final, 1)
+        row.addWidget(self.neb_file)
+        neb_form.addRow("Final structure", row)
+        self.neb_note = self._note("")
+        neb_form.addRow("", self.neb_note)
+        self.neb_keep_order = QCheckBox("Keep the atoms' order")
+        self.neb_keep_order.setToolTip(
+            "Pair the atoms by their order in the two files, not by distance: for paths on which "
+            "equal atoms swap places"
+        )
+        neb_form.addRow("", self.neb_keep_order)
+        self.neb_ends = _combo(NEB_ENDS, self)
+        neb_form.addRow("Ends", self.neb_ends)
+        self.neb_images = _ispin(MIN_IMAGES, 41, NebOptions().images, self)
+        neb_form.addRow("Images", self.neb_images)
+        self.neb_climbing = QCheckBox("Climb to the saddle point")
+        self.neb_climbing.setChecked(NebOptions().climbing)
+        neb_form.addRow("", self.neb_climbing)
+        self.neb_interpolation = _combo(NEB_INTERPOLATIONS, self)
+        neb_form.addRow("First guess", self.neb_interpolation)
+        self.neb_fmax = _dspin(0.001, 1, NebOptions().fmax_ev_ang, 0.01, 3, self)
+        self.neb_fmax.setSuffix(" eV/Å")
+        neb_form.addRow("Force threshold", self.neb_fmax)
+        self.neb_steps = _ispin(1, 10000, NebOptions().max_steps, self)
+        neb_form.addRow("Most path steps", self.neb_steps)
+        neb_form.addRow(
+            self._note(
+                "The structure of this dialog is the initial end. neb.x finds the minimum-energy "
+                "path between the two in a fixed cell; each step runs an SCF for every image. A "
+                "run out of steps can be resumed."
+            )
+        )
         self.study_panel = QWidget(self)
         panel = QVBoxLayout(self.study_panel)
         panel.setContentsMargins(0, 0, 0, 0)
@@ -592,10 +652,12 @@ class CalculationSetupDialog(QDialog):
         panel.addWidget(self.start_box)
         panel.addWidget(self.eos_box)
         panel.addWidget(self.elastic_box)
+        panel.addWidget(self.neb_box)
         self._field(form, "", self.study_panel, "study")
         for box in (self.study_panel, self.scan_box, self.start_box, self.eos_box):
             box.setVisible(False)
         self.elastic_box.setVisible(False)
+        self.neb_box.setVisible(False)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
         self.prefix_edit = QLineEdit("pwgui")
@@ -604,8 +666,7 @@ class CalculationSetupDialog(QDialog):
             form,
             self._note(
                 "Band structure and DOS are an SCF with those properties ticked (Properties "
-                "section): the steps run one after the other as a workflow. Types marked "
-                "“planned” arrive in the milestone shown."
+                "section): the steps run one after the other as a workflow."
             ),
         )
 
@@ -1519,6 +1580,11 @@ class CalculationSetupDialog(QDialog):
             check.toggled.connect(schedule)
         self.calc_type.currentIndexChanged.connect(self._on_calc_type_changed)
         self.study_start.currentIndexChanged.connect(self._on_calc_type_changed)
+        self.neb_ends.currentIndexChanged.connect(self._on_calc_type_changed)
+        self.neb_final.currentIndexChanged.connect(self._show_final)
+        for box in (self.neb_keep_order, self.neb_climbing):
+            box.toggled.connect(schedule)
+        self.neb_keep_order.toggled.connect(self._show_final)
         self.precision.currentIndexChanged.connect(self._apply_precision_level)
         self.functional.currentIndexChanged.connect(self._choose_default_pseudos)
         self.occupations.currentIndexChanged.connect(self._on_occupations_changed)
@@ -1628,14 +1694,19 @@ class CalculationSetupDialog(QDialog):
         self.start_box.setVisible(study in EQUILIBRIUM_STUDIES)
         self.eos_box.setVisible(study == "eos")
         self.elastic_box.setVisible(study == "elastic")
+        self.neb_box.setVisible(study == "neb")
         if study is not None:
             self.calc_type_note.setText(
-                "A scan: one workflow of runs, one after another. Properties are computed in a "
-                "calculation of their own."
+                "One workflow: both ends of the path, then neb.x between them."
+                if study == "neb"
+                else "A scan: one workflow of runs, one after another. Properties are computed "
+                "in a calculation of their own."
             )
             self.calc_type_note.show()
         if study in EQUILIBRIUM_STUDIES:
             calc = self.study_start.currentData()  # its settings: relaxation, cell
+        elif study == "neb":
+            calc = self.neb_ends.currentData()
         self.relax_box.setEnabled(calc in RELAX_TYPES)
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
@@ -1697,13 +1768,74 @@ class CalculationSetupDialog(QDialog):
             volume_points=self.eos_points.value(),
             relax_ions=None if relax == "auto" else relax == "yes",
             strain_magnitudes=tuple(float(m) for m in str(self.strains.currentData()).split(",")),
+            neb=NebOptions(
+                images=self.neb_images.value(),
+                climbing=self.neb_climbing.isChecked(),
+                interpolation=self.neb_interpolation.currentData(),
+                fmax_ev_ang=round(self.neb_fmax.value(), 6),
+                max_steps=self.neb_steps.value(),
+            ),
+            neb_final=self.final_structure(),
+            neb_keep_order=self.neb_keep_order.isChecked(),
         )
+
+    # ------------------------------------------------------------------ the other end of a path
+    def final_structure(self) -> Structure | None:
+        """The final structure chosen for a transition state."""
+        index = self.neb_final.currentData()
+        return None if index is None else self._neb_finals[index]
+
+    def add_final_structures(self, structures: Sequence[tuple[str, Structure]]) -> None:
+        """Offer ``(name, structure)`` as the final structure (nothing is chosen)."""
+        for name, structure in structures:
+            self.neb_final.addItem(name, len(self._neb_finals))
+            self._neb_finals.append(structure)
+
+    def set_final_structure(self, structure: Structure, name: str = "") -> None:
+        """Choose the final structure (added to the list when it is not there)."""
+        if structure not in self._neb_finals:
+            self.add_final_structures([(name or structure.label or structure.formula, structure)])
+        index = self._neb_finals.index(structure)
+        self.neb_final.setCurrentIndex(self.neb_final.findData(index))
+
+    def ask_final_file(self) -> str:
+        """The file of the final structure (tests patch this)."""
+        path, _ = QFileDialog.getOpenFileName(self, "Final structure of the path")
+        return path
+
+    def _choose_final_file(self) -> None:
+        if not (path := self.ask_final_file()):
+            return
+        try:
+            self.set_final_structure(read_structure(path), Path(path).name)
+        except StructureError as exc:
+            self.neb_note.setText(f"Error: {exc}")
+
+    def _show_final(self) -> None:
+        """How the atoms of the two ends pair up."""
+        final = self.final_structure()
+        text = ""
+        if final is not None:
+            try:
+                matched = match_final(self.structure, final, self.neb_keep_order.isChecked())
+            except StructureError as exc:
+                text = f"Error: {exc}"
+            else:
+                d = np.linalg.norm(matched.positions - self.structure.positions, axis=1)
+                far = int(np.argmax(d))
+                text = (
+                    f"{int(np.sum(d > MIN_DISPLACEMENT_ANG))} of {len(d)} atoms move; "
+                    f"{self.structure.kinds[far]} (atom {far + 1}) moves most, by {d[far]:.2f} Å."
+                )
+        self.neb_note.setText(text)
 
     def _calculation(self) -> str:
         """pw.x's calculation: the type's, or a study's starting calculation."""
         study = self.study()
         if study in EQUILIBRIUM_STUDIES:
             return str(self.study_start.currentData())
+        if study == "neb":
+            return str(self.neb_ends.currentData())
         return "scf" if study else str(self.calc_type.currentData())
 
     def properties(self) -> tuple[Property, ...]:
@@ -1889,6 +2021,16 @@ class CalculationSetupDialog(QDialog):
             check.setChecked(parameter in scan.convergence)
         if options.study in EQUILIBRIUM_STUDIES:
             self._select(self.study_start, options.calculation)
+        if options.study == "neb":
+            self._select(self.neb_ends, options.calculation)
+        self.neb_images.setValue(scan.neb.images)
+        self.neb_climbing.setChecked(scan.neb.climbing)
+        self._select(self.neb_interpolation, scan.neb.interpolation)
+        self.neb_fmax.setValue(scan.neb.fmax_ev_ang)
+        self.neb_steps.setValue(scan.neb.max_steps)
+        self.neb_keep_order.setChecked(scan.neb_keep_order)
+        if scan.neb_final is not None:
+            self.set_final_structure(scan.neb_final)
         self.eos_range.setValue(scan.volume_range * 100)
         self.eos_points.setValue(scan.volume_points)
         ions = "auto" if scan.relax_ions is None else "yes" if scan.relax_ions else "no"
@@ -2430,7 +2572,7 @@ class CalculationSetupDialog(QDialog):
         steps' issues (keyed by property)."""
         unavailable: dict[Property, str] = dict(unavailable_properties(calc))
         if self.study() is not None:
-            scan = "a scan is a calculation of its own; compute properties separately."
+            scan = "a scan or path is a calculation of its own; compute properties separately."
             unavailable = dict.fromkeys(PROPERTIES, scan)
         for prop, check in self.property_checks.items():
             reason = unavailable.get(prop)

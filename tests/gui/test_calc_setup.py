@@ -6,7 +6,7 @@ from ase.build import bulk
 
 from pwgui.config import Config
 from pwgui.core.structure.model import Structure
-from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
+from pwgui.gui.dialogs.calc_setup import CALCULATION_TYPES, CalculationSetupDialog
 
 pytestmark = pytest.mark.gui
 
@@ -64,8 +64,9 @@ def test_vc_relax_enables_cell(dialog) -> None:
 
 def test_planned_types_are_disabled(dialog) -> None:
     model = dialog.calc_type.model()
-    index = dialog.calc_type.findData("neb")
-    assert not model.item(index).isEnabled()
+    for i, (kind, _text, milestone) in enumerate(CALCULATION_TYPES):
+        assert dialog.calc_type.itemData(i) == kind
+        assert model.item(i).isEnabled() == (milestone is None), kind
 
 
 def test_inline_error_for_small_ecutrho(dialog) -> None:

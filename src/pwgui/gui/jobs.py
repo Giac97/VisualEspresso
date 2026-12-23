@@ -31,7 +31,6 @@ from typing import Literal
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from pwgui.config import Config, default_runs_dir
-from pwgui.core.qe.phonon import PhOutParser
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import Diagnosis, PwOutParser, PwProgress
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
@@ -52,12 +51,14 @@ from pwgui.core.run.local import (
 )
 from pwgui.core.run.workflow import (
     STEP_FINAL_STATES,
+    ProgressParser,
     StepInfo,
     WorkflowCheck,
     WorkflowJob,
     attach_workflow,
     check_workflow,
     earlier_outputs,
+    progress_parser,
     resume_workflow,
     submit_workflow,
 )
@@ -175,7 +176,8 @@ class Job:
     #: poll task only: steps whose output was read to the end, and the step being read
     tail_done: set[str] = field(default_factory=set, repr=False)
     tail_step: str | None = field(default=None, repr=False)
-    ph_parser: PhOutParser | None = field(default=None, repr=False)  # the ph.x step's
+    #: follows the running ph.x or neb.x step
+    step_parser: ProgressParser | None = field(default=None, repr=False)
 
     @property
     def finished(self) -> bool:
@@ -251,12 +253,11 @@ def _tail_steps(
             if pw:
                 job.parser = PwOutParser()
                 targets = local.step_targets(step.name)
-            job.ph_parser = None
-            if step.program == "ph.x":
-                job.ph_parser = PhOutParser()
+            job.step_parser = progress_parser(step.program)
+            if job.step_parser is not None:
                 for path in earlier_outputs(local.step_output_path(step.name)):
                     for line in path.read_text(errors="replace").splitlines():
-                        job.ph_parser.feed(line)
+                        job.step_parser.feed(line)
         new = local.read_step_output(step.name)
         complete = final or step.state in _TAIL_DONE
         if complete:
@@ -268,9 +269,9 @@ def _tail_steps(
             if complete:
                 job.parser.finish()
             parsed = step.name
-        elif job.ph_parser is not None:
+        elif job.step_parser is not None:
             for line in new:
-                job.ph_parser.feed(line)
+                job.step_parser.feed(line)
         lines += new
         if not complete:
             break  # steps run one at a time: the later ones have not started
@@ -303,8 +304,8 @@ def _poll_workflow(
     elif current in steps:
         program = next(s.program for s in step_info if s.name == current)
         message = f"step {order.index(current) + 1} of {len(order)}: {current} ({program})"
-        if program == "ph.x" and job.ph_parser is not None and job.ph_parser.progress is not None:
-            message += f", {job.ph_parser.progress.text()}"
+        if progress_parser(str(program)) is not None and job.step_parser is not None:
+            message += f", {text}" if (text := job.step_parser.text()) else ""
     else:
         message = f"{len(order)} steps"
     started = info.get("started") if job.started is None else None

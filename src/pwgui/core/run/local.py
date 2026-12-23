@@ -549,9 +549,12 @@ def collect(run: RunResult, pbc: Sequence[bool] | None = None) -> RunOutcome:
 
 
 def _first_error_line(text: str) -> str | None:
-    """First line of stderr that is not a separator (e.g. Open MPI's ``-----`` banners)."""
+    """First line of stderr that is not a separator (e.g. Open MPI's ``-----`` banners) or
+    gfortran's list of floating-point flags, which every ``STOP`` prints."""
     for line in text.splitlines():
         stripped = line.strip()
+        if stripped.startswith("Note: The following floating-point exceptions"):
+            continue
         if stripped and not set(stripped) <= set("-=*%#"):
             return stripped
     return None

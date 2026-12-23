@@ -19,14 +19,21 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, optics, phonon, tddfpt, transport, vibrations, wannier
+from pwgui.core.qe import bader, neb, optics, phonon, tddfpt, transport, vibrations, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
-from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
+from pwgui.core.qe.options import (
+    RELAX_CALCULATIONS,
+    NebOptions,
+    PostOptions,
+    build_bands,
+    build_nscf,
+)
 from pwgui.core.qe.post import WANNIER_SEEDNAME, NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.path import interpolate, match_final
 from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
 from pwgui.core.workflow.variants import variant_calculation
 from pwgui.errors import WorkflowError
@@ -80,7 +87,7 @@ def moves_atoms(workflow: Workflow, name: str) -> bool:
     """Whether step ``name`` ends on another structure than it started with (a relaxation, or a
     variant that relaxes its ions): its children need its final structure."""
     step = workflow.step(name)
-    if step.kind == "pw":
+    if step.kind in ("pw", "final"):
         calculation = str(workflow.root.get("control", "calculation", "scf"))
         return calculation in RELAX_CALCULATIONS
     if step.kind == "variant":
@@ -121,6 +128,9 @@ class _Renderer:
             parent = self.calculation(step.parent)
             if step.kind == "scf":
                 calc = scf_after(parent, self.structures.get(step.parent, parent.structure))
+            elif step.kind == "final":
+                end = Structure.from_dict(step.options["structure"])
+                calc = dataclasses.replace(self.workflow.root, structure=end)
             elif step.kind == "variant":
                 # a parent that keeps its atoms: its exact input, not the XML's copy in bohr
                 structure = parent.structure
@@ -182,6 +192,8 @@ class _Renderer:
             rendered = self._render_tddfpt(step)
         elif step.kind in PHONON_KINDS:
             rendered = self._render_phonon(step)
+        elif step.kind == "neb":
+            rendered = self._render_neb(step)
         elif step.kind == "projwfc" and step.options.get("wannier"):
             try:
                 rendered = self._render_post(step)
@@ -207,7 +219,36 @@ class _Renderer:
             return True
         if step.kind == "variant":
             return moves_atoms(self.workflow, step.parent)
+        if step.kind == "neb":
+            root = self.workflow.root_step.name
+            return moves_atoms(self.workflow, root)
         return False
+
+    def _render_neb(self, step: Step) -> RenderedStep:
+        """neb.x between the final structures of the root and of the ``final`` step above."""
+        root, end = self.workflow.root_step.name, str(step.parent)
+        options = NebOptions.from_mapping(step.options)
+        first, last = self.workflow.root.structure, self.calculation(end).structure
+        # a pw.x result knows neither constraints nor moments: only its positions are taken
+        relaxed = moves_atoms(self.workflow, root)
+        if relaxed and root in self.structures:
+            first = first.replace(op="relaxed", positions=self.structures[root].positions)
+        if relaxed and end in self.structures:
+            last = last.replace(op="relaxed", positions=self.structures[end].positions)
+        last = match_final(first, last, keep_order=True)  # nearest images; the order is known
+        calc = scf_after(self.workflow.root, first)
+        path = None
+        if options.images >= neb.MIN_IMAGES:
+            path = interpolate(first, last, options.images, options.interpolation)
+        issues = neb.neb_issues(calc, path, options)
+        if path is None or has_errors(issues):
+            return RenderedStep(step, None, tuple(issues), None)
+        done = None
+        if self.steps_dir is not None:
+            prefix = str(calc.get("control", "prefix", DEFAULT_PREFIX))
+            restart = self.steps_dir / step.name / f"{prefix}.path"
+            done = neb.resumable_steps(restart, options.images, first.nat)
+        return RenderedStep(step, neb.neb_text(calc, path, options, done), tuple(issues), None)
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []
