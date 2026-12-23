@@ -659,6 +659,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     displacements stay open below. The rest of M6 is proposed in
     [`M6.md`](docs/implementation/M6.md).
 
+43. **M6 order confirmed; long phonon runs are resumed, not split** (2026-12-23): DFPT first, then
+    the order of M6.md. A stopped workflow continues in its directory (`resume_workflow`), ph.x
+    from the representations it finished. Yambo is used from its own conda environment and Environ
+    from a separate QE build, as other codes are.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?

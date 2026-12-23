@@ -725,6 +725,15 @@ def test_workflow_detach_show_and_cancel(capsys, data_dir, monkeypatch, tmp_path
     code, out, _ = run(capsys, "workflow", "show", str(workdir))
     assert "scf        pw.x       done" in out
     assert "nscf       pw.x       cancelled" in out
+    monkeypatch.delenv("PWGUI_FAKE_HOLD")
+    code, out, err = run(capsys, "workflow", "resume", str(workdir))
+    assert code == 0, err
+    assert "resumed after 1 finished steps" in out
+    assert "workflow done" in out
+    assert "step bands: done" in err
+    code, _, err = run(capsys, "workflow", "resume", str(workdir))
+    assert code == 1
+    assert "has finished" in err
     code, _, err = run(capsys, "workflow", "show", str(tmp_path))
     assert code == 1
     assert "no workflow in" in err

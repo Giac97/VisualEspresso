@@ -78,7 +78,7 @@ from pwgui.core.run.local import (
     check_job,
     spec_from_dict,
 )
-from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, check_workflow
+from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, attach_workflow, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
@@ -139,7 +139,7 @@ from pwgui.gui.documents.transport import TransportDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
-from pwgui.gui.jobs import Job, JobManager, workflow_view
+from pwgui.gui.jobs import Job, JobManager, resume_job, workflow_view
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
 from pwgui.gui.widgets.jobs_panel import STATUS_TEXT as JOB_STATUS_TEXT
@@ -220,6 +220,7 @@ class MainWindow(QMainWindow):
         self.explorer.open_workdir_requested.connect(self.open_work_directory)
         self.explorer.workflow_activated.connect(self.open_project_workflow)
         self.explorer.workflow_workdir_requested.connect(self.open_workflow_directory)
+        self.explorer.workflow_resume_requested.connect(self.resume_project_workflow)
         self.explorer.rename_requested.connect(self.rename_project_item)
         self.explorer.delete_requested.connect(self.delete_project_item)
         self.explorer.selection_changed.connect(self._on_project_selection)
@@ -228,9 +229,11 @@ class MainWindow(QMainWindow):
         self.log_panel = LogPanel(self)
         self.log_panel.install()
         self.job_manager = JobManager(self.config, self)
+        self._resuming: set[Path] = set()  # workflows being started again
         self.job_manager.job_changed.connect(self._record_job)
         self.jobs = JobsPanel(self, self.job_manager)
         self.jobs.monitor_requested.connect(self.open_monitor)
+        self.jobs.resume_requested.connect(self.resume_job)
         self.explorer_dock = self._dock(
             "Project", "ProjectDock", self.explorer, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -2086,6 +2089,70 @@ class MainWindow(QMainWindow):
             run_in_background(
                 check, done, lambda exc: log.error("Cannot check workflows: %s", exc), self
             )
+
+    def resume_job(self, job: Job) -> None:
+        """Continue a stopped workflow of the Jobs panel."""
+        if job.local is not None:
+            self._resume_workflow(job.local, job.name, job.pbc, job.project_workflow)
+
+    def resume_project_workflow(self, workflow_id: str) -> None:
+        """Continue a stopped workflow of the open project."""
+        project = self.project
+        wf = self._project_call(lambda p: p.get_workflow(workflow_id))
+        if project is None or wf is None:
+            return
+        pbc = project.get_structure(wf.structure_id).pbc
+        try:
+            local = attach_workflow(wf.workdir)
+        except PwguiError as exc:
+            self._resume_failed(wf.label, exc)
+            return
+        if local is None:
+            self.statusBar().showMessage(f"{wf.label}: no run in {wf.workdir}", 15000)
+            return
+        self._resume_workflow(local, wf.label, pbc, (project.root, workflow_id))
+
+    def _resume_workflow(
+        self,
+        local: LocalJob,
+        name: str,
+        pbc: tuple[bool, bool, bool],
+        project_workflow: tuple[Path, str] | None,
+    ) -> None:
+        if local.workdir in self._resuming:
+            return
+        self._resuming.add(local.workdir)
+        config = self.config
+
+        def resumed(job: WorkflowJob) -> None:
+            self._resuming.discard(local.workdir)
+            spec = spec_from_dict(job.info())
+            known: set[str] = set()
+            if project_workflow is not None:
+                root, workflow_id = project_workflow
+                kept = {n for n, s in job.step_states().items() if s == "done"}
+                if self.project is not None and self.project.root == root:
+
+                    def mark(p: Project) -> set[str]:
+                        p.mark_workflow_submitted(workflow_id, spec, "running", keep=kept)
+                        return p.recorded_steps(workflow_id)
+
+                    known = self._project_call(mark) or set()
+            followed = self.job_manager.adopt_workflow(
+                job, name, pbc, project_workflow, spec, known
+            )
+            self.refresh_project()
+            self._show_job(followed, name)
+
+        def failed(exc: BaseException) -> None:
+            self._resuming.discard(local.workdir)
+            self._resume_failed(name, exc)
+
+        run_in_background(lambda: resume_job(local, config), resumed, failed, self)
+
+    def _resume_failed(self, name: str, exc: BaseException) -> None:
+        log.error("Cannot resume %s: %s", name, exc)
+        self.statusBar().showMessage(f"{name}: cannot resume: {exc}", 15000)
 
     def _requeue_workflow(self, project: Project, record: WorkflowRecord) -> None:
         library = self.pseudo_library()

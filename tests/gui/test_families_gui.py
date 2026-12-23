@@ -28,7 +28,8 @@ pytestmark = pytest.mark.gui
 def make_dialog(qtbot, structure=None) -> CalculationSetupDialog:
     structure = structure or Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
     d = CalculationSetupDialog(structure, Config.load())
-    qtbot.addWidget(d)
+    # a refresh still pending must not run once this test's family cache is gone
+    qtbot.addWidget(d, before_close_func=lambda w: w._timer.stop())
     return d
 
 

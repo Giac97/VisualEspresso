@@ -28,6 +28,7 @@ from pwgui.core.remote.jobs import (
     delete_remote,
     ensure_remote_fetched,
     read_remote,
+    resume_remote,
     submit_remote,
     write_remote,
 )
@@ -511,6 +512,76 @@ def test_remote_workflow_mirror_end_to_end(calc, tmp_path, fake_remote, fake_qe,
     assert set(check.outcomes) >= {"scf", "dos"}
     assert (local / "steps" / "dos" / "dos.out").is_file()
     assert (local / "remote.json").is_file()
+
+
+def test_a_stopped_remote_workflow_is_submitted_again(
+    calc, tmp_path, fake_remote, fake_qe, monkeypatch
+):
+    """The finished SCF stays on the cluster; the new Slurm job runs only what is missing."""
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_OUT", "7001")
+    monkeypatch.setenv("FAKE_REMOTE_SACCT_OUT", "7001|FAILED|1:0|None")
+    monkeypatch.setenv("PWGUI_FAKE", "")
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "nscf")
+    monkeypatch.setenv("PATH", f"{fake_qe}{os.pathsep}{os.environ['PATH']}")
+    profile = make_profile(tmp_path)
+    install_real_runtime(profile)
+    conn = connection_for(profile, tmp_path)
+    workdir = tmp_path / "remote-wf"
+    first = submit_remote(
+        plan_workflow(calc, ["dos"], name="Si dos"),
+        profile,
+        RunSpec(nprocs=1),
+        connection=conn,
+        workdir=workdir,
+        digest=DIGEST,
+    )
+    remote = Path(first.remote_dir)
+    wait_for(lambda: read_job(remote).get("state") == "failed")
+    job = RemoteWorkflowJob(workdir, first, profile=profile, connection=conn)
+    assert job.refresh().final
+    scf_started = read_job(remote)["steps"]["scf"]["started"]
+
+    monkeypatch.delenv("PWGUI_FAKE_FAIL")
+    monkeypatch.setenv("FAKE_REMOTE_SBATCH_OUT", "7002")
+    newer = "c" * 64  # PWGui was updated in between
+    install_real_runtime(profile, newer)
+    again = resume_remote(job, 7200, digest=newer)
+    assert again.submission.job_id == "7002"
+    assert read_remote(workdir) == again.submission
+    assert not again.submission.complete
+    wait_for(lambda: read_job(remote).get("state") == "done")
+    script = (remote / "job.sh").read_text()
+    assert "#SBATCH --time=02:00:00" in script
+    assert newer in script
+    assert DIGEST not in script
+    record = read_job(remote)
+    assert record["steps"]["scf"]["started"] == scf_started
+    assert record["timeout_s"] == 7200
+    for place in (remote, workdir):
+        assert (place / "steps" / "nscf" / "pw.1.out").exists()
+    assert not (workdir / "steps" / "nscf" / "pw.out").exists()  # no stale tail in the mirror
+    monkeypatch.setenv("FAKE_REMOTE_SACCT_OUT", "7002|COMPLETED|0:0|None")
+    assert again.refresh().state == "done"
+    assert (workdir / "steps" / "dos" / "dos.out").is_file()
+
+
+def test_resuming_a_deleted_remote_directory_changes_nothing(
+    calc, tmp_path, fake_remote, monkeypatch
+):
+    steps = {"scf": {"state": "failed", "program": "pw.x", "started": 1.0}}
+    job = {"state": "failed", "order": ["scf"], "steps": steps}
+    local, remote, submission, profile = make_mirror(tmp_path, kind="workflow", job=job)
+    (local / "job.sh").write_text("#!/bin/bash\n")
+    install_real_runtime(profile)
+    (remote / "job.json").unlink()
+    before = read_job(local)
+    mirror = RemoteWorkflowJob(
+        local, submission, profile=profile, connection=connection_for(profile, tmp_path)
+    )
+    with pytest.raises(RemoteError, match="deleted"):
+        resume_remote(mirror, digest=DIGEST)
+    assert read_job(local) == before
+    assert fake_remote.calls("sbatch") == []
 
 
 def test_remote_status_keeps_queued_and_slurm_cancel_messages(tmp_path, fake_remote, monkeypatch):

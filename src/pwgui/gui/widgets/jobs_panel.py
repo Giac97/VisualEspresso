@@ -73,6 +73,7 @@ def elapsed_text(seconds: float | None) -> str:
 
 class JobsPanel(QWidget):
     monitor_requested = Signal(object)  # Job
+    resume_requested = Signal(object)  # Job
 
     def __init__(self, parent: QWidget | None = None, manager: JobManager | None = None) -> None:
         super().__init__(parent)
@@ -93,6 +94,10 @@ class JobsPanel(QWidget):
 
         self.stop_button = QPushButton("Stop", self)
         self.stop_button.setToolTip("Stop the selected job (terminates pw.x and its MPI ranks)")
+        self.resume_button = QPushButton("Resume", self)
+        self.resume_button.setToolTip(
+            "Run the steps that did not finish; ph.x continues where it stopped"
+        )
         self.monitor_button = QPushButton("Monitor", self)
         self.monitor_button.setToolTip("Open the selected job's live monitor: plots and tables")
         self.open_button = QPushButton("Open Folder", self)
@@ -118,6 +123,7 @@ class JobsPanel(QWidget):
         left_layout.addWidget(self.table, 1)
         buttons = QHBoxLayout()
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.resume_button)
         buttons.addWidget(self.monitor_button)
         buttons.addWidget(self.open_button)
         buttons.addWidget(self.connect_button)
@@ -140,6 +146,7 @@ class JobsPanel(QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
         self.stop_button.clicked.connect(self.stop_selected)
+        self.resume_button.clicked.connect(self.resume_selected)
         self.open_button.clicked.connect(self.open_selected)
         self.monitor_button.clicked.connect(self.monitor_selected)
         self.connect_button.clicked.connect(lambda: self._cluster_action("connect"))
@@ -232,6 +239,7 @@ class JobsPanel(QWidget):
     def _update_buttons(self) -> None:
         job = self.selected_job()
         self.stop_button.setEnabled(job is not None and not job.finished)
+        self.resume_button.setEnabled(job is not None and job.resumable)
         self.monitor_button.setEnabled(job is not None and job.status != "queued")
         self.open_button.setEnabled(job is not None and job.workdir.exists())
         remote = job is not None and job.remote is not None
@@ -257,6 +265,11 @@ class JobsPanel(QWidget):
         job = self.selected_job()
         if job is not None and self.manager is not None:
             self.manager.stop(job)
+
+    def resume_selected(self) -> None:
+        job = self.selected_job()
+        if job is not None and job.resumable:
+            self.resume_requested.emit(job)
 
     def monitor_selected(self) -> None:
         job = self.selected_job()

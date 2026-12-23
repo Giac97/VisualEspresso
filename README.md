@@ -83,7 +83,7 @@ pwgui build vacancy big.cif v.cif --site 1   # --list: inequivalent sites; also 
 pwgui search --elements Pt --nelements 1     # Materials Project, Alexandria, COD (OPTIMADE)
 pwgui search --provider mp --get mp-126 -o pt.cif   # fetch one entry
 pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands, DOS and PDOS
-pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`
+pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`, `workflow resume`
 pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order
 pwgui run al.cif --study convergence|eos|elastic   # scans: cutoffs and k, E(V), elastic constants
 pwgui run si.cif --properties wannier,optics,transport   # codes beyond pw.x (see below)

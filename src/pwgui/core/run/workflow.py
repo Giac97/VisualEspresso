@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shutil
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from typing import Any, Literal
 
 from pwgui.config import Config
 from pwgui.core.codes.registry import program as program_rules
-from pwgui.core.qe.pw_input import DEFAULT_OUTDIR
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.run.jobfile import (
     CANCEL_FILE,
@@ -41,6 +42,7 @@ from pwgui.core.run.jobfile import (
     final_state,
     host_name,
     now,
+    process_alive,
     write_job,
 )
 from pwgui.core.run.local import (
@@ -53,6 +55,7 @@ from pwgui.core.run.local import (
     collect,
     run_environment,
     run_result,
+    spec_from_dict,
     start_supervisor,
     xml_path_for,
 )
@@ -65,6 +68,19 @@ STEPS_DIR = "steps"
 StepState = Literal["pending", "running", "done", "failed", "cancelled", "timeout", "skipped"]
 #: files a copied outdir leaves out: wavefunctions and mixing history (decision D3)
 _NOT_COPIED = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*")
+
+
+#: what a job record says about its processes: gone when it is resumed
+_PROCESS_KEYS = (
+    "pid",
+    "pgid",
+    "pw_start",
+    "supervisor_pid",
+    "supervisor_start",
+    "started",
+    "finished",
+    "error",
+)
 
 
 def step_spec(step: Step, spec: RunSpec) -> RunSpec:
@@ -154,6 +170,95 @@ def submit_workflow(
     return WorkflowJob(workdir, start_supervisor(workdir, run_environment(cfg, spec)))
 
 
+def earlier_outputs(output: Path) -> list[Path]:
+    """The outputs a step wrote before it was resumed (``ph.1.out``, ``ph.2.out``), oldest
+    first."""
+    found = []
+    for path in output.parent.glob(f"{output.stem}.*{output.suffix}"):
+        number = path.name[len(output.stem) + 1 : -len(output.suffix)]
+        if number.isdigit():
+            found.append((int(number), path))
+    return [path for _, path in sorted(found)]
+
+
+def plan_resume(
+    job: WorkflowJob, timeout_s: float | None = None
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """What resuming ``job`` changes: the new job record, and the outputs to rename first (paths
+    relative to the job directory), so the earlier attempt's output is kept. Finished steps stay;
+    the others run again. Changes nothing itself.
+
+    Raises RunError when the workflow still runs or has nothing left to do."""
+    state = job.status()
+    if state not in FINAL_STATES:
+        raise RunError(f"The workflow in {job.workdir} is still {state}: stop it first.")
+    record = json.loads(json.dumps(job.info()))
+    entries: dict[str, dict[str, Any]] = record.get("steps", {})
+    unfinished = [n for n in record.get("order", []) if entries[n].get("state") != "done"]
+    if not unfinished:
+        raise RunError(f"Every step of the workflow in {job.workdir} has finished.")
+    attempt = int(record.get("resumes", 0)) + 1
+    renames = []
+    for name in unfinished:
+        entry = entries[name]
+        if entry.get("started") is not None:
+            entry["resumed"] = True  # the supervisor clears what the failed attempt left
+        stem = str(entry.get("program", "pw.x")).removesuffix(".x")
+        for suffix in (".out", ".err"):
+            if (job.step_dir(name) / f"{stem}{suffix}").exists():
+                base = f"{STEPS_DIR}/{name}/{stem}"
+                renames.append((f"{base}{suffix}", f"{base}.{attempt}{suffix}"))
+        for key in ("started", "finished", "returncode", "error"):
+            entry.pop(key, None)
+        entry["state"] = "pending"
+    for key in _PROCESS_KEYS:
+        record.pop(key, None)
+    record.update(state="submitted", current=None, submitted=now(), resumes=attempt)
+    if timeout_s is not None:
+        record["timeout_s"] = timeout_s
+    return record, renames
+
+
+def resume_workflow(workdir: Path, cfg: Config, timeout_s: float | None = None) -> WorkflowJob:
+    """Continue a stopped, failed or interrupted workflow in its directory: finished steps are
+    kept, the others run again with the same settings (``timeout_s`` replaces the time limit).
+    ph.x continues from the representations it finished; other programs start their step anew.
+    A cluster job is submitted again (its connection must be open)."""
+    workdir = Path(workdir).resolve()
+    job = attach_workflow(workdir)
+    if job is None:
+        raise RunError(f"No workflow job in {workdir}: its files were moved or deleted.")
+    from pwgui.core.remote.jobs import RemoteWorkflowJob, resume_remote
+
+    if isinstance(job, RemoteWorkflowJob):
+        return resume_remote(job, timeout_s)
+    info = job.info()
+    if info.get("host") not in (None, host_name()):
+        raise RunError(f"The workflow in {workdir} ran on {info['host']}: resume it there.")
+    record, renames = plan_resume(job, timeout_s)
+    if process_alive(info.get("pid"), info.get("pw_start")):
+        raise RunError(
+            f"A program of the workflow in {workdir} still runs (process {info['pid']}) although "
+            "its supervisor stopped: cancel the job first."
+        )
+    spec = spec_from_dict(record)
+    for step in job.workflow().steps:
+        entry = record["steps"][step.name]
+        if entry["state"] != "done":  # programs may have moved or been installed since
+            entry["command"] = [
+                str(c)
+                for c in build_command(
+                    cfg, step.program, step_spec(step, spec), step.input_name, step.arguments
+                )
+            ]
+    record["serial_fallback"] = spec.nprocs > 1 and not cfg.mpirun
+    for old, new in renames:
+        os.replace(workdir / old, workdir / new)
+    (workdir / CANCEL_FILE).unlink(missing_ok=True)
+    write_job(workdir, record)
+    return WorkflowJob(workdir, start_supervisor(workdir, run_environment(cfg, spec)))
+
+
 @dataclass(frozen=True)
 class StepInfo:
     """A step of a running or finished workflow, as its job file records it."""
@@ -237,6 +342,21 @@ class WorkflowJob(LocalJob):
         if tail is None:
             tail = self._step_tails[name] = OutputTail(self.step_output_path(name))
         return tail.read()
+
+    def ph_progress(self) -> str:
+        """How far the running ph.x step got (empty when none runs). Reads its whole output."""
+        from pwgui.core.qe.phonon import PhOutParser
+
+        current = self.current_step()
+        if current is None or self.info()["steps"][current].get("program") != "ph.x":
+            return ""
+        output = self.step_output_path(current)
+        parser = PhOutParser()
+        for path in (*earlier_outputs(output), output):
+            if path.exists():
+                for line in path.read_text(errors="replace").splitlines():
+                    parser.feed(line)
+        return parser.progress.text() if parser.progress is not None else ""
 
     def flush_step_output(self, name: str) -> list[str]:
         """A step's last line if its output does not end with a newline (once it finished)."""
@@ -366,6 +486,7 @@ def supervise_workflow(
     workdir: Path, job: dict[str, Any], stopping: list[str], deadline: float | None
 ) -> int:
     """Run every step of the workflow in ``workdir`` (called by the supervisor process)."""
+    from pwgui.core.qe import phonon
     from pwgui.core.qe.results import read_pw_xml
     from pwgui.core.run.supervisor import execute
     from pwgui.core.workflow.analysis import read_fermi
@@ -386,8 +507,35 @@ def supervise_workflow(
     fermi: dict[str, float] = {}  # SCF steps' Fermi energies (eV), for Wannier90 steps
     wants_fermi = any(s.kind == "w90" for s in workflow.steps)
     stop: str | None = None  # cancelled / timeout: the rest is not run
+
+    def remember(step: Step, calc: PwCalculation | None) -> None:
+        """What later steps need of a finished one: its final structure and Fermi energy."""
+        entry, stepdir = steps[step.name], workdir / STEPS_DIR / step.name
+        if any(c.kind in ("scf", "variant") for c in workflow.children(step.name)):
+            try:
+                if calc is None:
+                    raise RunError("no calculation")
+                xml = xml_path_for(calc, stepdir)
+                structures[step.name] = read_pw_xml(xml, pbc=calc.structure.pbc).structure
+            except (OSError, PwguiError) as exc:
+                entry.update(state="failed", error=f"Cannot read the final structure: {exc}")
+        if wants_fermi and entry["state"] == "done" and step.kind in ("pw", "scf"):
+            try:
+                if calc is not None:
+                    level = read_fermi(xml_path_for(calc, stepdir))
+                    if level is not None:
+                        fermi[step.name] = level
+            except (OSError, PwguiError):
+                pass  # the Wannier90 steps then say the Fermi energy is missing
+
     for step in workflow.steps:
         entry = steps[step.name]
+        if entry["state"] == "done":  # a resumed workflow
+            try:
+                remember(step, render_step(workflow, step.name, structures, fermi).calculation)
+            except PwguiError as exc:
+                entry.update(state="failed", error=f"Cannot read the finished step: {exc}")
+            continue
         if stop is None and (stopping or (workdir / CANCEL_FILE).exists()):
             # SIGTERM writes a cancel file (or records "cancelled"); SIGUSR1 records "timeout".
             stop = stopping[0] if stopping else "cancelled"
@@ -419,6 +567,12 @@ def supervise_workflow(
                 copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
             for source, filename in rendered.copy_files:
                 shutil.copy2(workdir / STEPS_DIR / source / filename, stepdir / filename)
+            if entry.get("resumed"):
+                for pattern in program_rules(step.program).fail_files:
+                    for stale in stepdir.glob(pattern):  # or the step would look failed again
+                        stale.unlink()
+            if rendered.recovers is not None:
+                phonon.clear_restart_files(stepdir / rendered.recovers)
             (stepdir / step.input_name).write_text(rendered.text)
             if rendered.kpath is not None:
                 (stepdir / KPATH_FILE).write_text(json.dumps(rendered.kpath.to_dict()) + "\n")
@@ -467,26 +621,8 @@ def supervise_workflow(
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped
-        if state == "done" and any(
-            c.kind in ("scf", "variant") for c in workflow.children(step.name)
-        ):
-            calc = rendered.calculation
-            try:
-                if calc is None:
-                    raise RunError("no calculation")
-                xml = xml_path_for(calc, stepdir)
-                structures[step.name] = read_pw_xml(xml, pbc=calc.structure.pbc).structure
-            except (OSError, PwguiError) as exc:
-                entry.update(state="failed", error=f"Cannot read the final structure: {exc}")
-        if state == "done" and wants_fermi and step.kind in ("pw", "scf"):
-            calc = rendered.calculation
-            try:
-                if calc is not None:
-                    level = read_fermi(xml_path_for(calc, stepdir))
-                    if level is not None:
-                        fermi[step.name] = level
-            except (OSError, PwguiError):
-                pass  # the Wannier90 steps then say the Fermi energy is missing
+        if state == "done":
+            remember(step, rendered.calculation)
         write_job(workdir, job)
     states = {e["state"] for e in steps.values()}
     overall: JobState
@@ -513,6 +649,9 @@ __all__ = [
     "attach_workflow",
     "check_workflow",
     "copy_outdir",
+    "earlier_outputs",
+    "plan_resume",
+    "resume_workflow",
     "step_spec",
     "submit_workflow",
     "supervise_workflow",

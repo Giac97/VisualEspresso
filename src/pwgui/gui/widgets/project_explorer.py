@@ -146,6 +146,7 @@ class ProjectExplorer(QWidget):
     #: Emitted with the workflow id when a workflow is activated, and for its work directory.
     workflow_activated = Signal(str)
     workflow_workdir_requested = Signal(str)
+    workflow_resume_requested = Signal(str)
     #: Emitted with ("structure" | "calculation" | "workflow", id) for Rename… and Delete…
     rename_requested = Signal(str, str)
     delete_requested = Signal(str, str)
@@ -386,6 +387,12 @@ class ProjectExplorer(QWidget):
         menu.addAction(
             "Open Work Directory", lambda: self.workflow_workdir_requested.emit(workflow_id)
         )
+        item = self.find_item("workflow", workflow_id)
+        if item is not None and item.data(STATUS_ROLE) in ("failed", "cancelled"):
+            resume = menu.addAction(
+                "Resume", lambda: self.workflow_resume_requested.emit(workflow_id)
+            )
+            resume.setToolTip("Run the steps that did not finish; ph.x continues where it stopped")
         menu.addSeparator()
         menu.addAction("Rename…", lambda: self.rename_requested.emit("workflow", workflow_id))
         self._delete_workflow_action(menu, workflow_id, "Delete…")

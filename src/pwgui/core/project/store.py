@@ -21,7 +21,7 @@ import logging
 import shutil
 import sqlite3
 import uuid as _uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -935,23 +935,30 @@ class Project:
                 )
 
     def mark_workflow_submitted(
-        self, workflow_id: str, spec: RunSpec, status: Literal["queued", "running"]
+        self,
+        workflow_id: str,
+        spec: RunSpec,
+        status: Literal["queued", "running"],
+        *,
+        keep: Collection[str] = (),
     ) -> None:
         """The workflow is queued or running (handed to a supervisor in its directory); its
-        steps are queued until they start."""
+        steps are queued until they start, except those to ``keep`` (finished before the
+        workflow is resumed)."""
         now = _now()
         with self._conn:
             cur = self._conn.execute(
                 "UPDATE workflows SET status = ?, submitted_at = COALESCE(submitted_at, ?), "
-                "job_json = ? WHERE id = ?",
+                "finished_at = NULL, job_json = ? WHERE id = ?",
                 (status, now, json.dumps({"spec": spec_to_dict(spec)}), workflow_id),
             )
             if cur.rowcount == 0:
                 raise ProjectError(f"No workflow {workflow_id} in project {self.name}.")
             self._conn.execute(
                 "UPDATE calculations SET status = 'queued', submitted_at = ?, "
-                "results_json = NULL, finished_at = NULL WHERE workflow_id = ?",
-                (now, workflow_id),
+                "results_json = NULL, finished_at = NULL WHERE workflow_id = ?"
+                f" AND step NOT IN ({', '.join('?' * len(keep))})",
+                (now, workflow_id, *keep),
             )
 
     def set_workflow_status(self, workflow_id: str, status: CalcStatus) -> None:

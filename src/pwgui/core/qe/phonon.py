@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -265,10 +266,48 @@ def _namelist(
     return "\n".join(lines) + "\n"
 
 
+def _saved(outdir: Path, prefix: str) -> Path:
+    """Where ph.x keeps what it finished: one file per q-point and representation."""
+    return outdir / "_ph0" / f"{prefix}.phsave"
+
+
+def can_recover(outdir: Path, prefix: str) -> bool:
+    """Whether an earlier ph.x left finished work in ``outdir`` that ``recover`` can use. A file
+    cut off when the run was killed must not stop the next one: then it starts anew."""
+    saved = _saved(outdir, prefix)
+    if not (saved / "control_ph.xml").is_file() or not (saved / "status_run.xml").is_file():
+        return False
+    return all(_complete_xml(f) for f in saved.glob("*.xml") if not f.name.startswith("dynmat."))
+
+
+def _complete_xml(path: Path) -> bool:
+    try:
+        ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError):
+        return False
+    return True
+
+
+def clear_restart_files(outdir: Path) -> None:
+    """Prepare ``outdir`` for ``recover``: drop the half-done representation (ph.x's
+    ``*.recover*``, tied to the number of processes and perhaps cut off) and unreadable
+    ``dynmat`` files. ph.x computes those representations again."""
+    for path in (outdir / "_ph0").glob("*.recover*"):
+        path.unlink()
+    for path in (outdir / "_ph0").glob("*.phsave/dynmat.*.xml"):
+        if not _complete_xml(path):
+            path.unlink()
+
+
 def ph_text(
-    scf: PwCalculation, post: PostOptions, outdir: str, extra: Mapping[str, Any] | None = None
+    scf: PwCalculation,
+    post: PostOptions,
+    outdir: str,
+    extra: Mapping[str, Any] | None = None,
+    recover: bool = False,
 ) -> str:
-    """``ph.in``: a title line, then ``&INPUTPH``. ε∞ and Z* need no flag (see above)."""
+    """``ph.in``: a title line, then ``&INPUTPH``. ε∞ and Z* need no flag (see above).
+    ``recover`` continues an interrupted run."""
     nq = q_mesh(scf.structure, post)
     managed = {
         "prefix": _prefix(scf),
@@ -279,8 +318,64 @@ def ph_text(
         "nq2": nq[1],
         "nq3": nq[2],
     }
+    if recover:
+        managed["recover"] = True
     title = f"Phonons on a {nq[0]}x{nq[1]}x{nq[2]} q-mesh\n"
     return title + _namelist("INPUTPH", managed, {"tr2_ph": float(post.phonon_tr2)}, extra or {})
+
+
+@dataclass(frozen=True)
+class PhProgress:
+    """How far ph.x got: the q-point and representation it works on (1-based)."""
+
+    q: int
+    n_q: int | None  # None: the list of q-points was not seen
+    irrep: int | None = None  # None: before the first representation (bands, electric field)
+    n_irreps: int | None = None
+
+    def text(self) -> str:
+        out = f"q-point {self.q}" + (f" of {self.n_q}" if self.n_q else "")
+        if self.irrep is not None:
+            out += f", representation {self.irrep}"
+            out += f" of {self.n_irreps}" if self.n_irreps else ""
+        return out
+
+
+class PhOutParser:
+    """Follow ``ph.out`` line by line. A resumed ph.x does not list the q-points again and may
+    skip finished ones, so feed the earlier attempts' output first."""
+
+    _COUNT = re.compile(r"^\s*\(\s*(\d+)\s*q-points\):")
+    _POINT = re.compile(r"^\s*(\d+)((?:\s+-?\d+\.\d{9}){3})\s*$")
+    _Q = re.compile(r"^\s*Calculation of q =((?:\s*-?\d+\.\d+){3})")
+    _IRREPS = re.compile(r"^\s*There are\s+(\d+)\s+irreducible representations")
+    _IRREP = re.compile(r"^\s*Representation #\s*(\d+)\s+modes? #")
+
+    def __init__(self) -> None:
+        self.progress: PhProgress | None = None
+        self._n_q: int | None = None
+        self._points: dict[int, tuple[float, ...]] = {}
+
+    def feed(self, line: str) -> None:
+        if m := self._COUNT.match(line):
+            self._n_q = int(m[1])
+        elif self._n_q and self.progress is None and (m := self._POINT.match(line)):
+            self._points[int(m[1])] = tuple(float(x) for x in m[2].split())
+        elif m := self._Q.match(line):
+            q = tuple(float(x) for x in re.findall(r"-?\d+\.\d+", m[1]))
+            self.progress = PhProgress(self._index(q), self._n_q)
+        elif self.progress is None:
+            return
+        elif m := self._IRREPS.match(line):
+            self.progress = dataclasses.replace(self.progress, n_irreps=int(m[1]))
+        elif m := self._IRREP.match(line):
+            self.progress = dataclasses.replace(self.progress, irrep=int(m[1]))
+
+    def _index(self, q: tuple[float, ...]) -> int:
+        for i, point in self._points.items():
+            if all(abs(a - b) < 1e-5 for a, b in zip(q, point, strict=True)):
+                return i
+        return self.progress.q + 1 if self.progress is not None else 1
 
 
 def q2r_text(

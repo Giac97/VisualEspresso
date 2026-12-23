@@ -94,6 +94,57 @@ def test_cancelled_workflow(qtbot, window, tmp_path, monkeypatch) -> None:
     )
 
 
+def test_resume_from_the_jobs_panel_and_the_project_tree(
+    qtbot, window, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "bands")
+    window.new_project(tmp_path / "Study")
+    job = window.submit_workflow(si_workflow(window), RunSpec(), "Si props")
+    qtbot.waitUntil(lambda: job.step == "bands", timeout=15000)
+    assert not window.jobs.resume_button.isEnabled()
+    window.job_manager.stop(job)
+    (record,) = window.project.list_workflows()
+    project = window.project
+    qtbot.waitUntil(lambda: project.get_workflow(record.id).status == "cancelled", timeout=15000)
+    assert window.jobs.resume_button.isEnabled()
+
+    window.jobs.resume_button.click()  # still held: stop it a second time
+    qtbot.waitUntil(lambda: len(window.job_manager.jobs) == 2, timeout=10000)
+    second = window.job_manager.jobs[-1]
+    statuses = {c.step: c.status for c in project.workflow_steps(record.id)}
+    assert statuses["scf"] == "finished"  # kept
+    assert statuses["nscf"] == "queued"
+    assert project.get_workflow(record.id).status == "running"
+    qtbot.waitUntil(lambda: second.step == "bands", timeout=15000)
+    window.job_manager.stop(second)
+    qtbot.waitUntil(lambda: project.get_workflow(record.id).status == "cancelled", timeout=15000)
+
+    monkeypatch.delenv("PWGUI_FAKE_HOLD")
+    menu = window.explorer.workflow_menu(record.id)
+    next(a for a in menu.actions() if a.text() == "Resume").trigger()
+    qtbot.waitUntil(lambda: len(window.job_manager.jobs) == 3, timeout=10000)
+    third = window.job_manager.jobs[-1]
+    qtbot.waitUntil(lambda: third.finished, timeout=30000)
+    assert third.status == "done", third.message
+    qtbot.waitUntil(lambda: project.get_workflow(record.id).status == "finished", timeout=5000)
+    assert {c.status for c in project.workflow_steps(record.id)} == {"finished"}
+    menu = window.explorer.workflow_menu(record.id)
+    assert "Resume" not in [a.text() for a in menu.actions()]
+    assert not window.jobs.resume_button.isEnabled()
+
+
+def test_the_message_says_how_far_ph_got(qtbot, window, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_HOLD", "ph.x")
+    doc = window.open_example("Si (diamond)")
+    pseudos = {"Si": window.pseudo_library().choose("Si")}
+    calc = build_pw(doc.structure, pseudos, CalcOptions(occupations="fixed"))
+    job = window.submit_workflow(plan_workflow(calc, ["phonons"]), RunSpec(), "Si ph")
+    text = "step 2 of 5: ph (ph.x), q-point 1 of 3, representation 2 of 2"
+    qtbot.waitUntil(lambda: job.message == text, timeout=15000)
+    window.job_manager.stop(job)
+    qtbot.waitUntil(lambda: job.finished, timeout=15000)
+
+
 def test_running_workflow_is_picked_up_when_the_project_reopens(
     qtbot, window, tmp_path, monkeypatch
 ) -> None:

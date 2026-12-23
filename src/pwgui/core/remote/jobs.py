@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import shutil
+import tempfile
 import time
 import uuid
 from collections.abc import Mapping
@@ -47,6 +48,7 @@ from pwgui.core.remote.slurm import (
     SlurmQuery,
     SlurmStatus,
     batch_script,
+    format_slurm_time,
     lookup_status,
     map_slurm_state,
     parse_sbatch,
@@ -74,7 +76,7 @@ from pwgui.core.run.local import (
     RunSpec,
     xml_path_for,
 )
-from pwgui.core.run.workflow import STEPS_DIR, WORKFLOW_FILE, WorkflowJob
+from pwgui.core.run.workflow import STEPS_DIR, WORKFLOW_FILE, WorkflowJob, plan_resume
 from pwgui.core.workflow.model import Workflow
 from pwgui.errors import PwguiError, RemoteError, ValidationError
 
@@ -506,6 +508,65 @@ def submit_remote(
     )
     write_remote(workdir_path, remote)
     return remote
+
+
+def resume_remote(
+    job: RemoteWorkflowJob, timeout_s: float | None = None, *, digest: str | None = None
+) -> RemoteWorkflowJob:
+    """Submit a stopped remote workflow again in its directory on the cluster
+    (:func:`~pwgui.core.run.workflow.plan_resume`), with its batch script. The scratch files that
+    ph.x continues from are still there. The connection must be open."""
+    record, renames = plan_resume(job, timeout_s)
+    for entry in record["steps"].values():
+        if entry["state"] != "done":
+            entry.pop("command", None)  # built on the compute node again
+    package_digest = digest or package_hash()
+    connection, workdir = job.connection, job.workdir
+    _ensure_runtime(connection, job.profile, package_digest)
+    script_path = workdir / job.submission.script
+    try:
+        # the job may have been submitted by an older PWGui, which cannot resume
+        script = re.sub(r"\b[0-9a-f]{64}\b", package_digest, script_path.read_text("utf-8"))
+    except OSError as exc:
+        raise RemoteError(f"Cannot read {script_path}: {exc.strerror or exc}.") from None
+    if timeout_s is not None:
+        limit = f"#SBATCH --time={format_slurm_time(timeout_s)}"
+        script = re.sub(r"(?m)^#SBATCH --time=.*$", limit, script)
+    remote = job.submission.remote_dir.rstrip("/")
+    moves = "".join(
+        f"if [ -e {shlex.quote(old)} ]; then mv -f {shlex.quote(old)} {shlex.quote(new)}; fi; "
+        for old, new in renames
+    )
+    connection.run(
+        f"cd {shlex.quote(remote)} && test -f {JOB_FILE} && {{ rm -f {CANCEL_FILE}; {moves}}}",
+        timeout_s=SUBMIT_TIMEOUT_S,
+    ).check(f"preparing {remote} on {job.profile.host} (was it deleted?)")
+    with tempfile.TemporaryDirectory(prefix="pwgui-resume-") as tmp:
+        staged = Path(tmp)
+        write_job(staged, record)
+        (staged / job.submission.script).write_text(script, encoding="utf-8")
+        for name in (JOB_FILE, job.submission.script):
+            connection.put(staged / name, f"{remote}/{name}")
+    result = connection.run(
+        f"cd {shlex.quote(remote)} && {shlex.join(sbatch_command(job.submission.script))}",
+        timeout_s=SUBMIT_TIMEOUT_S,
+    ).check(f"sbatch on {job.profile.host}")
+    submitted = parse_sbatch(result.stdout)
+    # Slurm has it: the mirror follows
+    for old, new in renames:
+        if (workdir / old).exists():
+            os.replace(workdir / old, workdir / new)
+    script_path.write_text(script, encoding="utf-8")
+    write_job(workdir, record)
+    submission = dataclasses.replace(
+        job.submission,
+        job_id=submitted.job_id,
+        cluster=submitted.cluster,
+        submitted=float(record["submitted"]),
+        complete=False,
+    )
+    write_remote(workdir, submission)
+    return RemoteWorkflowJob(workdir, submission, profile=job.profile, connection=connection)
 
 
 # ---------------------------------------------------------------------- WP4: mirror, poll, fetch

@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1 (phonons) done, the rest proposed
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1 (phonons) and WP2 (resume) done, NEB, Environ, Yambo and EPW to come
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -28,7 +28,7 @@ pip install -e ".[dev,gui,builders]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|cancel` a remote mirror
-pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel`
+pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel|resume`
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
@@ -245,6 +245,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   q-point, or the next if the previous is Γ: `dispersion_points` lists Γ twice inside a segment.
 - Frequencies are in cm⁻¹ (imaginary < 0), read from `.modes` (6 decimals; `.freq` has 4).
   `zasr` and `asr` are the same rule. No free energy when > 1 % of the modes are imaginary.
+- **Resuming** (`resume_workflow`, `resume_remote`, M6 WP2): only `plan_resume` changes a job
+  record; steps in state `done` never run again. ph.x recovers from `_ph0/<prefix>.phsave`
+  (`can_recover`), always without its `*.recover*` files. A resumed ph.x prints no q-point list:
+  `PhOutParser` needs the earlier outputs (`earlier_outputs`) first.
 - An unconverged ph.x leaves no `CRASH`: `diagnose_post` reads `ph.out`.
 - GUI document `gui/documents/phonons.py`: tests read `band_plot`, `dos_plot`, `thermo_plot`.
 

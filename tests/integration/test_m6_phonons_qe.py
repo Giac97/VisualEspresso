@@ -5,6 +5,7 @@ are checked against physics (Si's optical mode, stability, 3 modes per atom), no
 
 import os
 import shutil
+import time
 from pathlib import Path
 
 import numpy as np
@@ -15,8 +16,9 @@ from pwgui.config import Config
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.local import RunSpec
-from pwgui.core.run.workflow import check_workflow, submit_workflow
+from pwgui.core.run.workflow import check_workflow, resume_workflow, submit_workflow
 from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.phonon_data import load_phonons
 from pwgui.core.workflow.recipes import plan_workflow
 
@@ -24,7 +26,7 @@ pytestmark = pytest.mark.qe
 SI = "Si.pz-vbc.UPF"
 
 
-def test_si_phonons(tmp_path) -> None:
+def si_run() -> tuple[Workflow, Config, RunSpec]:
     missing = [p for p in ("pw.x", "ph.x", "q2r.x", "matdyn.x") if shutil.which(p) is None]
     directory = os.environ.get("PWGUI_TEST_PSEUDO_DIR")
     if missing or not directory or not (Path(directory) / SI).is_file():
@@ -44,7 +46,12 @@ def test_si_phonons(tmp_path) -> None:
     pw = shutil.which("pw.x")
     assert pw is not None
     cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=mpirun)
-    job = submit_workflow(wf, tmp_path / "wf", cfg, RunSpec(nprocs=2 if mpirun else 1))
+    return wf, cfg, RunSpec(nprocs=2 if mpirun else 1)
+
+
+def test_si_phonons(tmp_path) -> None:
+    wf, cfg, spec = si_run()
+    job = submit_workflow(wf, tmp_path / "wf", cfg, spec)
     assert job.wait(timeout_s=800) == "done"
     _, check = check_workflow(tmp_path / "wf")
     assert check is not None
@@ -58,3 +65,29 @@ def test_si_phonons(tmp_path) -> None:
     assert not data.dispersion.imaginary
     assert data.thermo is not None
     assert data.thermo.zero_point / 2 == pytest.approx(0.062, abs=0.003)
+
+
+def test_an_interrupted_ph_run_is_resumed(tmp_path) -> None:
+    """Stopped in the second q-point (M6 WP2): the first is not computed again, and the result is
+    that of an uninterrupted run."""
+    wf, cfg, spec = si_run()
+    job = submit_workflow(wf, tmp_path / "wf", cfg, spec)
+    deadline = time.monotonic() + 400
+    while not job.ph_progress().startswith("q-point 2 of 3, representation 2"):
+        assert not job.finished, job.step_states()
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    job.cancel()
+    assert job.wait(timeout_s=30) == "cancelled"
+    again = resume_workflow(tmp_path / "wf", cfg)
+    assert again.wait(timeout_s=800) == "done"
+    out = (tmp_path / "wf" / "steps" / "ph" / "ph.out").read_text()
+    assert "Done" in out  # representations of the first attempt
+    # ph.x may pass by the first q-point again, but iterates only from the second on
+    before = out.partition("Calculation of q =   -")[0]
+    assert "iter #" not in before
+    check_workflow(tmp_path / "wf")
+    data = load_phonons(tmp_path / "wf")
+    assert data.dispersion is not None
+    assert data.dispersion.frequencies_cm1[0][3:] == pytest.approx(np.full(3, 518.0), abs=15)
+    assert data.dispersion.epsilon is not None  # from the first attempt's tensors

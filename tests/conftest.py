@@ -242,6 +242,26 @@ echo "     JOB DONE."
 while [ "$#" -gt 0 ] && [ "$1" != "-in" ]; do shift; done
 input="$2"
 test -f "$input" || {{ echo "no input $input" >&2; exit 3; }}
+if [ "$prog" = ph.x ]; then
+  # what a real ph.x leaves when it is stopped at the first of three q-points
+  saved=$(sed -n "s/^ *outdir *= *'\\(.*\\)'.*/\\1/p" "$input")/_ph0/pwgui.phsave
+  if grep -q "recover = .true." "$input"; then
+    test -f "$saved/status_run.xml" || {{ echo "nothing to recover" >&2; exit 5; }}
+    ls "$saved/.." | grep -q recover && {{ echo "stale restart file" >&2; exit 6; }}
+  else
+    printf '     (   3 q-points):\n       N         xq(1)         xq(2)         xq(3)\n'
+    printf '       1   0.000000000   0.000000000   0.000000000\n'
+    printf '       2  -0.353553391  -0.353553391   0.353553391\n'
+    printf '       3  -0.707106781   0.000000000   0.000000000\n'
+    printf '     Calculation of q =    0.0000000   0.0000000   0.0000000\n'
+    printf '     There are    2 irreducible representations\n'
+    printf '     Representation #   2 modes #   4   5   6\n'
+    mkdir -p "$saved"
+    for f in control_ph status_run patterns.1 dynmat.1.1; do echo "<a/>" > "$saved/$f.xml"; done
+    printf '<a' > "$saved/dynmat.1.2.xml"
+    touch "$saved/../pwgui.recover1"
+  fi
+fi
 if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then echo "     Error in routine fake (1):" > CRASH; exit 1; fi
 if [ "$prog" = pw2wannier90.x ]; then touch pwgui.mmn pwgui.amn pwgui.eig; fi

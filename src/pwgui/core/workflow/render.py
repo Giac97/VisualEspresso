@@ -24,7 +24,7 @@ from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_paramet
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
 from pwgui.core.qe.post import WANNIER_SEEDNAME, NamelistInput, work_function_issues
-from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
@@ -58,6 +58,8 @@ class RenderedStep:
     provisional: bool = False
     #: (step, file name): files of earlier steps copied into this step's directory first
     copy_files: tuple[tuple[str, str], ...] = ()
+    #: ph.x continues the unfinished run in this outdir (relative to the step's directory)
+    recovers: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -332,11 +334,16 @@ class _Renderer:
         above = posixpath.join("..", str(step.parent))
         extra = step.options.get("parameters")
         path: KPath | None = None
+        recovers: str | None = None
         try:
             if step.kind == "ph":
                 outdir = str(scf.get("control", "outdir", DEFAULT_OUTDIR))
                 where = posixpath.normpath(posixpath.join(above, outdir))
-                text = phonon.ph_text(scf, post, where, extra)
+                if self.steps_dir is not None:
+                    prefix = str(scf.get("control", "prefix", DEFAULT_PREFIX))
+                    if phonon.can_recover(self.steps_dir / step.name / where, prefix):
+                        recovers = where
+                text = phonon.ph_text(scf, post, where, extra, recover=recovers is not None)
             elif step.kind == "q2r":
                 text = phonon.q2r_text(scf, post, above, extra)
             elif step.options.get("dos"):
@@ -350,7 +357,7 @@ class _Renderer:
         except phonon.PhononError as exc:
             issue = Issue("error", "phonon.managed", str(exc), "phonon")
             return RenderedStep(step, None, (*issues, issue), None)
-        return RenderedStep(step, text, tuple(issues), None, kpath=path)
+        return RenderedStep(step, text, tuple(issues), None, kpath=path, recovers=recovers)
 
     def _wannier_nscf(self, step: Step) -> Step:
         """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""

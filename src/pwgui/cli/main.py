@@ -394,14 +394,22 @@ def build_parser() -> argparse.ArgumentParser:
         )
         jcmd.add_argument("--project", type=Path, help="project of the calculation")
 
-    wf = sub.add_parser("workflow", help="show or cancel a workflow (`run --properties`)")
+    wf = sub.add_parser("workflow", help="show, cancel or resume a workflow (`run --properties`)")
     wsub = wf.add_subparsers(dest="action", metavar="ACTION", required=True)
-    for action, text in (("show", "each step's state"), ("cancel", "stop a running workflow")):
+    for action, text in (
+        ("show", "each step's state"),
+        ("cancel", "stop a running workflow"),
+        ("resume", "run the steps that did not finish (ph.x continues where it stopped)"),
+    ):
         w = wsub.add_parser(action, help=text)
         w.add_argument(
             "target", help="workflow directory, or with --project a workflow id (prefix)"
         )
         w.add_argument("--project", type=Path, help="project of the workflow")
+        if action == "resume":
+            w.add_argument("--timeout", type=float, help="new time limit in seconds")
+            w.add_argument("--detach", action="store_true", help="start it and return at once")
+            w.add_argument("-q", "--quiet", action="store_true", help="don't print step states")
 
     proj = sub.add_parser("project", help="create or inspect a project (.pwgui directory)")
     prsub = proj.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -1569,11 +1577,14 @@ def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2)
 def _print_steps(job: WorkflowJob) -> None:
     info = job.info()
     print(f"{info.get('name') or job.workdir.name}: workflow {job.status()}  ({job.workdir})")
+    progress = job.ph_progress()
     entries = info.get("steps", {})
     for name, state in job.step_states().items():
         entry = entries.get(name, {})
         result = job.step_result(name)
         detail = result.summary() if result is not None else entry.get("error", "")
+        if state == "running" and progress:
+            detail = progress
         print(f"  {name:<10} {entry.get('program', ''):<10} {state:<11} {detail}".rstrip())
 
 
@@ -1592,7 +1603,8 @@ def _record_workflow(project: Project, workflow_id: str) -> None:
 def _cmd_workflow(args: argparse.Namespace) -> int:
     from pwgui.core.project.store import Project
     from pwgui.core.remote.jobs import RemoteJob
-    from pwgui.core.run.workflow import attach_workflow
+    from pwgui.core.run.local import spec_from_dict
+    from pwgui.core.run.workflow import attach_workflow, resume_workflow
 
     project = Project.open(args.project) if args.project is not None else None
     try:
@@ -1607,7 +1619,17 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
             print(f"error: no workflow in {workdir}.", file=sys.stderr)
             return 1
         _connect_remote(job)
-        if args.action == "cancel":
+        if args.action == "resume":
+            kept = [n for n, s in job.step_states().items() if s == "done"]
+            job = resume_workflow(workdir, Config.load(), args.timeout)
+            if project is not None and workflow_id is not None:
+                spec = spec_from_dict(job.info())
+                project.mark_workflow_submitted(workflow_id, spec, "running", keep=kept)
+            print(f"{workdir}: resumed after {len(kept)} finished steps")
+            if args.detach:
+                return 0
+            _follow_workflow(job, quiet=args.quiet)
+        elif args.action == "cancel":
             if job.finished:
                 print(f"{workdir}: already {job.status()}")
             else:
@@ -1622,9 +1644,9 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
                 job.sync()
         if project is not None and workflow_id is not None:
             _record_workflow(project, workflow_id)
-        if args.action == "show":
+        if args.action != "cancel":
             _print_steps(job)
-        return 0
+        return int(args.action == "resume" and job.status() != "done")
     finally:
         if project is not None:
             project.close()
