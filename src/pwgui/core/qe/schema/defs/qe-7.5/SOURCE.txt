@@ -1,6 +1,6 @@
 Quantum ESPRESSO input definitions for QE 7.5
 Tag: qe-7.5
-Fetched: 2026-12-22
+Fetched: 2026-12-23
 License: GNU GPL (same as Quantum ESPRESSO); files are unmodified upstream copies.
 
 pw  INPUT_PW.def  sha256=3652c7782541781b436d77a14ff6626dca97d64c0381d75e792cd677abf8a1b7  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PW/Doc/INPUT_PW.def
@@ -11,3 +11,5 @@ dos  INPUT_DOS.def  sha256=f16145daf59283326f8db1f2e90795a8c28f836d394cd3718ba2a
 projwfc  INPUT_PROJWFC.def  sha256=530306dfd7dd52204cb88e9eb2bd7706b7c031f25bf5a44c28af6d681d5adc6d  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_PROJWFC.def
 hp  INPUT_HP.def  sha256=3dbe914a8dc69dd8a8d0b3481f168ecaf11dae3deadf918b2b25f6c2cb3fc7e7  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/HP/Doc/INPUT_HP.def
 pw2wannier90  INPUT_pw2wannier90.def  sha256=5e5da23d0c6a6a91dbaa332cd447f676d38c38d1d7ebaf0172a6bbf129350a3a  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PP/Doc/INPUT_pw2wannier90.def
+q2r  INPUT_Q2R.def  sha256=f4e75989352747c75346e26a75ea27a84c1562d67a9d060c69c63063b4d41e83  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_Q2R.def
+matdyn  INPUT_MATDYN.def  sha256=9b762b89624b9027b9d93bdd6ae380118991d51253479baa72cef4cccfe090d8  https://gitlab.com/QEF/q-e/-/raw/qe-7.5/PHonon/Doc/INPUT_MATDYN.def

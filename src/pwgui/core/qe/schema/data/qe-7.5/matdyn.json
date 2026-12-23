@@ -1,0 +1,477 @@
+{
+ "cards": [
+  {
+   "info": "if (readtau) atomic positions must be specified as follows:",
+   "items": [
+    {
+     "card": "AtomicPositionSpecs",
+     "condition": "readtau == .true.",
+     "info": "X, Y, Z atomic positions",
+     "kind": "card-item",
+     "name": "X",
+     "type": "REAL"
+    },
+    {
+     "card": "AtomicPositionSpecs",
+     "condition": "readtau == .true.",
+     "info": "X, Y, Z atomic positions",
+     "kind": "card-item",
+     "name": "Y",
+     "type": "REAL"
+    },
+    {
+     "card": "AtomicPositionSpecs",
+     "condition": "readtau == .true.",
+     "info": "X, Y, Z atomic positions",
+     "kind": "card-item",
+     "name": "Z",
+     "type": "REAL"
+    },
+    {
+     "card": "AtomicPositionSpecs",
+     "condition": "readtau == .true.",
+     "info": "index of the atomic type",
+     "kind": "card-item",
+     "name": "ityp",
+     "type": "INTEGER"
+    }
+   ],
+   "name": "AtomicPositionSpecs",
+   "nameless": true
+  },
+  {
+   "info": "if (q_in_band_form .and. .not.dos) q-points must be specified as follows:",
+   "items": [
+    {
+     "card": "qPointsSpecs",
+     "condition": "q_in_band_form == .true .and. dos == .false.",
+     "info": "number of q points",
+     "kind": "card-item",
+     "name": "nq",
+     "type": "INTEGER"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "q_in_band_form == .true .and. dos == .false.",
+     "info": "coordinates of the Q point",
+     "kind": "card-item",
+     "name": "q_x",
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "q_in_band_form == .true .and. dos == .false.",
+     "info": "coordinates of the Q point",
+     "kind": "card-item",
+     "name": "q_y",
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "q_in_band_form == .true .and. dos == .false.",
+     "info": "coordinates of the Q point",
+     "kind": "card-item",
+     "name": "q_z",
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "q_in_band_form == .true .and. dos == .false.",
+     "info": "The number of points between this point and the next.\n\nnptq is the number of points between this point\nand the next. These points are automatically\ngenerated. the q points are given in Cartesian\ncoordinates, 2pi/a units (a = lattice parameters)",
+     "kind": "card-item",
+     "name": "nptq",
+     "type": "INTEGER"
+    }
+   ],
+   "name": "qPointsSpecs",
+   "nameless": true
+  },
+  {
+   "items": [
+    {
+     "card": "qPointsSpecs",
+     "condition": "dos == .false.",
+     "info": "number of q points",
+     "kind": "card-item",
+     "name": "nq",
+     "type": "INTEGER"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "dos == .false.",
+     "info": "q-points in cartesian coordinates, 2pi/a units (a = lattice parameters)",
+     "kind": "card-item",
+     "name": "q_x",
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "dos == .false.",
+     "info": "q-points in cartesian coordinates, 2pi/a units (a = lattice parameters)",
+     "kind": "card-item",
+     "name": "q_y",
+     "type": "REAL"
+    },
+    {
+     "card": "qPointsSpecs",
+     "condition": "dos == .false.",
+     "info": "q-points in cartesian coordinates, 2pi/a units (a = lattice parameters)",
+     "kind": "card-item",
+     "name": "q_z",
+     "type": "REAL"
+    }
+   ],
+   "name": "qPointsSpecs",
+   "nameless": true
+  }
+ ],
+ "intro": "Purpose of matdyn.x:\n\nThis program calculates the phonon frequencies for a list of generic\nq vectors starting from the interatomic force constants generated\nfrom the dynamical matrices as written by DFPT phonon code through\nthe companion program q2r.x\n\nmatdyn.x can generate a supercell of the original cell for mass\napproximation calculation. If supercell data are not specified\nin input, the unit cell, lattice vectors, atom types and positions\nare read from the force constant file.\n\nInput data format: [ ] = it depends\n\nStructure of the input data:\n========================================================================\n\n&INPUT\n   ...specs of the namelist variables...\n/\n\n[ X(1)   Y(1)   Z(1)    ityp(1)\n  ...\n  X(nat) Y(nat) Z(nat)  ityp(nat) ]\n\n[ nq\n  q_x(1)  q_y(1)  q_x(1)   [ nptq(1) ]\n  ...\n  q_x(nq) q_y(nq) q_x(nq)  [ nptq(1) ] ]",
+ "namelists": [
+  {
+   "name": "INPUT",
+   "variables": [
+    {
+     "info": "File produced by q2r containing force constants (needed)\nIt is the same as in the input of q2r.x (+ the .xml extension\nif the dynamical matrices produced by ph.x were in xml\nformat). No default value: must be specified.",
+     "kind": "scalar",
+     "name": "flfrc",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "no",
+     "default_text": "'no'",
+     "kind": "scalar",
+     "name": "asr",
+     "namelist": "INPUT",
+     "options": [
+      {
+       "info": "no Acoustic Sum Rules imposed (default)",
+       "values": [
+        "no"
+       ]
+      },
+      {
+       "info": "previous implementation of the asr used\n(3 translational asr imposed by correction of\n the diagonal elements of the force constants matrix)",
+       "values": [
+        "simple"
+       ]
+      },
+      {
+       "info": "3 translational asr imposed by optimized\ncorrection of the force constants (projection)",
+       "values": [
+        "crystal"
+       ]
+      },
+      {
+       "info": "3 translational asr + 3 rotational asr + 15 Huang\nconditions for vanishing stress tensor, imposed by\noptimized correction of the force constants (projection).\nRemember to set write_lr = .true. to write long-range\nforce constants into file when running q2r and set read_lr = .true. when running matdyn in the case of\ninfrared-active solids. (See npj Comput Mater 8, 236 (2022))",
+       "values": [
+        "all"
+       ]
+      },
+      {
+       "info": "3 translational asr + 1 rotational asr imposed\nby optimized correction of the dyn. mat. (the\nrotation axis is the direction of periodicity; it\nwill work only if this axis considered is one of\nthe Cartesian axis).",
+       "values": [
+        "one-dim"
+       ]
+      },
+      {
+       "info": "3 translational asr + 3 rotational asr imposed\nby optimized correction of the dyn. mat.",
+       "values": [
+        "zero-dim"
+       ]
+      }
+     ],
+     "options_info": "Indicates the type of Acoustic Sum Rule imposed.\n\nAllowed values:\n\nNote that in certain cases, not all the rotational asr\ncan be applied (e.g. if there are only 2 atoms in a\nmolecule or if all the atoms are aligned, etc.).\nIn these cases the supplementary asr are cancelled\nduring the orthonormalization procedure (see below).",
+     "refs": [
+      "read_lr"
+     ],
+     "type": "CHARACTER"
+    },
+    {
+     "default": true,
+     "default_text": ".true.",
+     "info": "if .true. 15 Huang conditions for vanishing stress\ntensor are included in asr = 'all'.",
+     "kind": "scalar",
+     "name": "huang",
+     "namelist": "INPUT",
+     "refs": [
+      "asr"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true. calculate phonon Density of States (DOS)\nusing tetrahedra and a uniform q-point grid (see below)\nNB: may not work properly in noncubic materials\n\nif .false. calculate phonon bands from the list of q-points\nsupplied in input (default)",
+     "kind": "scalar",
+     "name": "dos",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "uniform q-point grid for DOS calculation (includes q=0)\n(must be specified if dos = .true., ignored otherwise)",
+     "kind": "scalar",
+     "name": "nk1",
+     "namelist": "INPUT",
+     "refs": [
+      "dos"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "uniform q-point grid for DOS calculation (includes q=0)\n(must be specified if dos = .true., ignored otherwise)",
+     "kind": "scalar",
+     "name": "nk2",
+     "namelist": "INPUT",
+     "refs": [
+      "dos"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "uniform q-point grid for DOS calculation (includes q=0)\n(must be specified if dos = .true., ignored otherwise)",
+     "kind": "scalar",
+     "name": "nk3",
+     "namelist": "INPUT",
+     "refs": [
+      "dos"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "energy step, in cm@sup -1, for DOS calculation: from min\nto max phonon energy (default: 1 cm@sup -1 if ndos, see\nbelow, is not specified)",
+     "kind": "scalar",
+     "name": "deltaE",
+     "namelist": "INPUT",
+     "type": "REAL"
+    },
+    {
+     "info": "number of energy steps for DOS calculations\n(default: calculated from deltaE if not specified)",
+     "kind": "scalar",
+     "name": "ndos",
+     "namelist": "INPUT",
+     "type": "INTEGER"
+    },
+    {
+     "info": "DOS broadening in cm@sup -1\n\nDefault: 0 - meaning use tetrahedra",
+     "kind": "scalar",
+     "name": "degauss",
+     "namelist": "INPUT",
+     "type": "REAL"
+    },
+    {
+     "info": "output file for dos (default: 'matdyn.dos')\nthe dos is in states/cm@sup -1 plotted vs omega in cm(-1)\nand is normalised to 3*nat, i.e. the number of phonons",
+     "kind": "scalar",
+     "name": "fldos",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "output file for frequencies (default: 'matdyn.freq')",
+     "kind": "scalar",
+     "name": "flfrq",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "output file for normalized phonon displacements\n(default: 'matdyn.modes'). The normalized phonon displacements\nare the eigenvectors divided by the square root of the mass,\nthen normalized. As such they are not orthogonal.",
+     "kind": "scalar",
+     "name": "flvec",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "output file for phonon eigenvectors (default: 'matdyn.eig')\nThe phonon eigenvectors are the eigenvectors of the dynamical\nmatrix. They are orthogonal.",
+     "kind": "scalar",
+     "name": "fleig",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "output file for dynamical matrix (default: ' ' i.e. not written)",
+     "kind": "scalar",
+     "name": "fldyn",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "end": [
+      "3",
+      "3"
+     ],
+     "indexes": [
+      "i",
+      "j"
+     ],
+     "info": "supercell lattice vectors - must form a superlattice of the\noriginal lattice (default: use original cell)",
+     "kind": "multiarray",
+     "name": "at",
+     "namelist": "INPUT",
+     "start": [
+      "1",
+      "1"
+     ],
+     "type": "REAL"
+    },
+    {
+     "info": "supercell lattice vectors are original cell vectors times\nl1, l2, l3 respectively (default: 1, ignored if at specified)",
+     "kind": "scalar",
+     "name": "l1",
+     "namelist": "INPUT",
+     "refs": [
+      "at"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "supercell lattice vectors are original cell vectors times\nl1, l2, l3 respectively (default: 1, ignored if at specified)",
+     "kind": "scalar",
+     "name": "l2",
+     "namelist": "INPUT",
+     "refs": [
+      "at"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "supercell lattice vectors are original cell vectors times\nl1, l2, l3 respectively (default: 1, ignored if at specified)",
+     "kind": "scalar",
+     "name": "l3",
+     "namelist": "INPUT",
+     "refs": [
+      "at"
+     ],
+     "type": "INTEGER"
+    },
+    {
+     "info": "number of atom types in the supercell\n(default: ntyp of the original cell)",
+     "kind": "scalar",
+     "name": "ntyp",
+     "namelist": "INPUT",
+     "type": "INTEGER"
+    },
+    {
+     "end": [
+      "ntyp"
+     ],
+     "info": "masses of atoms in the supercell (a.m.u.), one per atom type\n(default: use masses read from file flfrc)",
+     "kind": "array",
+     "name": "amass",
+     "namelist": "INPUT",
+     "start": [
+      "1"
+     ],
+     "type": "REAL"
+    },
+    {
+     "info": "read  atomic positions of the supercell from input\n(used to specify different masses) (default: .false.)",
+     "kind": "scalar",
+     "name": "readtau",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "write atomic positions of the supercell to file fltau\n(default: fltau = ' ', do not write)",
+     "kind": "scalar",
+     "name": "fltau",
+     "namelist": "INPUT",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "if .true. interpolates also the el-ph coefficients",
+     "kind": "scalar",
+     "name": "la2F",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true. the q points are given in band form:\nonly the first and last point of one or more lines\nare given. See below. (default: .false.).",
+     "kind": "scalar",
+     "name": "q_in_band_form",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true. input q points are in crystalline\ncoordinates (default: .false.)",
+     "kind": "scalar",
+     "name": "q_in_cryst_coord",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "use similarity of the displacements to order\nfrequencies  (default: .false.)\n\nNB: You cannot use this option with the symmetry\nanalysis of the modes.",
+     "kind": "scalar",
+     "name": "eigen_similarity",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true. the ifc come from the finite displacement calculation",
+     "kind": "scalar",
+     "name": "fd",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "add non analitic contributions to the interatomic force\nconstants if finite displacement method is used (as in Wang et al.\nPRB 85, 224303 (2012)) [to be used in conjunction with fd.x]",
+     "kind": "scalar",
+     "name": "na_ifc",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true., no symmetry and no time reversal are imposed",
+     "kind": "scalar",
+     "name": "nosym",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "set to .true. to activate two-dimensional treatment of LO-TO splitting",
+     "kind": "scalar",
+     "name": "loto_2d",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "info": "if .true. do not apply LO-TO splitting for q=0\n(default: .false.)",
+     "kind": "scalar",
+     "name": "loto_disable",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true. read also long-range force constants when they exist in\nforce constant file. This is required when enforcing asr = 'all'\nfor infrared-active solids.",
+     "kind": "scalar",
+     "name": "read_lr",
+     "namelist": "INPUT",
+     "refs": [
+      "asr"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "if .true. write force constants with asr imposed into file.\nThe filename would be flfrc+\".matdyn\". The long-range part of\nforce constants will be not written.",
+     "kind": "scalar",
+     "name": "write_frc",
+     "namelist": "INPUT",
+     "refs": [
+      "asr",
+      "flfrc"
+     ],
+     "type": "LOGICAL"
+    }
+   ]
+  }
+ ],
+ "package": "PHonon",
+ "program": "matdyn.x",
+ "qe_version": "7.5",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_MATDYN.def",
+  "sha256": "9b762b89624b9027b9d93bdd6ae380118991d51253479baa72cef4cccfe090d8"
+ }
+}

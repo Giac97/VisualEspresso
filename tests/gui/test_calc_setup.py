@@ -64,7 +64,7 @@ def test_vc_relax_enables_cell(dialog) -> None:
 
 def test_planned_types_are_disabled(dialog) -> None:
     model = dialog.calc_type.model()
-    index = dialog.calc_type.findData("phonons")
+    index = dialog.calc_type.findData("neb")
     assert not model.item(index).isEnabled()
 
 

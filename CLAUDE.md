@@ -7,7 +7,9 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1 (phonons) done, the rest proposed
+  ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
+  **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
   **M4, Remote execution** (Slurm over SSH, PWGui's supervisor on the cluster, local mirror of
   each remote job; [`M4.md`](docs/implementation/M4.md)) is built (WP1–WP5) and tested against
@@ -15,7 +17,7 @@ results analysis.
   needs an interactive login). Follow each plan's work-package order and its decisions; if the
   implementation has to deviate, update the plan in the same change. M0–M3
   ([`M0.md`](docs/implementation/M0.md) … [`M3.md`](docs/implementation/M3.md)) are done,
-  except the first CI run on GitHub. Next: M6 (phonons, NEB, Environ, Yambo).
+  except the first CI run on GitHub.
 - Execution is local or on a Slurm cluster over SSH (`core/remote/`, no PBS or other schedulers
   yet), plus **exported input decks** (`pwgui export`).
 
@@ -30,6 +32,7 @@ pwgui run S W --properties bands,dos   # a workflow (also `export --properties`)
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
+pwgui run S W --insulator --properties phonons   # ph.x, q2r.x, matdyn.x: dispersion, DOS, F_vib; --phonon-qspacing
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
 pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzTraP2: S, σ/τ, κe/τ
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
@@ -231,6 +234,19 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   place. Restrictions are issues (Γ only and no PAW for molecules; mesh, NC only and q ≠ 0 for
   EELS; no spin, no metals): tests assert on the codes. Spectra are in eV (`units = 1`);
   `chi` is e²a₀²/eV (α in bohr³ = χ·27.211).
+  `epsil` is in Ry whatever `units` says.
+
+## Phonons (`core/qe/phonon.py`, M6 WP1)
+- Property `phonons` = SCF (`conv_thr` 1e-12) → `ph` → `q2r` → `phbands`, `phdos` (both matdyn.x).
+  ph.x reads a title line first and writes `_ph0/` into the SCF's outdir, so these steps are planned
+  last (nscf and bands steps copy that outdir). q2r.x and matdyn.x run serially.
+- ε∞ and Z* come by themselves with fixed occupations only; smearing or tetrahedra = metal, no
+  LO–TO splitting (`phonon.metal`). matdyn.x takes the LO–TO direction at Γ from the previous
+  q-point, or the next if the previous is Γ: `dispersion_points` lists Γ twice inside a segment.
+- Frequencies are in cm⁻¹ (imaginary < 0), read from `.modes` (6 decimals; `.freq` has 4).
+  `zasr` and `asr` are the same rule. No free energy when > 1 % of the modes are imaginary.
+- An unconverged ph.x leaves no `CRASH`: `diagnose_post` reads `ph.out`.
+- GUI document `gui/documents/phonons.py`: tests read `band_plot`, `dos_plot`, `thermo_plot`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
@@ -294,7 +310,7 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   root and `steps/` with `--append-verify` (never wavefunctions); it marks the mirror incomplete
   again if the still-active job had been complete. **`fetch()`** pulls everything except
   wavefunctions/mixing (`EXCLUDE_PATTERNS`: `*.wfc*`, `wfc*.dat`, `wfc*.hdf5`, `*.mix*`,
-  `mix_rho*`) and marks the mirror complete (decision D8). `ensure_remote_fetched` fetches once
+  `mix_rho*`, ph.x's `_ph*`) and marks the mirror complete (decision D8). `ensure_remote_fetched` fetches once
   when the job is final; `check_job` tolerates a failed transfer and retries on the next poll.
 - **Cancel** uses `scancel` while pending; while running it writes the remote `cancel` file
   (the supervisor stops the step group and records `cancelled`), waits

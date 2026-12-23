@@ -16,7 +16,9 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 - ``wannier``: SCF → ``wnscf`` (pw.x ``nscf`` on the full mesh, no symmetry) → ``w90pp``
   (``wannier90.x -pp``) → ``pw2wan`` (``pw2wannier90.x``) → ``w90`` (``wannier90.x``): maximally
   localized Wannier functions from SCDM projections and the interpolated bands (M5 WP7,
-  core.qe.wannier).
+  core.qe.wannier);
+- ``phonons``: SCF → ``ph.x`` on a q-mesh → ``q2r.x`` → ``matdyn.x`` twice, for the dispersion
+  and the DOS (M6 WP1, core.qe.phonon). The root converges tightly (``phonon_root``).
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from pwgui.core.qe import wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.options import PROPERTIES, CalcOptions, PostOptions, Property
+from pwgui.core.qe.phonon import phonon_root
+from pwgui.core.qe.phonon import unsupported as phonons_unsupported
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.transport import (
     dft_directory,
@@ -78,6 +82,8 @@ def plan_workflow(
     steps = [Step(root_name, "pw")]
     if "hubbard_u" in wanted and calculation in _ROOT_CALCULATIONS:
         calc = hp_root(calc)
+    if "phonons" in wanted and calculation in _ROOT_CALCULATIONS:
+        calc = phonon_root(calc)
     label = name or calc.structure.label or calc.structure.formula
     if not wanted:
         return Workflow(label, calc, tuple(steps))
@@ -189,6 +195,18 @@ def plan_workflow(
                 {"q_spacing": post.hp_q_spacing, "conv_thr_chi": post.hp_conv_thr_chi},
             )
         )
+    if "phonons" in wanted:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
+        ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_asr")
+        band = {**ph, **_pick(post_options, "path_density", "path")}
+        dos = {
+            **ph,
+            **_pick(post_options, "phonon_dos_qspacing", "phonon_dos_step_cm1"),
+            "dos": True,
+        }
+        steps.append(Step("ph", "ph", scf, ph))
+        steps.append(Step("q2r", "q2r", "ph", dict(ph)))
+        steps.append(Step("phbands", "matdyn", "q2r", band))
+        steps.append(Step("phdos", "matdyn", "q2r", dos))
     return Workflow(label, calc, tuple(steps))
 
 
@@ -232,6 +250,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
         return tuple(p for p, (name, _) in PP_PROPERTIES.items() if name == step.name)
     if step.kind == "hp":
         return ("hubbard_u",)
+    if step.kind in ("ph", "q2r", "matdyn"):
+        return ("phonons",)
     return ()
 
 
@@ -274,6 +294,8 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
             + ", ".join(f"{k} is {t}" for k, t in sorted(ultrasoft.items()))
             + ". Choose ONCV or PseudoDojo files."
         )
+    if (blocked := phonons_unsupported(calc)) is not None:
+        out["phonons"] = blocked.message
     noncollinear = calc.get("system", "noncolin", False) is True
     if int(calc.get("system", "nspin", 1) or 1) != 2:
         out["spin_density"] = (
@@ -305,6 +327,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "transport": ("pw.x", "btp2"),
     "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
+    "phonons": ("pw.x", "ph.x", "q2r.x", "matdyn.x"),
 }
 
 
@@ -345,6 +368,9 @@ ALIASES: Mapping[str, Property] = {
     "absorption": "tddfpt",
     "lanczos": "tddfpt",
     "turbo_eels": "eels",
+    "phonon": "phonons",
+    "ph": "phonons",
+    "dfpt": "phonons",
 }
 
 

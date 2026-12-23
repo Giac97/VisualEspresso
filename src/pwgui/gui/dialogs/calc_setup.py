@@ -144,11 +144,15 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("convergence", "Convergence test (cutoff, k-points)", None),
     ("eos", "Equation of state (volume scan, Birch–Murnaghan fit)", None),
     ("elastic", "Elastic constants (strain patterns, stress–strain fit)", None),
-    ("phonons", "Phonons (DFPT)", "M6"),
+    ("phonons", "Phonons (an SCF, then DFPT)", None),
     ("neb", "Transition state (NEB)", "M6"),
 ]
 #: calculation types that are an SCF with properties ticked (one model: CalcOptions.properties)
-SHORTCUTS: dict[str, tuple[Property, ...]] = {"bands": ("bands",), "dos": ("dos", "pdos")}
+SHORTCUTS: dict[str, tuple[Property, ...]] = {
+    "bands": ("bands",),
+    "dos": ("dos", "pdos"),
+    "phonons": ("phonons",),
+}
 PROPERTY_TEXT: dict[Property, str] = {
     "bands": "Band structure along the high-symmetry path",
     "dos": "Density of states (dos.x)",
@@ -164,12 +168,20 @@ PROPERTY_TEXT: dict[Property, str] = {
     "eels": "Electron energy loss of a solid at a momentum q (turbo_eels.x, norm-conserving)",
     "bader": "Bader charges per atom (bader program; PAW gives the all-electron partition)",
     "transport": "Seebeck coefficient, σ/τ and κe/τ against μ and T (BoltzTraP2, constant τ)",
+    "phonons": "Phonon dispersion, DOS and harmonic free energy by DFPT (ph.x)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
     ("isolated", "SCDM, isolated valence bands (insulators)"),
     ("erfc", "SCDM, entangled bands (erfc weight at the Fermi energy)"),
     ("projections", "Explicit projections (Wannier90 syntax)"),
+]
+#: ph.x tr2_ph choices
+PHONON_THRESHOLDS = (1e-12, 1e-14, 1e-16, 1e-18)
+SUM_RULE_TEXT = [
+    ("crystal", "Crystal: optimized correction"),
+    ("simple", "Simple: on-site terms only"),
+    ("no", "None"),
 ]
 #: hp.x conv_thr_chi choices
 CHI_THRESHOLDS = [
@@ -1063,6 +1075,35 @@ class CalculationSetupDialog(QDialog):
                 "use the valence pseudo-density, which is approximate near the nuclei."
             )
         )
+        phonons = QGroupBox("Phonons (ph.x)")
+        column = QVBoxLayout(phonons)
+        self._property_check(column, "phonons")
+        form = QFormLayout()
+        self.ph_qspacing = _dspin(0.1, 5.0, defaults.phonon_qspacing, 0.1, 2, self)
+        self.ph_qspacing.setToolTip(
+            "Spacing of ph.x's q-mesh (Å⁻¹, with 2π). The cost grows with the number of "
+            "irreducible q-points; frequencies between them are interpolated."
+        )
+        self._field(form, "q-spacing (Å⁻¹)", self.ph_qspacing)
+        self.ph_dos_qspacing = _dspin(0.02, 2.0, defaults.phonon_dos_qspacing, 0.02, 2, self)
+        self.ph_dos_qspacing.setToolTip("Spacing of the interpolated q-mesh of the phonon DOS.")
+        self._field(form, "DOS q-spacing (Å⁻¹)", self.ph_dos_qspacing)
+        self.ph_tr2 = QComboBox(self)
+        for threshold in PHONON_THRESHOLDS:
+            self.ph_tr2.addItem(f"{threshold:.0e}", threshold)
+        self._select(self.ph_tr2, defaults.phonon_tr2)
+        self._field(form, "Threshold tr2_ph", self.ph_tr2)
+        self.ph_asr = _combo(SUM_RULE_TEXT, self)
+        self._field(form, "Acoustic sum rule", self.ph_asr)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Relax the structure first: forces and stress left over show up as imaginary "
+                "modes. Insulators need fixed occupations for the LO–TO splitting. DFPT costs "
+                "many times the SCF. The path is the one of the band structure."
+            )
+        )
+        self.ph_form = form
         tddfpt = QGroupBox("TDDFT spectra (turbo_*.x)")
         column = QVBoxLayout(tddfpt)
         self._property_check(column, "tddfpt")
@@ -1147,6 +1188,7 @@ class CalculationSetupDialog(QDialog):
             optics,
             bader,
             transport,
+            phonons,
             tddfpt,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
@@ -1611,7 +1653,8 @@ class CalculationSetupDialog(QDialog):
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
         for form, props in (
-            (self.bands_form, ("bands",)),
+            (self.bands_form, ("bands", "phonons")),  # they share the path
+            (self.ph_form, ("phonons",)),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
             (self.hp_form, ("hubbard_u",)),
@@ -1682,6 +1725,10 @@ class CalculationSetupDialog(QDialog):
             optics_nw=self.optics_nw.value(),
             optics_smear_ev=self.optics_smear.value(),
             optics_nbnd=self.optics_nbnd.value() or None,
+            phonon_qspacing=self.ph_qspacing.value(),
+            phonon_dos_qspacing=self.ph_dos_qspacing.value(),
+            phonon_tr2=float(self.ph_tr2.currentData()),
+            phonon_asr=self.ph_asr.currentData(),
             transport_kspacing=self.tr_kspacing.value(),
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
@@ -1907,6 +1954,12 @@ class CalculationSetupDialog(QDialog):
         self.optics_nw.setValue(post.optics_nw)
         self.optics_smear.setValue(post.optics_smear_ev)
         self.optics_nbnd.setValue(post.optics_nbnd or 0)
+        self.ph_qspacing.setValue(post.phonon_qspacing)
+        self.ph_dos_qspacing.setValue(post.phonon_dos_qspacing)
+        if self.ph_tr2.findData(post.phonon_tr2) < 0:
+            self.ph_tr2.addItem(f"{post.phonon_tr2:g}", post.phonon_tr2)
+        self._select(self.ph_tr2, post.phonon_tr2)
+        self._select(self.ph_asr, post.phonon_asr)
         self.tr_kspacing.setValue(post.transport_kspacing)
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)

@@ -73,6 +73,7 @@ Property = Literal[
     "eels",
     "bader",
     "transport",
+    "phonons",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -225,6 +226,13 @@ class PostOptions:
     transport_window_ev: float = 4.0  # bands within ± this of E_F are interpolated
     transport_temperatures: tuple[float, ...] = (300.0, 500.0, 700.0)
     transport_scissor_ev: float | None = None  # open the gap to this value (eV)
+    #: phonons (core.qe.phonon): ph.x's q-mesh and threshold (Ry²), the acoustic sum rule, and
+    #: the interpolated mesh and frequency step of the DOS; the path is ``path_density``/``path``
+    phonon_qspacing: float = 0.5  # Å⁻¹ incl. 2π
+    phonon_tr2: float = 1e-14
+    phonon_asr: Literal["crystal", "simple", "no"] = "crystal"
+    phonon_dos_qspacing: float = 0.1  # Å⁻¹ incl. 2π
+    phonon_dos_step_cm1: float = 1.0
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

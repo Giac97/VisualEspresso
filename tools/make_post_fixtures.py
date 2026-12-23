@@ -87,6 +87,10 @@ KEEP = (
     # bader (na2o-bader)
     "ACF.dat",
     "*_band.labelinfo.dat",
+    # phonons (si-phonons)
+    "*.fc",
+    "*.modes",
+    "*.phdos",
 )
 #: steps whose XML is kept
 KEEP_XML = ("scf", "bands", "wbands", "tnscf")
@@ -280,7 +284,23 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["transport"], post, name="Si")
 
+    def si_phonons() -> Workflow:
+        # DFPT on a 2x2x2 q-mesh: norm-conserving, small cutoff; frequencies within a few cm-1
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        post = PostOptions(
+            phonon_qspacing=1.0, phonon_dos_qspacing=0.2, phonon_dos_step_cm1=4.0, path_density=10
+        )
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.5,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_workflow(calc, ["phonons"], post, name="Si")
+
     return {
+        "si-phonons": si_phonons,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,

@@ -234,6 +234,7 @@ echo "     JOB DONE."
         "turbo_lanczos.x",
         "turbo_eels.x",
         "turbo_spectrum.x",
+        "ph.x",
     ):
         _script(
             d / program,
@@ -262,6 +263,7 @@ if [ "$prog" = turbo_spectrum.x ]; then
   printf '# w S\n 0.0 0.0\n 1.0 0.5\n' > "$prefix.plot_S.dat"
   printf '# w a b c d\n 0.0 1.0 0.0 1.0 0.0\n 1.0 1.0 0.5 1.0 0.5\n' > "$prefix.plot_eps.dat"
 fi
+if [ "$prog" = ph.x ]; then echo fake > pwgui.dyn0; fi
 if [ "$prog" = epsilon.x ]; then
   prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
   for f in epsr epsi eels ieps; do
@@ -272,6 +274,25 @@ if [ "$prog" = hp.x ]; then
   prefix=$(sed -n "s/^ *prefix *= *'\\(.*\\)'.*/\\1/p" "$input")
   cp "${{PWGUI_FAKE_HP_DAT:-{hp_dat}}}" "$prefix.Hubbard_parameters.dat"
 fi
+echo "     JOB DONE."
+""",
+        )
+    # q2r.x and matdyn.x (M6 WP1) read the file the step above wrote, by its relative path
+    for program, needs in (("q2r.x", "fildyn"), ("matdyn.x", "flfrc")):
+        _script(
+            d / program,
+            f"""while [ "$#" -gt 0 ] && [ "$1" != "-in" ]; do shift; done
+if [ "$PWGUI_FAKE_HOLD" = {program} ]; then sleep 30; fi
+if [ "$PWGUI_FAKE_FAIL" = {program} ]; then
+  echo "     Error in routine fake (1):" > CRASH; exit 1
+fi
+{replay_steps(program.removesuffix(".x") + ".out")}
+file=$(sed -n "s/^ *{needs} *= *'\\(.*\\)'.*/\\1/p" "$2")
+ls "$file"* > /dev/null 2>&1 || {{ echo "no $file" >&2; exit 4; }}
+for f in $(sed -n "s/^ *\\(fldos\\|flvec\\) *= *'\\([^ ].*\\)'.*/\\2/p" "$2"); do
+  echo fake > "$f"
+done
+if [ {program} = q2r.x ]; then echo fake > pwgui.fc; fi
 echo "     JOB DONE."
 """,
         )

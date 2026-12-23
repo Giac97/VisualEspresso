@@ -604,9 +604,9 @@ def test_run_properties_refuses_step_errors(capsys, data_dir, monkeypatch, tmp_p
     assert "potential: Error:" in err
     assert "(workfunction." in err
     assert not (tmp_path / "w").exists()
-    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--properties", "phonons")
+    code, _, err = run(capsys, "run", str(cif), str(tmp_path / "w"), "--properties", "neb")
     assert code == 1
-    assert "Unknown property phonons" in err
+    assert "Unknown property neb" in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")

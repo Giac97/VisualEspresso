@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Why a post-processing run (dos.x, projwfc.x, pp.x) failed.
+"""Why a post-processing run (dos.x, projwfc.x, pp.x) or ph.x failed.
 
 The programs stop through ``errore``, which writes the ``CRASH`` file that
 :class:`~pwgui.core.run.local.RunResult` condenses into ``crash_message``. The rules below
@@ -54,6 +54,18 @@ _RULES: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+#: ph.x stops without an error message (``phqscf.f90``): the reason is only in its output
+_PH_NOT_CONVERGED = "No convergence has been achieved"
+
+
+def _phonon_not_converged(run: RunResult) -> bool:
+    if run.stdout_path.name != "ph.out":
+        return False
+    try:
+        return _PH_NOT_CONVERGED in run.stdout_path.read_text(errors="replace")
+    except OSError:
+        return False
+
 
 def diagnose_post(run: RunResult) -> list[Diagnosis]:
     """Diagnoses of a failed dos.x/projwfc.x/pp.x run (empty when nothing matches or it
@@ -64,6 +76,15 @@ def diagnose_post(run: RunResult) -> list[Diagnosis]:
     for needle, code, explanation, suggestion in _RULES:
         if needle in text:
             return [Diagnosis(code, f"{explanation} ({text.strip()})", suggestion)]
+    if _phonon_not_converged(run):
+        return [
+            Diagnosis(
+                "phonon.not_converged",
+                "ph.x did not converge the response to an atomic displacement.",
+                "Lower ph.x's mixing (alpha_mix(1) = 0.3, or 0.1 for metals), use a denser "
+                "k-mesh or a larger smearing for a metal, or loosen tr2_ph.",
+            )
+        ]
     return []
 
 

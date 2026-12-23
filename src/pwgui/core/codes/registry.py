@@ -81,11 +81,14 @@ CODES: Mapping[str, Code] = {
                 "turbo_lanczos.x",
                 "turbo_eels.x",
                 "turbo_spectrum.x",
+                "ph.x",
+                "q2r.x",
+                "matdyn.x",
             ),
             "https://www.quantum-espresso.org",
             "GPL-2.0-or-later",
             "P. Giannozzi et al., J. Phys.: Condens. Matter 21, 395502 (2009); 29, 465901 (2017)",
-            "Quantum ESPRESSO 7.5 with its post-processing programs (PP) and HP, e.g. "
+            "Quantum ESPRESSO 7.5 with its post-processing programs (PP), HP and PHonon, e.g. "
             "'conda install -c conda-forge qe'",
         ),
         Code(
@@ -139,6 +142,9 @@ PROGRAMS: Mapping[str, Program] = {
         Program("turbo_lanczos.x", "qe"),
         Program("turbo_eels.x", "qe"),
         Program("turbo_spectrum.x", "qe", mpi=False),
+        Program("ph.x", "qe", pools=True),
+        Program("q2r.x", "qe", mpi=False),  # seconds, and little of it is parallel
+        Program("matdyn.x", "qe", mpi=False),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(  # btp2 interpolate / integrate: no MPI, success is its exit status
             "btp2",

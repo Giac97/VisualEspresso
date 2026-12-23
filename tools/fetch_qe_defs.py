@@ -33,6 +33,8 @@ FILES = {
     "projwfc": "PP/Doc/INPUT_PROJWFC.def",
     "hp": "HP/Doc/INPUT_HP.def",
     "pw2wannier90": "PP/Doc/INPUT_pw2wannier90.def",
+    "q2r": "PHonon/Doc/INPUT_Q2R.def",
+    "matdyn": "PHonon/Doc/INPUT_MATDYN.def",
 }
 
 

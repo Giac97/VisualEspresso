@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, optics, tddfpt, transport, wannier
+from pwgui.core.qe import bader, optics, phonon, tddfpt, transport, wannier
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import RELAX_CALCULATIONS, PostOptions, build_bands, build_nscf
@@ -38,6 +38,7 @@ KPATH_FILE = "kpath.json"
 #: the steps that run Wannier90 or pw2wannier90.x
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
+PHONON_KINDS = frozenset({"ph", "q2r", "matdyn"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -177,6 +178,8 @@ class _Renderer:
             rendered = self._render_btp2(step)
         elif step.kind in TDDFPT_KINDS:
             rendered = self._render_tddfpt(step)
+        elif step.kind in PHONON_KINDS:
+            rendered = self._render_phonon(step)
         elif step.kind == "projwfc" and step.options.get("wannier"):
             try:
                 rendered = self._render_post(step)
@@ -311,6 +314,43 @@ class _Renderer:
             issues.append(Issue("error", code, str(exc), "tddfpt"))
             return RenderedStep(step, None, tuple(issues), None)
         return RenderedStep(step, text, tuple(issues), None)
+
+    def _render_phonon(self, step: Step) -> RenderedStep:
+        """ph.x reads the SCF's outdir; q2r.x and matdyn.x the directory of the step above."""
+        scf_step = next(
+            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+        )
+        if scf_step is None:
+            raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
+        scf = self.calculation(scf_step.name)
+        post = _post(step.options)
+        issues = phonon.phonon_issues(scf, post)
+        if has_errors(issues):
+            return RenderedStep(step, None, tuple(issues), None)
+        if step.kind != "ph":
+            issues = []  # warnings are about ph.x: said once
+        above = posixpath.join("..", str(step.parent))
+        extra = step.options.get("parameters")
+        path: KPath | None = None
+        try:
+            if step.kind == "ph":
+                outdir = str(scf.get("control", "outdir", DEFAULT_OUTDIR))
+                where = posixpath.normpath(posixpath.join(above, outdir))
+                text = phonon.ph_text(scf, post, where, extra)
+            elif step.kind == "q2r":
+                text = phonon.q2r_text(scf, post, above, extra)
+            elif step.options.get("dos"):
+                text = phonon.dos_text(scf, post, above, extra)
+            else:
+                path = kpath(scf.structure, post.path_density, post.path)
+                text = phonon.dispersion_text(scf, post, above, path, extra)
+        except KPathError as exc:
+            issue = Issue("error", "kpath.invalid", str(exc), "path")
+            return RenderedStep(step, None, (*issues, issue), None)
+        except phonon.PhononError as exc:
+            issue = Issue("error", "phonon.managed", str(exc), "phonon")
+            return RenderedStep(step, None, (*issues, issue), None)
+        return RenderedStep(step, text, tuple(issues), None, kpath=path)
 
     def _wannier_nscf(self, step: Step) -> Step:
         """The nscf step a Wannier90 step belongs to (its closest such ancestor)."""

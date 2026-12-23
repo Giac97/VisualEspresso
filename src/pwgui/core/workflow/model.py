@@ -48,6 +48,9 @@ StepKind = Literal[
     "bader",
     "btp2i",
     "btp2t",
+    "ph",
+    "q2r",
+    "matdyn",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -76,6 +79,11 @@ PROGRAMS: Mapping[StepKind, str] = {
     "tds": "turbo_spectrum.x",
     "btp2i": "btp2",  # BoltzTraP2 (M5 WP10): interpolate the nscf run's bands, then integrate
     "btp2t": "btp2",
+    # phonons (M6 WP1): ph.x writes its scratch into the SCF's outdir; q2r.x and matdyn.x read the
+    # files of the step above in place
+    "ph": "ph.x",
+    "q2r": "q2r.x",
+    "matdyn": "matdyn.x",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the

@@ -89,7 +89,7 @@ class KPath:
         points.append(vertices[-1][1])
         return np.array(points, float)
 
-    def _breaks(self) -> set[int]:
+    def breaks(self) -> set[int]:
         """Indices i of :meth:`kpoints` where the step i → i+1 jumps between segments."""
         breaks: set[int] = set()
         index = 0
@@ -104,7 +104,7 @@ class KPath:
         grow across a break between segments."""
         cart = self.cartesian(self.kpoints())
         steps = np.linalg.norm(np.diff(cart, axis=0), axis=1)
-        for i in self._breaks():
+        for i in self.breaks():
             steps[i] = 0.0
         return np.concatenate([[0.0], np.cumsum(steps)])
 

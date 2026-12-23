@@ -75,8 +75,8 @@ def test_root_alone_and_refused_roots(lib) -> None:
     assert shape(plan_workflow(calc_for(lib, calculation="md"), [])) == [("md", "pw", None)]
     with pytest.raises(WorkflowError, match="Start from an SCF"):
         plan_workflow(calc_for(lib, calculation="md"), ["dos"])
-    with pytest.raises(WorkflowError, match="phonons"):
-        plan_workflow(calc_for(lib), ["phonons"])  # type: ignore[list-item]
+    with pytest.raises(WorkflowError, match="neb"):
+        plan_workflow(calc_for(lib), ["neb"])  # type: ignore[list-item]
 
 
 @pytest.mark.parametrize(
@@ -212,8 +212,8 @@ def test_parse_properties(text, expected) -> None:
 def test_parse_properties_rejects_unknown_names() -> None:
     from pwgui.core.workflow.recipes import parse_properties
 
-    with pytest.raises(WorkflowError, match="Unknown properties phonons, gap"):
-        parse_properties("bands,phonons,gap")
+    with pytest.raises(WorkflowError, match="Unknown properties neb, gap"):
+        parse_properties("bands,neb,gap")
 
 
 def test_recipe_round_trip(lib) -> None:
@@ -306,6 +306,7 @@ def test_unavailable_properties(lib) -> None:
         "optics",
         "tddfpt",
         "eels",
+        "phonons",
     }
     assert "Hubbard (DFT+U) section" in noncollinear["hubbard_u"]
     hubbard = HubbardSpec(u={("Si", "3p"): 0.0})
@@ -396,7 +397,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
     missing = properties_missing_programs(Config(qe_bin_dir=partial))
     assert set(missing) == {
         "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u",
-        "wannier", "optics", "tddfpt", "eels", "bader", "transport",
+        "wannier", "optics", "tddfpt", "eels", "bader", "transport", "phonons",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

@@ -1,0 +1,552 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Phonons by density-functional perturbation theory (M6 WP1): ``ph.x`` on a uniform q-mesh,
+``q2r.x`` (interatomic force constants) and ``matdyn.x`` (dispersion along a path, DOS).
+
+Facts from QE 7.5's sources (``PHonon/PH``):
+
+- With ``ldisp``, ph.x computes ε∞ and the Born charges at Γ by itself for fixed occupations
+  (``prepare_q.f90``); with smearing or tetrahedra it treats the system as a metal, and there is
+  no LO–TO splitting.
+- matdyn.x takes the direction of the non-analytic term at Γ from the neighbouring q-point: the
+  previous one, or the next one if the previous is Γ too. A path through Γ therefore lists it
+  twice (:func:`dispersion_points`): once for each side, and for a segment that starts at Γ after
+  a break, the first of the two is only there to be skipped.
+- The acoustic sum rule must be the same in q2r.x (``zasr``) and matdyn.x (``asr``).
+
+Frequencies are in cm⁻¹, as QE prints them; imaginary ones are negative.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+from pwgui.core.qe.fortran import format_value
+from pwgui.core.qe.hp import META_GGAS
+from pwgui.core.qe.kpath import KPath
+from pwgui.core.qe.kpoints import KGamma, mesh_from_spacing
+from pwgui.core.qe.options import PostOptions
+from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
+from pwgui.core.qe.pw_rules import is_hybrid
+from pwgui.core.qe.validate import Issue
+from pwgui.core.structure.model import Structure
+from pwgui.errors import PwguiError
+from pwgui.units import C_SI, ELECTRONVOLT_SI, H_PLANCK_SI, K_BOLTZMANN_EV
+
+#: pw.x conv_thr (Ry) below ph.x: the response needs an accurate ground state
+SCF_CONV_THR_RY = 1e-12
+#: acoustic sum rules q2r.x and matdyn.x both know
+SUM_RULES = ("crystal", "simple", "no")
+#: a frequency below this (cm⁻¹) is an instability, not interpolation noise next to Γ
+IMAGINARY_CM1 = -5.0
+#: share of the DOS at imaginary frequencies above which there are no harmonic thermodynamics
+MAX_IMAGINARY_WEIGHT = 0.01
+#: 1 cm⁻¹ in eV
+CM1_EV = H_PLANCK_SI * C_SI * 100.0 / ELECTRONVOLT_SI
+
+
+class PhononError(PwguiError):
+    """Phonons that cannot be set up or read."""
+
+
+# ====================================================================== setup
+def phonon_root(calc: PwCalculation) -> PwCalculation:
+    """``calc`` with ``conv_thr`` at most :data:`SCF_CONV_THR_RY`."""
+    params = {namelist: dict(values) for namelist, values in calc.params().items()}
+    electrons = params.setdefault("electrons", {})
+    conv = electrons.get("conv_thr")
+    if isinstance(conv, int | float) and conv <= SCF_CONV_THR_RY:
+        return calc
+    electrons["conv_thr"] = SCF_CONV_THR_RY
+    return dataclasses.replace(calc, parameters=params)
+
+
+def q_mesh(structure: Structure, post: PostOptions) -> tuple[int, int, int]:
+    return mesh_from_spacing(structure.cell, post.phonon_qspacing, structure.pbc)
+
+
+def is_metal(calc: PwCalculation) -> bool:
+    """Whether ph.x treats ``calc`` as a metal: smearing and every tetrahedron method."""
+    occupations = str(calc.get("system", "occupations", "fixed")).lower()
+    return occupations == "smearing" or occupations.startswith("tetrahedra")
+
+
+def cutoff_2d(calc: PwCalculation) -> bool:
+    return str(calc.get("system", "assume_isolated", "none")).lower() == "2d"
+
+
+def unsupported(calc: PwCalculation) -> Issue | None:
+    """What excludes phonons whatever their settings (``phq_readin.f90``, or not built yet)."""
+    system = calc.params().get("system", {})
+    dft = str(system.get("input_dft", "") or "").lower()
+    if not any(calc.structure.pbc):
+        return Issue(
+            "error",
+            "phonon.molecule",
+            "Phonon dispersions need a periodic structure; vibrations of molecules are not "
+            "supported yet.",
+            "structure",
+        )
+    if system.get("noncolin") is True:
+        return Issue(
+            "error",
+            "phonon.noncollinear",
+            "Phonons of noncollinear and spin–orbit calculations are not supported by PWGui "
+            "yet: set Spin treatment to none or collinear.",
+            "system.noncolin",
+        )
+    if dft and is_hybrid(dft):
+        return Issue(
+            "error",
+            "phonon.hybrid",
+            f"ph.x does not support hybrid functionals ({dft}): use the semilocal one.",
+            "system.input_dft",
+        )
+    if dft in META_GGAS:
+        return Issue(
+            "error",
+            "phonon.meta_gga",
+            f"ph.x does not support meta-GGA functionals ({dft}).",
+            "system.input_dft",
+        )
+    return None
+
+
+def phonon_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
+    """ph.x's refusals of ``scf`` (QE 7.5 ``phq_readin.f90``) and settings to reconsider."""
+    issues: list[Issue] = []
+
+    def add(level: str, code: str, message: str, where: str) -> None:
+        issues.append(Issue(level, code, message, where))  # type: ignore[arg-type]
+
+    blocked = unsupported(scf)
+    if blocked is not None:
+        issues.append(blocked)
+    system = scf.params().get("system", {})
+    occupations = str(system.get("occupations", "fixed")).lower()
+    if occupations == "tetrahedra":
+        add(
+            "error",
+            "phonon.tetrahedra",
+            "ph.x does not implement Blöchl's tetrahedra: use tetrahedra_opt, smearing (metals) "
+            "or fixed occupations.",
+            "system.occupations",
+        )
+    if occupations == "from_input":
+        add(
+            "error",
+            "phonon.occupations",
+            "ph.x refuses occupations = 'from_input'.",
+            "system.occupations",
+        )
+    if isinstance(scf.kpoints, KGamma):
+        add(
+            "error",
+            "phonon.gamma",
+            "Phonons on a q-mesh cannot start from a Γ-only (gamma tricks) run: use a k-point "
+            "mesh.",
+            "kpoints",
+        )
+    if str(system.get("constrained_magnetization", "none")).lower() != "none":
+        add(
+            "error",
+            "phonon.constrained",
+            "ph.x does not support constrained magnetization.",
+            "system.constrained_magnetization",
+        )
+    if "tot_magnetization" in system and is_metal(scf):
+        add(
+            "error",
+            "phonon.two_fermi",
+            "ph.x does not support a fixed total magnetization with smearing or tetrahedra (two "
+            "Fermi energies): remove tot_magnetization.",
+            "system.tot_magnetization",
+        )
+    if str(system.get("vdw_corr", "none")).lower() in ("ts", "ts-vdw", "tkatchenko-scheffler"):
+        add(
+            "error",
+            "phonon.ts_vdw",
+            "ph.x does not support the Tkatchenko–Scheffler correction: use DFT-D3 or DFT-D2.",
+            "system.vdw_corr",
+        )
+    if scf.hubbard is not None and any(scf.hubbard.u.values()):
+        if scf.hubbard.projector != "atomic":
+            add(
+                "error",
+                "phonon.projector",
+                f"ph.x implements DFT+U with atomic projectors only, not "
+                f"{scf.hubbard.projector}: choose atomic (U depends on the projectors).",
+                "hubbard",
+            )
+        kinds = [kind for kind, _ in scf.hubbard.u]
+        for kind in sorted({k for k in kinds if kinds.count(k) > 1}):
+            add(
+                "error",
+                "phonon.two_channels",
+                f"Kind {kind} has two Hubbard manifolds; ph.x supports one per kind.",
+                f"kind:{kind}",
+            )
+    if is_metal(scf):
+        add(
+            "warning",
+            "phonon.metal",
+            "With smearing or tetrahedra ph.x treats the system as a metal: no dielectric "
+            "constant, no Born charges and no LO–TO splitting. For an insulator choose fixed "
+            "occupations.",
+            "system.occupations",
+        )
+    elif sum(map(bool, scf.structure.pbc)) == 2 and not cutoff_2d(scf):
+        add(
+            "warning",
+            "phonon.cutoff_2d",
+            "The LO–TO splitting of a 2D insulator needs the 2D Coulomb cutoff: set "
+            "assume_isolated = '2D' (Expert), or the branches near Γ are those of a stack of "
+            "layers.",
+            "system.assume_isolated",
+        )
+    for value, name, label in (
+        (post.phonon_qspacing, "qspacing", "q-spacing"),
+        (post.phonon_dos_qspacing, "dos_qspacing", "q-spacing of the DOS"),
+        (post.phonon_tr2, "tr2", "threshold tr2_ph"),
+    ):
+        if not value > 0:
+            add(
+                "error",
+                f"phonon.{name}",
+                f"The phonon {label} must be positive, got {value:g}.",
+                f"phonon.{name}",
+            )
+    if post.phonon_asr not in SUM_RULES:
+        add(
+            "error",
+            "phonon.asr",
+            f"Sum rule {post.phonon_asr!r} is not one of {', '.join(SUM_RULES)}.",
+            "phonon.asr",
+        )
+    return issues
+
+
+# ====================================================================== inputs
+def file_names(prefix: str = DEFAULT_PREFIX) -> dict[str, str]:
+    """The files the three programs hand over, by the variable that names them."""
+    return {
+        "fildyn": f"{prefix}.dyn",
+        "flfrc": f"{prefix}.fc",
+        "flfrq": f"{prefix}.freq",
+        "flvec": f"{prefix}.modes",
+        "fldos": f"{prefix}.phdos",
+    }
+
+
+def _prefix(scf: PwCalculation) -> str:
+    return str(scf.get("control", "prefix", DEFAULT_PREFIX))
+
+
+def _namelist(
+    name: str, managed: Mapping[str, Any], values: Mapping[str, Any], extra: Mapping[str, Any]
+) -> str:
+    """One namelist: PWGui's managed variables, its other values, then the user's ``extra``."""
+    extra = {k.lower(): v for k, v in extra.items()}
+    for key in extra:
+        if key in managed:
+            raise PhononError(
+                f"{key} is set by PWGui: it ties the phonon steps together. Remove it from the "
+                "parameters."
+            )
+    merged = {**managed, **values, **extra}
+    lines = [f"&{name}", *(f"  {k} = {format_value(v)}" for k, v in merged.items()), "/"]
+    return "\n".join(lines) + "\n"
+
+
+def ph_text(
+    scf: PwCalculation, post: PostOptions, outdir: str, extra: Mapping[str, Any] | None = None
+) -> str:
+    """``ph.in``: a title line, then ``&INPUTPH``. ε∞ and Z* need no flag (see above)."""
+    nq = q_mesh(scf.structure, post)
+    managed = {
+        "prefix": _prefix(scf),
+        "outdir": outdir or DEFAULT_OUTDIR,
+        "fildyn": file_names(_prefix(scf))["fildyn"],
+        "ldisp": True,
+        "nq1": nq[0],
+        "nq2": nq[1],
+        "nq3": nq[2],
+    }
+    title = f"Phonons on a {nq[0]}x{nq[1]}x{nq[2]} q-mesh\n"
+    return title + _namelist("INPUTPH", managed, {"tr2_ph": float(post.phonon_tr2)}, extra or {})
+
+
+def q2r_text(
+    scf: PwCalculation, post: PostOptions, ph_dir: str, extra: Mapping[str, Any] | None = None
+) -> str:
+    names = file_names(_prefix(scf))
+    managed: dict[str, Any] = {
+        "fildyn": f"{ph_dir}/{names['fildyn']}",
+        "flfrc": names["flfrc"],
+        "zasr": post.phonon_asr,
+    }
+    if cutoff_2d(scf):
+        managed["loto_2d"] = True
+    return _namelist("INPUT", managed, {}, extra or {})
+
+
+def _matdyn_common(scf: PwCalculation, post: PostOptions, q2r_dir: str) -> dict[str, Any]:
+    managed: dict[str, Any] = {
+        "flfrc": f"{q2r_dir}/{file_names(_prefix(scf))['flfrc']}",
+        "asr": post.phonon_asr,
+    }
+    if cutoff_2d(scf):
+        managed["loto_2d"] = True
+    return managed
+
+
+@dataclass(frozen=True, eq=False)
+class DispersionPoints:
+    """The q-list matdyn.x gets for a path. ``keep`` marks the points to plot, ``distances``
+    (Å⁻¹, with 2π) their place on the path; Γ inside a segment is there twice."""
+
+    q: NDArray[np.float64]  # (n, 3) crystal coordinates
+    distances: NDArray[np.float64]
+    keep: NDArray[np.bool_]
+    segments: NDArray[np.int_]  # the path segment of each point
+
+
+def dispersion_points(path: KPath) -> DispersionPoints:
+    points, distances = path.kpoints(), path.distances()
+    breaks = path.breaks()
+    rows: list[tuple[NDArray[np.float64], float, bool, int]] = []
+    segment = 0
+    for i, (q, x) in enumerate(zip(points, distances, strict=True)):
+        starts = i == 0 or i - 1 in breaks
+        ends = i == len(points) - 1 or i in breaks
+        if starts and i > 0:
+            segment += 1
+        gamma = bool(np.all(np.abs(q) < 1e-9))
+        if gamma and i > 0 and not ends:
+            # after a break the first copy would get the direction of the jump: not plotted
+            rows.append((q, float(x), not starts, segment))
+        rows.append((q, float(x), True, segment))
+    return DispersionPoints(
+        np.array([r[0] for r in rows], float),
+        np.array([r[1] for r in rows], float),
+        np.array([r[2] for r in rows], bool),
+        np.array([r[3] for r in rows], int),
+    )
+
+
+def dispersion_text(
+    scf: PwCalculation,
+    post: PostOptions,
+    q2r_dir: str,
+    path: KPath,
+    extra: Mapping[str, Any] | None = None,
+) -> str:
+    """``matdyn.in`` for the frequencies and displacements along ``path``."""
+    names = file_names(_prefix(scf))
+    managed = {
+        **_matdyn_common(scf, post, q2r_dir),
+        "flfrq": names["flfrq"],
+        "flvec": names["flvec"],
+        "q_in_cryst_coord": True,
+    }
+    q = dispersion_points(path).q + 0.0  # no "-0.0"
+    rows = [f"{a:.10f} {b:.10f} {c:.10f}" for a, b, c in q]
+    return _namelist("INPUT", managed, {}, extra or {}) + "\n".join([str(len(rows)), *rows]) + "\n"
+
+
+def dos_mesh(structure: Structure, post: PostOptions) -> tuple[int, int, int]:
+    return mesh_from_spacing(structure.cell, post.phonon_dos_qspacing, structure.pbc)
+
+
+def dos_text(
+    scf: PwCalculation, post: PostOptions, q2r_dir: str, extra: Mapping[str, Any] | None = None
+) -> str:
+    """``matdyn.in`` for the phonon DOS (tetrahedra on a dense interpolated q-mesh)."""
+    nk = dos_mesh(scf.structure, post)
+    managed = {
+        **_matdyn_common(scf, post, q2r_dir),
+        "dos": True,
+        "fldos": file_names(_prefix(scf))["fldos"],
+        "flfrq": " ",
+        "flvec": " ",
+        "nk1": nk[0],
+        "nk2": nk[1],
+        "nk3": nk[2],
+    }
+    return _namelist("INPUT", managed, {"deltae": float(post.phonon_dos_step_cm1)}, extra or {})
+
+
+# ====================================================================== results
+_FREQ = re.compile(r"freq\s*\(\s*\d+\)\s*=\s*(\S+)\s*\[THz\]\s*=\s*(\S+)\s*\[cm-1\]")
+
+
+def read_frequencies(path: Path) -> NDArray[np.float64]:
+    """(nq, 3·nat) frequencies in cm⁻¹ from matdyn.x's ``flvec`` file (6 decimals; ``flfrq`` has
+    4)."""
+    rows: list[list[float]] = []
+    try:
+        for line in path.read_text().splitlines():
+            if line.lstrip().startswith("q ="):
+                rows.append([])
+            elif (m := _FREQ.search(line)) is not None:
+                rows[-1].append(float(m.group(2)))
+    except (OSError, ValueError, IndexError) as exc:
+        raise PhononError(f"{path}: cannot read the frequencies ({exc}).") from None
+    if not rows or not rows[0] or len({len(r) for r in rows}) != 1:
+        raise PhononError(f"{path}: incomplete frequencies. Did matdyn.x finish?")
+    return np.array(rows, float)
+
+
+@dataclass(frozen=True, eq=False)
+class PhononDos:
+    """States per cm⁻¹ and cell; ``partial`` has one column per atom."""
+
+    frequencies: NDArray[np.float64]
+    total: NDArray[np.float64]
+    partial: NDArray[np.float64]
+
+
+def read_phonon_dos(path: Path) -> PhononDos:
+    try:
+        data = np.array(
+            [
+                [float(x) for x in line.split()]
+                for line in path.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ],
+            float,
+        )
+    except (OSError, ValueError) as exc:
+        raise PhononError(f"{path}: cannot read the phonon DOS ({exc}).") from None
+    if data.ndim != 2 or data.shape[0] < 2 or data.shape[1] < 3:
+        raise PhononError(f"{path}: no phonon DOS. Did matdyn.x finish?")
+    return PhononDos(data[:, 0], data[:, 1], data[:, 2:])
+
+
+@dataclass(frozen=True, eq=False)
+class Dielectric:
+    """ε∞ and the Born effective charges (e) of an insulator, as q2r.x stored them."""
+
+    epsilon: NDArray[np.float64]  # (3, 3)
+    born: NDArray[np.float64]  # (nat, 3, 3): electric field, then displacement
+
+
+def read_dielectric(path: Path) -> Dielectric | None:
+    """ε∞ and Z* from q2r.x's force-constant file (``readfc`` in matdyn.f90); None if it has
+    none (a metal)."""
+    try:
+        lines = path.read_text().splitlines()
+        ntyp, nat, ibrav = (int(x) for x in lines[0].split()[:3])
+        i = 1 + (3 if ibrav == 0 else 0) + ntyp + nat
+        if lines[i].split()[0].upper() != "T":
+            return None
+        epsilon = np.array([[float(x) for x in lines[i + 1 + r].split()] for r in range(3)])
+        born = np.array(
+            [
+                [[float(x) for x in lines[i + 5 + 4 * a + r].split()] for r in range(3)]
+                for a in range(nat)
+            ]
+        )
+    except (OSError, ValueError, IndexError) as exc:
+        raise PhononError(f"{path}: cannot read the force constants' header ({exc}).") from None
+    if epsilon.shape != (3, 3) or born.shape != (nat, 3, 3):
+        raise PhononError(f"{path}: malformed dielectric tensor or Born charges.")
+    return Dielectric(epsilon, born)
+
+
+@dataclass(frozen=True, eq=False)
+class Thermodynamics:
+    """Harmonic vibrational thermodynamics per cell (eV, eV/K) at ``temperatures`` (K)."""
+
+    temperatures: NDArray[np.float64]
+    free_energy: NDArray[np.float64]  # F_vib, zero-point energy included
+    energy: NDArray[np.float64]
+    entropy: NDArray[np.float64]
+    heat_capacity: NDArray[np.float64]
+    zero_point: float
+
+
+def _weights(x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Trapezoidal integration weights."""
+    d = np.diff(x)
+    return np.asarray((np.append(d, 0.0) + np.insert(d, 0, 0.0)) / 2, dtype=float)
+
+
+def imaginary_weight(dos: PhononDos) -> float:
+    """Share of the modes at frequencies below :data:`IMAGINARY_CM1`."""
+    modes = dos.total * _weights(dos.frequencies)
+    total = float(modes.sum())
+    if not total > 0:
+        raise PhononError("The phonon DOS is empty.")
+    return float(modes[dos.frequencies < IMAGINARY_CM1].sum()) / total
+
+
+def thermodynamics(dos: PhononDos, temperatures: ArrayLike) -> Thermodynamics:
+    """Harmonic F, U, S and C_v from the phonon DOS, normalized to 3 modes per atom.
+
+    Raises PhononError when more than :data:`MAX_IMAGINARY_WEIGHT` of the modes are imaginary:
+    the harmonic crystal is then unstable and has no free energy."""
+    share = imaginary_weight(dos)
+    if share > MAX_IMAGINARY_WEIGHT:
+        raise PhononError(
+            f"{100 * share:.1f} % of the phonon modes are imaginary: the structure is not at a "
+            "minimum, so it has no harmonic free energy. Relax it (or lower its symmetry)."
+        )
+    keep = (dos.frequencies > 0) & (dos.total > 0)
+    energy = dos.frequencies[keep] * CM1_EV
+    modes = (dos.total * _weights(dos.frequencies))[keep]
+    modes = modes * (3 * dos.partial.shape[1] / modes.sum())
+    zero_point = float((modes * energy).sum() / 2)
+    t = np.atleast_1d(np.asarray(temperatures, float))
+    f, u, s, c = (np.zeros(len(t)) for _ in range(4))
+    f[:] = u[:] = zero_point
+    for i, temperature in enumerate(t):
+        if temperature <= 0:
+            continue
+        kt = K_BOLTZMANN_EV * temperature
+        x = energy / kt
+        decay = np.exp(-x)
+        occupation = decay / -np.expm1(-x)
+        f[i] += kt * float((modes * np.log(-np.expm1(-x))).sum())
+        u[i] += float((modes * energy * occupation).sum())
+        s[i] = (u[i] - f[i]) / temperature
+        c[i] = K_BOLTZMANN_EV * float((modes * x**2 * occupation * (1 + occupation)).sum())
+    return Thermodynamics(t, f, u, s, c, zero_point)
+
+
+__all__ = [
+    "CM1_EV",
+    "IMAGINARY_CM1",
+    "MAX_IMAGINARY_WEIGHT",
+    "SCF_CONV_THR_RY",
+    "SUM_RULES",
+    "Dielectric",
+    "DispersionPoints",
+    "PhononDos",
+    "PhononError",
+    "Thermodynamics",
+    "dispersion_points",
+    "dispersion_text",
+    "dos_mesh",
+    "dos_text",
+    "file_names",
+    "imaginary_weight",
+    "is_metal",
+    "ph_text",
+    "phonon_issues",
+    "phonon_root",
+    "q2r_text",
+    "q_mesh",
+    "read_dielectric",
+    "read_frequencies",
+    "read_phonon_dos",
+    "thermodynamics",
+    "unsupported",
+]

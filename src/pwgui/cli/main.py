@@ -175,7 +175,28 @@ def build_parser() -> argparse.ArgumentParser:
         "manifolds by linear response, hp.x), wannier (Wannier90, SCDM projections), "
         "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
         "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
-        "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ)",
+        "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ), "
+        "phonons (ph.x: dispersion, DOS, harmonic free energy)",
+    )
+    properties.add_argument(
+        "--phonon-qspacing",
+        type=float,
+        default=0.5,
+        metavar="D",
+        help="phonons: spacing of ph.x's q-mesh in 1/Å incl. 2π (0.5)",
+    )
+    properties.add_argument(
+        "--phonon-tr2",
+        type=float,
+        default=1e-14,
+        metavar="THR",
+        help="phonons: ph.x's self-consistency threshold tr2_ph (1e-14)",
+    )
+    properties.add_argument(
+        "--phonon-asr",
+        choices=["crystal", "simple", "no"],
+        default="crystal",
+        help="phonons: acoustic sum rule (crystal)",
     )
     properties.add_argument(
         "--optics-kspacing",
@@ -1249,6 +1270,9 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
         optics_kspacing=args.optics_kspacing,
+        phonon_qspacing=args.phonon_qspacing,
+        phonon_tr2=args.phonon_tr2,
+        phonon_asr=args.phonon_asr,
         transport_kspacing=args.transport_kspacing,
         transport_temperatures=tuple(float(t) for t in args.transport_temperatures.split(",")),
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
@@ -1384,6 +1408,8 @@ def _run_workflow(
         _print_elastic(job.workdir)
     if any(s.kind == "hp" for s in workflow.steps):
         _print_hubbard(job.workdir)
+    if any(s.kind == "matdyn" for s in workflow.steps):
+        _print_phonons(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1412,6 +1438,34 @@ def _print_hubbard(workdir: Path) -> None:
         print(f"  HUBBARD {{{hubbard.projector}}}")
         for (kind, manifold), u in sorted(hubbard.u.items()):
             print(f"  U {kind}-{manifold} {u:g}")
+
+
+def _print_phonons(workdir: Path) -> None:
+    from pwgui.core.workflow.phonon_data import load_phonons
+
+    data = load_phonons(workdir)
+    if data.error:
+        print(f"Phonons: {data.error}", file=sys.stderr)
+    if data.dispersion is not None:
+        mesh = "x".join(map(str, data.q_mesh)) if data.q_mesh else "?"
+        low, high = data.dispersion.range_cm1
+        print(f"Phonons (ph.x, {mesh} q-points): {low:.1f} to {high:.1f} cm-1")
+        if data.dispersion.imaginary:
+            print("  imaginary modes (negative): the structure is not at a minimum")
+        if data.dispersion.epsilon is not None:
+            trace = float(data.dispersion.epsilon.trace()) / 3
+            print(f"  dielectric constant (electronic, average): {trace:.3f}")
+    if data.thermo is not None:
+        t = data.thermo
+        print(f"  zero-point energy {1000 * t.zero_point:.2f} meV/cell")
+        print("      T (K)   F_vib (meV)   S (meV/K)   Cv (meV/K)")
+        for i in (j for j, x in enumerate(t.temperatures) if x in (100, 300, 600, 1000)):
+            print(
+                f"  {t.temperatures[i]:9g}   {1000 * t.free_energy[i]:11.2f}"
+                f"   {1000 * t.entropy[i]:9.4f}   {1000 * t.heat_capacity[i]:10.4f}"
+            )
+    elif data.thermo_note:
+        print(f"note: {data.thermo_note}", file=sys.stderr)
 
 
 def _print_convergence(workdir: Path) -> None:

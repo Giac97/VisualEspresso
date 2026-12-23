@@ -91,7 +91,7 @@ SYNC_MAX_SIZE = "10M"
 SYNC_TIMEOUT_S = 120.0
 FETCH_TIMEOUT_S = 600.0
 #: files :meth:`RemoteJob.fetch` leaves on the cluster (decision D8)
-EXCLUDE_PATTERNS = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*", "mix_rho*")
+EXCLUDE_PATTERNS = ("*.wfc*", "wfc*.dat", "wfc*.hdf5", "*.mix*", "mix_rho*", "_ph*")
 
 
 @dataclass(frozen=True)

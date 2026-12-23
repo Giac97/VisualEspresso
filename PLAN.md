@@ -275,7 +275,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(in progress from 2026-12-17, between M5 WP6 and WP7; WP1–WP5 done)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI; error handlers and auto-restart later | A bands workflow runs on a real cluster with the GUI closed midway. See [`docs/implementation/M4.md`](docs/implementation/M4.md). | 4–6 |
 | M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **ab initio atomistic thermodynamics (phase diagrams)**, **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands; an O/Pt(111) phase diagram from finished runs reproduces the hand-computed crossings. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 10–15 |
-| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si | 12–17 |
+| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si. See [`docs/implementation/M6.md`](docs/implementation/M6.md). | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets (also "run all phases with identical settings" for phase diagrams); comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
 
@@ -654,9 +654,14 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     with PWGui's frozen window Si is unchanged (242 against 243 meV) and Al is worse (634 against
     508 meV). Details in M4.md and M5.md.
 
+42. **Phonons start with DFPT (2026-12-23), M6 WP1.** Property `phonons`: ph.x on a q-mesh,
+    q2r.x, matdyn.x for dispersion and DOS, and harmonic thermodynamics from the DOS. Finite
+    displacements stay open below. The rest of M6 is proposed in
+    [`M6.md`](docs/implementation/M6.md).
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
-- **Phonons:** DFPT only, or also phonopy finite displacements?
+- **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?
 - **Final project name:** "PWgui" clashes with QE's Tcl/Tk tool. The Python package name `pwgui` is a working name;
   renaming before the first public release is cheap, after it's expensive.
 

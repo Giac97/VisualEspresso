@@ -91,6 +91,7 @@ from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
+from pwgui.core.workflow.phonon_data import PhononData, load_phonons
 from pwgui.core.workflow.studies import (
     ConvergenceData,
     ElasticData,
@@ -124,6 +125,7 @@ from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.monitor import MonitorDocument
 from pwgui.gui.documents.optics import OpticsDocument
 from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
+from pwgui.gui.documents.phonons import PhononDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.structure import StructureDocument
 from pwgui.gui.documents.study import (
@@ -499,6 +501,12 @@ class MainWindow(QMainWindow):
             tip="Seebeck coefficient, σ/τ and κe/τ (BoltzTraP2) of the workflow selected in the "
             "project tree or monitored",
         )
+        self.act_phonon_results = self._action(
+            "&Phonons",
+            self.show_phonons,
+            tip="Phonon dispersion, DOS and harmonic free energy of the workflow selected in the "
+            "project tree or monitored",
+        )
         self.act_phase_diagram = self._action(
             "Phase &Diagram…",
             self.open_phase_diagram,
@@ -587,6 +595,7 @@ class MainWindow(QMainWindow):
             ("Electron &Energy Loss (TDDFPT)…", ("eels",)),
             ("&Bader Charges…", ("bader",)),
             ("&Transport (BoltzTraP2)…", ("transport",)),
+            ("&Phonons (DFPT)…", ("phonons",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -616,7 +625,6 @@ class MainWindow(QMainWindow):
             partial(self.new_calculation, calculation_type="elastic")
         )
         for text, ms in [
-            ("Phonons (DFPT)", "M6"),
             ("Transition State (NEB)", "M6"),
             ("Implicit Solvation (Environ)", "M6"),
         ]:
@@ -633,9 +641,9 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_tddfpt_results)
         analysis.addAction(self.act_bader_results)
         analysis.addAction(self.act_transport_results)
+        analysis.addAction(self.act_phonon_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
-            ("&Phonons", "M6"),
             ("&Trajectory", "M7"),
             ("&Compare Calculations", "M7"),
         ]:
@@ -1105,6 +1113,45 @@ class MainWindow(QMainWindow):
 
         run_in_background(lambda: load_transport(workdir), shown, failed, self)
 
+    def phonon_documents(self) -> list[PhononDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), PhononDocument)
+        ]
+
+    def show_phonons(self) -> None:
+        """Analysis → Phonons: of the workflow selected in the project tree (or
+        a step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with phonon steps in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_phonons(*target)
+
+    def open_phonons(self, workdir: Path, name: str) -> None:
+        """The phonons of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.phonon_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: PhononData) -> None:
+            if data.dispersion is None and data.dos is None:
+                self.statusBar().showMessage(f"{name}: no phonons yet ({data.error})", 15000)
+                return
+            doc = PhononDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Phonons: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_phonons(workdir), shown, failed, self)
+
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
             w
@@ -1316,6 +1363,7 @@ class MainWindow(QMainWindow):
                 TddfptDocument,
                 BaderDocument,
                 TransportDocument,
+                PhononDocument,
             ),
         ):
             return current.workdir, current.data.name
@@ -2493,6 +2541,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "btp2t" and info.state == "done":
             self.open_transport(job.workdir, job.name)
             return
+        if info is not None and info.kind == "matdyn" and info.state == "done":
+            self.open_phonons(job.workdir, job.name)
+            return
         if info is not None and info.kind == "bader" and info.state == "done":
             self.open_bader(job.workdir, job.name)
             return
@@ -2677,6 +2728,8 @@ class MainWindow(QMainWindow):
             tddfpt.restyle()
         for transport in self.transport_documents():
             transport.restyle()
+        for phonons in self.phonon_documents():
+            phonons.restyle()
         for doc in self.structure_documents():
             doc.view.redraw(reset_camera=False)
 

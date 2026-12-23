@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 
+from pwgui.core.qe import phonon
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -158,7 +159,79 @@ def analyze_step(
         return _bader(stepdir, step, kinds)
     if step.kind == "btp2t":
         return _transport(stepdir, step, steps, entries)
+    if step.kind == "matdyn" and step.options.get("dos"):
+        return _phonon_dos(stepdir, kinds)
+    if step.kind == "matdyn":
+        return _phonon_bands(stepdir, steps / str(step.parent), kinds)
     return None
+
+
+def _single(directory: Path, pattern: str, program: str) -> Path:
+    found = sorted(directory.glob(pattern))
+    if not found:
+        raise StepAnalysisError(f"{directory}: no {pattern} file. Did {program} finish?")
+    return found[0]
+
+
+def _phonon_bands(stepdir: Path, q2r_dir: Path, kinds: Sequence[str]) -> dict[str, Any]:
+    path = KPath.from_dict(json.loads((stepdir / KPATH_FILE).read_text()))
+    points = phonon.dispersion_points(path)
+    frequencies = phonon.read_frequencies(_single(stepdir, "*.modes", "matdyn.x"))
+    if len(frequencies) != len(points.q):
+        raise StepAnalysisError(
+            f"{stepdir}: {len(frequencies)} q-points in the output, {len(points.q)} in the path."
+        )
+    dielectric = phonon.read_dielectric(_single(q2r_dir, "*.fc", "q2r.x"))
+    keep = points.keep
+    frequencies = frequencies[keep]
+    low, high = float(np.min(frequencies)), float(np.max(frequencies))
+    lowest = int(np.argmin(np.min(frequencies, axis=1)))
+    summary: dict[str, Any] = {
+        "kind": "phonons",
+        "min_cm1": low,
+        "max_cm1": high,
+        "min_q": [float(x) for x in points.q[keep][lowest]],
+        "imaginary": low < phonon.IMAGINARY_CM1,
+        "polar": dielectric is not None,
+    }
+    write_step_results(
+        stepdir,
+        "phonons",
+        {
+            "frequencies_cm1": frequencies,
+            "q": points.q[keep],
+            "distances": points.distances[keep],
+            "segments": points.segments[keep],
+            "ticks": [list(t) for t in path.ticks()],
+            "kinds": list(kinds),
+            "epsilon": None if dielectric is None else dielectric.epsilon,
+            "born": None if dielectric is None else dielectric.born,
+        },
+    )
+    return summary
+
+
+def _phonon_dos(stepdir: Path, kinds: Sequence[str]) -> dict[str, Any]:
+    dos = phonon.read_phonon_dos(_single(stepdir, "*.phdos", "matdyn.x"))
+    write_step_results(
+        stepdir,
+        "phonon_dos",
+        {
+            "frequencies_cm1": dos.frequencies,
+            "total": dos.total,
+            "partial": dos.partial,
+            "kinds": list(kinds),
+        },
+    )
+    summary: dict[str, Any] = {
+        "kind": "phonon_dos",
+        "imaginary_weight": phonon.imaginary_weight(dos),
+    }
+    try:
+        summary["zero_point_ev"] = phonon.thermodynamics(dos, [0.0]).zero_point
+    except phonon.PhononError as exc:  # unstable: the document says so
+        summary["note"] = str(exc)
+    return summary
 
 
 def _bands(stepdir: Path, entry: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -542,6 +615,15 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             f"S = {first['seebeck_uv_k']:+.1f} µV/K and σ/τ = {first['sigma_tau']:.2e} at "
             f"neutrality, {first['temperature']:g} K"
         )
+    if kind == "phonons":
+        if analysis.get("imaginary"):
+            return f"unstable: imaginary modes down to {analysis['min_cm1']:.0f} cm⁻¹"
+        return f"phonons up to {analysis['max_cm1']:.0f} cm⁻¹, none imaginary"
+    if kind == "phonon_dos":
+        zero_point = analysis.get("zero_point_ev")
+        if zero_point is None:
+            return "imaginary modes: no harmonic free energy"
+        return f"zero-point energy {1000 * zero_point:.1f} meV"
     if kind == "bader":
         by_kind: dict[str, list[float]] = {}
         for label, q in zip(analysis["kinds"], analysis["net"], strict=True):
