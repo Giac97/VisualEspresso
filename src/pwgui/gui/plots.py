@@ -358,10 +358,14 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
         return {name: (spans, label) for name, (spans, label, _) in self._regions.items()}
 
     def set_points(
-        self, name: str, points: Sequence[tuple[float, float]], labels: Sequence[str] = ()
+        self,
+        name: str,
+        points: Sequence[tuple[float, float]],
+        labels: Sequence[str] = (),
+        sizes: Sequence[float] | None = None,
     ) -> None:
         """Markers at ``points``, each with its text label (without labels, the set is named
-        in the legend). An empty list removes them."""
+        in the legend), ``sizes`` in pixels. An empty list removes them."""
         item = self.getPlotItem()
         old = self._points.pop(name, None)
         if old is not None:
@@ -373,6 +377,8 @@ class CurvesPlot(pg.PlotWidget):  # type: ignore[misc]
             return
         # unnamed: a named item would also be added to the legend by addItem
         scatter = pg.ScatterPlotItem([p[0] for p in points], [p[1] for p in points], size=9)
+        if sizes is not None:
+            scatter.setSize(list(sizes))
         item.addItem(scatter)
         texts = []
         xs = [x for c, _ in self._curves for x in np.asarray(c.xs, dtype=float).ravel()]

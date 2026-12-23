@@ -609,6 +609,11 @@ def build_parser() -> argparse.ArgumentParser:
             "run a stopped workflow with other settings, keeping the finished steps they leave "
             "alone; prints what would run unless --yes",
         ),
+        (
+            "exciton",
+            "what an exciton of a finished BSE run is made of (ypp): bands, k-points and, with "
+            "--hole-atom, its wavefunction as a cube file",
+        ),
     ):
         w = wsub.add_parser(action, help=text)
         w.add_argument(
@@ -642,6 +647,30 @@ def build_parser() -> argparse.ArgumentParser:
             w.add_argument("--np", dest="nprocs", type=int, help="MPI processes")
             w.add_argument("--nk", dest="npool", type=int, help="k-point pools")
             w.add_argument("--yes", action="store_true", help="run it")
+        if action == "exciton":
+            w.add_argument(
+                "--state", type=int, default=1, metavar="N", help="which one, by energy (1)"
+            )
+            hole = w.add_mutually_exclusive_group()
+            hole.add_argument(
+                "--hole-atom",
+                type=int,
+                metavar="N",
+                help="also the wavefunction, with the hole near this atom (1, 2, …)",
+            )
+            hole.add_argument(
+                "--hole",
+                nargs=3,
+                type=float,
+                metavar=("X", "Y", "Z"),
+                help="also the wavefunction, with the hole at this position (Å)",
+            )
+            w.add_argument(
+                "--hole-distance",
+                type=float,
+                metavar="ANG",
+                help="from --hole-atom towards its nearest neighbour (0.5 Å)",
+            )
         if action in ("resume", "retry"):
             w.add_argument("--timeout", type=float, help="new time limit in seconds")
             w.add_argument("--detach", action="store_true", help="start it and return at once")
@@ -1848,6 +1877,41 @@ def _print_bse(workdir: Path) -> None:
         print(f"note: {note}", file=sys.stderr)
 
 
+def _print_exciton(args: argparse.Namespace, workdir: Path) -> int:
+    from pwgui.core.qe.exciton import HOLE_DISTANCE_ANG, hole_position
+    from pwgui.core.workflow.exciton import (
+        exciton_wavefunction,
+        exciton_weights,
+        load_exciton_run,
+        wavefunction_notes,
+    )
+
+    cfg = Config.load()
+    run = load_exciton_run(workdir)
+    weights = exciton_weights(run, args.state, cfg)
+    print(f"Exciton {args.state} at {weights.energy_ev:.3f} eV")
+    if len(weights.states) > 1:
+        print(f"  averaged with its degenerate states {weights.states[0]} to {weights.states[-1]}")
+    print("  hole band  electron band  k-point (crystal)            share")
+    p = weights.pairs
+    for k, v, c, share in list(zip(p.kpoint, p.valence, p.conduction, p.share, strict=True))[:10]:
+        point = " ".join(f"{round(x, 4) + 0.0:8.4f}" for x in run.qp.kpoints[k])
+        print(f"  {v:9d}  {c:13d}  {point}  {100 * share:7.1f} %")
+    if args.hole is not None:
+        x, y, z = args.hole
+    elif args.hole_atom is not None:
+        distance = HOLE_DISTANCE_ANG if args.hole_distance is None else args.hole_distance
+        x, y, z = hole_position(run.structure, args.hole_atom - 1, distance)
+    else:
+        return 0
+    wave = exciton_wavefunction(run, args.state, (x, y, z), cfg)
+    print(f"  mean electron-hole distance {wave.distance_ang:.2f} Å")
+    print(f"  wavefunction: {wave.path}")
+    for note in wavefunction_notes(run, wave):
+        print(f"note: {note}", file=sys.stderr)
+    return 0
+
+
 def _print_gw(workdir: Path) -> None:
     from pwgui.core.workflow.gw_data import CONVERGED_EV, k_text, load_gw
 
@@ -2075,6 +2139,8 @@ def _cmd_workflow(args: argparse.Namespace) -> int:
         if job is None:
             print(f"error: no workflow in {workdir}.", file=sys.stderr)
             return 1
+        if args.action == "exciton":
+            return _print_exciton(args, workdir)
         if args.action == "retry":
             retried = _retry_workflow(args, job, project, workflow_id)
             if retried is None:

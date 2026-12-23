@@ -547,7 +547,7 @@ echo "args: $*" > args.txt
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then
   echo "[ERROR] Non-symmorphic symmetry operations are not supported!" > l_p2y; exit 0; fi
 test -f "$2/data-file-schema.xml" || exit 0
-mkdir -p SAVE && echo fake > SAVE/ns.db1
+mkdir -p SAVE && echo fake > SAVE/ns.db1 && echo fake > SAVE/ns.wf
 {replay_steps("p2y.out")}
 echo " <--->  == P2Y completed ==" > l_p2y
 """,
@@ -569,6 +569,7 @@ if [ "$PWGUI_FAKE_HOLD" = "$prog" ]; then sleep 30; fi
 if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then
   echo " report" > r-gw_fake
   echo "[ERROR] Error in parallel wf distribution (Dipole ic)" > l-gw_fake; exit 0; fi
+case "$*" in *"-J eh,"*) mkdir -p eh && echo fake > eh/ndb.BS_diago_Q1 ;; esac  # a BSE run
 {replay_steps("yambo.out")}
 echo " [10] Game Over & Game summary" > r-gw_fake
 """,
@@ -578,6 +579,14 @@ echo " [10] Game Over & Game summary" > r-gw_fake
         d / "ypp",
         f"""prog=ypp
 echo "args: $*" > args.txt
+if [ "$1" = -F ]; then  # one exciton (M6 WP14): PWGUI_FAKE_EXCITON has recorded files
+  if [ "$PWGUI_FAKE_HOLD" = exciton ]; then sleep 30; fi
+  if [ "$PWGUI_FAKE_FAIL" = exciton ]; then
+    echo " <---> [ERROR] Hole coordinates in input must be positive" > l-fake; exit 0; fi
+  if grep -q amplitude ypp.in; then part=weights; else part=wave; fi
+  echo run >> "$PWGUI_FAKE_EXCITON/$part.count"
+  cp "$PWGUI_FAKE_EXCITON/$part"/o-* .; exit 0
+fi
 if [ "$PWGUI_FAKE_FAIL" != "$prog" ]; then
   printf '# E [ev] Strength Index\\n 2.0 1.0 1\\n' > o-sorted.exc_qpt1_E_sorted
   {replay_steps("ypp.out")}

@@ -15,12 +15,18 @@ import pytest
 from ase.build import bulk
 
 from pwgui.config import Config
+from pwgui.core.qe.exciton import hole_position
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.local import RunSpec
 from pwgui.core.run.workflow import check_workflow, submit_workflow
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.bse_data import load_bse
+from pwgui.core.workflow.exciton import (
+    exciton_wavefunction,
+    exciton_weights,
+    load_exciton_run,
+)
 from pwgui.core.workflow.gw_data import load_gw
 from pwgui.core.workflow.recipes import plan_workflow
 
@@ -84,3 +90,14 @@ def test_silicon_gap(config, tmp_path) -> None:
     assert absorption.binding_ev > 0.02  # far too large on this mesh, but bound
     assert absorption.peak_ev < absorption.peak_ip_ev
     print(data.dft_gap, data.qp_gap, data.bands.qp_gap, absorption.binding_ev)
+    # single excitons with the real ypp (M6 WP14)
+    run = load_exciton_run(tmp_path / "wf")
+    weights = exciton_weights(run, 1, config)
+    assert 1 in weights.states
+    assert weights.pairs.share.sum() == pytest.approx(1.0)
+    hole = hole_position(s, 0, 0.5)
+    wave = exciton_wavefunction(run, 1, hole, config)
+    assert len(wave.volume.numbers) == 2 * 27
+    assert not wave.node
+    assert wave.spread is not None
+    assert wave.spread < 1.0  # the electron stays near the hole

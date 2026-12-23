@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW) and WP13 (superconductivity) done, then WP14, WP15 and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity) and WP14 (single excitons) done, then WP15 and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -41,6 +41,7 @@ pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
 pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
+pwgui workflow exciton W --state 1 --hole-atom 1   # what an exciton of a finished BSE run is made of; its wavefunction as a cube (ypp)
 pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-temperatures 100:500:50 --mobility-fine-kspacing --mobility-hall z --mobility-impurities 1e17
 pwgui run S W --properties superconductivity   # λ, Tc and gap of a metal (EPW); --supercond-muc 0.13 --supercond-gap isotropic|anisotropic|none
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
@@ -313,6 +314,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Never name a Yambo job (`-J`) like its step: Yambo does not search `../gw/gw`.
 - Yambo goes on with DFT energies if it cannot read `ndb.QP`: `read_spectrum` refuses that run.
 - Slabs give `alpha` (2D polarizability, bohr), not ε. GUI document `gui/documents/bse.py`.
+- **Single excitons** (`core/qe/exciton.py`, `core/workflow/exciton.py`, WP14) are not workflow steps:
+  ypp runs on request in `excitons/<name>-<hash>/`, off the GUI thread, and is used again. It
+  averages states within 0.01 eV (weights sum to their number), refuses negative hole coordinates,
+  wants odd numbers of cells and exits 0 on errors. The function's period is the k-mesh's supercell:
+  measure sizes over that, not over the cube. A hole on an atom sits on a p state's node.
+- GUI document `gui/documents/exciton.py` (owns a 3D view: dispose it): tests read `band_plot`,
+  `table`, `view` and `wave_text`; the fake ypp needs `PWGUI_FAKE_EXCITON`.
 
 ## Carrier mobility (`core/qe/epw.py`, M6 WP9)
 - Property `mobility` = the phonon steps (ph.x with `fildvscf`) plus `enscf` (full coarse mesh) and

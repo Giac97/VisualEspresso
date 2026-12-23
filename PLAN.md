@@ -701,6 +701,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     have no T<sub>c</sub> to find are skipped and the workflow still counts as done. EPW runs with
     ultrasoft or PAW files need `ecutrho` = 4 × `ecutwfc`: with two grids its coupling is wrong
     without an error, so PWGui refuses them, for mobilities too.
+53. **Single excitons are looked at on request** (2026-12-23, M6 WP14), not planned as workflow steps:
+    ypp takes seconds, and which exciton and where its hole sits are questions one asks of a finished
+    BSE run. Its files stay in the workflow's directory and are used again. ypp's text files and
+    cubes are enough, so Yambo's databases are not read and netCDF is still not needed.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

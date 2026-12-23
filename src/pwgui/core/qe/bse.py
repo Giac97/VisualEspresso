@@ -181,7 +181,7 @@ class Excitons:
         return float(self.energies_ev[bright[0]]) if len(bright) else None
 
 
-def _rows(path: Path, columns: int) -> NDArray[np.float64]:
+def read_rows(path: Path, columns: int) -> NDArray[np.float64]:
     rows = []
     for line in path.read_text(errors="replace").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -213,7 +213,7 @@ def read_spectrum(stepdir: str | Path) -> Spectrum:
     for quantity, stem in (("alpha", "alpha"), ("epsilon", "eps")):
         path = gw.newest(stepdir, f"o-{JOB}.{stem}_q1_*")
         if path is not None:
-            t = _rows(path, 5)
+            t = read_rows(path, 5)
             return Spectrum(quantity, t[:, 0], t[:, 1], t[:, 2], t[:, 3], t[:, 4])
     raise BseError(f"{stepdir}: no o-{JOB}.eps or o-{JOB}.alpha file. Did yambo finish?")
 
@@ -222,7 +222,7 @@ def read_excitons(stepdir: str | Path) -> Excitons:
     path = gw.newest(Path(stepdir), f"o-{LIST_JOB}.exc_qpt1_E_sorted*")
     if path is None:
         raise BseError(f"{stepdir}: no list of excitons. Did ypp find the BSE run's databases?")
-    t = _rows(path, 2)
+    t = read_rows(path, 2)
     order = np.argsort(t[:, 0], kind="stable")
     return Excitons(t[order, 0], t[order, 1])
 
@@ -241,5 +241,6 @@ __all__ = [
     "matrix_size",
     "pair_bands",
     "read_excitons",
+    "read_rows",
     "read_spectrum",
 ]

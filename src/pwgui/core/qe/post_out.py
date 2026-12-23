@@ -377,7 +377,9 @@ def read_cube(path: str | Path, quantity: Quantity = "unknown") -> VolumeData:
         numbers = np.array([int(a[0]) for a in atom_lines], dtype=np.int64)
         positions = np.array([[float(x) for x in a[2:5]] for a in atom_lines], float)
         data_start = 6 + abs(natoms) + (1 if natoms < 0 else 0)  # MO cubes list orbitals
-        flat = np.array(" ".join(lines[data_start:]).split(), dtype=float)
+        # ypp ends its cubes with comments
+        numeric = (line for line in lines[data_start:] if not line.lstrip().startswith("#"))
+        flat = np.array(" ".join(numeric).split(), dtype=float)
     except (IndexError, ValueError) as exc:
         raise PostOutputError(f"{path}: not a cube file ({exc}).") from None
     angstrom = any(n < 0 for n in counts)  # a negative count means Å

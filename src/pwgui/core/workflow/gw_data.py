@@ -39,6 +39,7 @@ class QpBands:
     dft_gap: gw.Gap
     qp_gap: gw.Gap
     labels: tuple[str | None, ...]  # of every point (None: not a vertex)
+    kpoints: NDArray[np.float64] | None = None  # crystal coordinates
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ def corrected_bands(
         gw.gap(dft, qp.bands, qp.occupied),
         gw.gap(corrected, qp.bands, qp.occupied),
         tuple(bands.label_at(k) for k in range(bands.nk)),
+        points,
     )
 
 

@@ -439,6 +439,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "si-mobility": si_mobility,
         "al-supercond": al_supercond,
         "si-gw": si_gw,
+        "si-exciton": si_gw,  # single excitons of that run
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
@@ -496,6 +497,32 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
         return kept
 
 
+def run_excitons(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]:
+    """ypp's files for the lowest exciton of a BSE run: its weights and, with the hole near the
+    first atom, its wavefunction."""
+    from pwgui.core.qe.exciton import HOLE_DISTANCE_ANG, hole_position
+    from pwgui.core.workflow.exciton import (
+        exciton_wavefunction,
+        exciton_weights,
+        load_exciton_run,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="pwgui-post-fixture-") as tmp:
+        job = submit_workflow(workflow, Path(tmp) / "wf", cfg, spec)
+        if job.wait(timeout_s=1800) != "done":
+            raise SystemExit(f"{workflow.name}: the workflow failed")
+        run = load_exciton_run(job.workdir)
+        exciton_weights(run, 1, cfg)
+        hole = hole_position(run.structure, 0, HOLE_DISTANCE_ANG)
+        exciton_wavefunction(run, 1, hole, cfg)
+        kept = {}
+        for part, pattern in (("weights", "o-*_weights_at_*"), ("wave", "o-*_1.cube")):
+            for path in job.workdir.glob(f"excitons/{part}-*/{pattern}"):
+                data = path.read_bytes().replace(platform.node().split(".")[0].encode(), b"host")
+                kept[f"steps/{part}/{path.name}"] = data
+        return kept
+
+
 def write_tar(path: Path, files: Mapping[str, bytes]) -> None:
     """A reproducible tar.gz (sorted members, no times or owners)."""
     buffer = io.BytesIO()
@@ -531,7 +558,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, make in cases(lib).items():
         if args.only and name not in args.only:
             continue
-        files = run_case(make(), cfg, spec)
+        run = run_excitons if name == "si-exciton" else run_case
+        files = run(make(), cfg, spec)
         for member, data in files.items():
             check_private(f"{name}: {member}", data.decode(errors="replace"))
         target = args.out / f"{name}.tar.gz"

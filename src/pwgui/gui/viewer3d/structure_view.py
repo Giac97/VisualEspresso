@@ -36,7 +36,7 @@ ATOM_SCALE = 0.45  # fraction of the covalent radius drawn as a sphere
 BOND_TOLERANCE = 1.15  # bond if d < tol * (r_cov_i + r_cov_j)
 BOND_RADIUS = 0.09  # Å
 SELECTION_SCALE = 1.35  # highlight radius relative to the drawn atom
-CENTRE_RADIUS = 0.18  # Å: Wannier centres are small spheres
+CENTRE_RADIUS = 0.18  # Å: Wannier centres and an exciton's hole are small spheres
 MEASURE_RADIUS = 1.4 * 0.09  # Å: measurement lines are tubes a little thicker than bonds
 VOLUME_ATOM_FACTOR = 0.5  # atoms shrink while isosurfaces are shown, so they don't hide them
 CLICK_SLOP = 4  # px: a press and release closer than this is a click, not a rotation
@@ -392,7 +392,7 @@ class StructureView(QWidget):
         selected = f"\n{len(self.selection)} selected" if self.selection else ""
         surfaces = "".join(f"\nIsosurface {s.label}" for s in self.isosurfaces)
         measured = f"\n{self.measurement[1]}" if self.measurement is not None else ""
-        wannier = f"\n{len(self.centres)} Wannier centres" if self.centres is not None else ""
+        wannier = f"\n{len(self.centres)} marked positions" if self.centres is not None else ""
         self.placeholder.setText(
             f"{self.atoms.get_chemical_formula()} · {len(self.atoms)} atoms{selected}{surfaces}"
             f"{measured}{wannier}"

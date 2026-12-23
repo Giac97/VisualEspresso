@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -50,6 +51,9 @@ def bse_summary(data: BseData) -> str:
 class BseDocument(QWidget):
     """The absorption spectrum of one workflow."""
 
+    #: look at this exciton (1-based, by energy)
+    exciton_requested = Signal(int)
+
     def __init__(self, data: BseData, workdir: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.data = data
@@ -71,6 +75,9 @@ class BseDocument(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setMaximumHeight(200)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.cellDoubleClicked.connect(lambda row, _c: self.exciton_requested.emit(row + 1))
         note = QLabel(
             "Both curves use the G₀W₀ energies; “without excitons” leaves out the electron-hole "
             "interaction. Binding energies need a dense k-mesh: compare two before you trust one.",
@@ -85,6 +92,14 @@ class BseDocument(QWidget):
         self.export_button = QPushButton("Export CSV…", self)
         self.export_button.setEnabled(data.spectrum is not None)
         self.export_button.clicked.connect(self._export)
+        self.exciton_button = QPushButton("Look at Exciton", self)
+        self.exciton_button.setToolTip(
+            "The bands and k-points the selected exciton is made of, and its electron around a hole"
+        )
+        self.exciton_button.setVisible(data.excitons is not None)
+        self.exciton_button.clicked.connect(
+            lambda: self.exciton_requested.emit(max(self.table.currentRow(), 0) + 1)
+        )
         self.export_note = QLabel("", self)
         self.export_note.setProperty("role", "muted")
         show = QHBoxLayout()
@@ -92,6 +107,7 @@ class BseDocument(QWidget):
         show.addWidget(self.part)
         show.addStretch(1)
         row = QHBoxLayout()
+        row.addWidget(self.exciton_button)
         row.addWidget(self.export_button)
         row.addWidget(self.export_note, 1)
         layout = QVBoxLayout(self)

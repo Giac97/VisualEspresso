@@ -198,6 +198,8 @@ pwgui-gui            # or: python -m pwgui.gui
   initio thermodynamics diagram from finished runs (Reuter–Scheffler), with the phonons' free
   energy if you ask for it. **Analysis → Phonons** and **Molecular Vibrations** show dispersion,
   DOS, thermodynamics and the infrared spectrum, and play each mode in the 3D view.
+- **Look at Exciton** in the absorption document shows which bands and k-points an exciton is made
+  of and, for a hole you place near an atom, where its electron is in the 3D view.
 - **Run on** in the setup dialog lists the clusters of **Preferences → Clusters**: the job is
   staged and submitted to Slurm over SSH, monitored with the same plots, and mirrored into the
   project. Closing the GUI is safe; reopening finds the job again. Background polling never opens

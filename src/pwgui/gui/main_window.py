@@ -92,6 +92,7 @@ from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.bse_data import BseData, load_bse
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
+from pwgui.core.workflow.exciton import ExcitonRun, load_exciton_run
 from pwgui.core.workflow.gw_data import GwData, load_gw
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.mobility_data import MobilityData, load_mobility
@@ -132,6 +133,7 @@ from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
+from pwgui.gui.documents.exciton import ExcitonDocument
 from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.mobility import MobilityDocument
@@ -1307,6 +1309,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(f"{name}: no spectrum yet ({data.error})", 15000)
                 return
             doc = BseDocument(data, workdir, self)
+            doc.exciton_requested.connect(lambda state: self.open_exciton(workdir, name, state))
             index = self.documents.addTab(doc, tab_label(f"BSE: {name}"))
             self.documents.setTabToolTip(index, str(workdir))
             self.documents.setCurrentIndex(index)
@@ -1315,6 +1318,33 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_bse(workdir), shown, failed, self)
+
+    def exciton_documents(self) -> list[ExcitonDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), ExcitonDocument)
+        ]
+
+    def open_exciton(self, workdir: Path, name: str, state: int) -> None:
+        """One exciton of the BSE run in ``workdir``: its pairs and wavefunction. The workflow has
+        one such document, which changes to ``state``."""
+        for doc in self.exciton_documents():
+            if doc.workdir == workdir:
+                self.documents.setCurrentWidget(doc)
+                doc.state.setValue(state)
+                return
+
+        def shown(run: ExcitonRun) -> None:
+            doc = ExcitonDocument(run, state, lambda: self.config, self)
+            index = self.documents.addTab(doc, tab_label(f"Exciton: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_exciton_run(workdir), shown, failed, self)
 
     def mobility_documents(self) -> list[MobilityDocument]:
         return [
@@ -1846,6 +1876,7 @@ class MainWindow(QMainWindow):
                 ResultsDocument,
                 VolumeDocument,
                 WannierDocument,
+                ExcitonDocument,
                 PhononDocument,
                 VibrationDocument,
                 NebDocument,
@@ -3212,6 +3243,8 @@ class MainWindow(QMainWindow):
             superconductivity.restyle()
         for absorption in self.bse_documents():
             absorption.restyle()
+        for exciton in self.exciton_documents():
+            exciton.restyle()
         for vibrations in self.vibration_documents():
             vibrations.restyle()
         for study in self.study_documents():
@@ -3301,6 +3334,8 @@ class MainWindow(QMainWindow):
             volume.dispose()
         for wannier in self.wannier_documents():
             wannier.dispose()
+        for exciton in self.exciton_documents():
+            exciton.dispose()
         for phonons in self.phonon_documents():
             phonons.dispose()
         for vibrations in self.vibration_documents():
