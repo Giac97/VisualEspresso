@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Ideal-gas chemical potentials from NIST-JANAF Shomate fits (M5 WP6a).
 
-``delta_mu_ev(name, T)`` is Δμ(T, p°) = [H°(T) − H°(298.15 K)] − T S°(T) per molecule, in eV,
-at p° = 1 bar. The data (``data/gases.json``) are vendored by ``tools/fetch_thermo.py``.
-Outside a species' tabulated range nothing is extrapolated: :class:`GasRangeError`
-(code ``thermo.gas_out_of_range``).
+``delta_mu_ev(name, T)`` is Δμ(T, p°) = [H°(T) − H°(0 K)] − T S°(T) per molecule, in eV, at
+p° = 1 bar: relative to the molecule at 0 K, which is what a DFT total energy stands for (Reuter
+and Scheffler, PRB 65, 035406, eq. 22). The Shomate fits give H°(T) − H°(298.15 K); H°(298.15 K) −
+H°(0 K) comes from the JANAF tables. The zero-point energy is not included: put it in the
+reservoir's shift if it matters. The data (``data/gases.json``) are vendored by
+``tools/fetch_thermo.py``. Outside a species' tabulated range nothing is extrapolated:
+:class:`GasRangeError` (code ``thermo.gas_out_of_range``).
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ class Gas:
     name: str
     elements: dict[str, int]
     ranges: tuple[ShomateRange, ...]
+    h298_h0: float  # H°(298.15 K) − H°(0 K), kJ/mol
 
     @property
     def t_range(self) -> tuple[float, float]:
@@ -64,10 +68,11 @@ class Gas:
             if sel.any():
                 out[sel] = _shomate(r.coefficients, temp[sel])
                 done |= sel
-        return out
+        return np.asarray(out + self.h298_h0 / KJ_PER_MOL_PER_EV, dtype=float)
 
 
 def _shomate(c: tuple[float, ...], temp: NDArray[np.float64]) -> NDArray[np.float64]:
+    """[H°(T) − H°(298.15 K)] − T S°(T) in eV."""
     a, b, cc, d, e, f, g, h = c
     t = temp / 1000.0
     dh = a * t + b * t**2 / 2 + cc * t**3 / 3 + d * t**4 / 4 - e / t + f - h  # kJ/mol
@@ -87,6 +92,7 @@ def load_gases() -> dict[str, Gas]:
                 ShomateRange(r["t_min"], r["t_max"], tuple(float(x) for x in r["coefficients"]))
                 for r in g["ranges"]
             ),
+            float(g["h298_h0"]),
         )
         for name, g in sorted(data["gases"].items())
     }

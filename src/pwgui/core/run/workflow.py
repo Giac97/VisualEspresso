@@ -58,7 +58,7 @@ from pwgui.core.run.local import (
 )
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Step, Workflow
-from pwgui.errors import PwguiError, RunError, ValidationError
+from pwgui.errors import PwguiError, RemoteError, RunError, ValidationError
 
 WORKFLOW_FILE = "workflow.json"
 STEPS_DIR = "steps"
@@ -183,12 +183,13 @@ class WorkflowJob(LocalJob):
         return Workflow.from_dict(json.loads((self.workdir / WORKFLOW_FILE).read_text()))
 
     def step_states(self) -> dict[str, str]:
-        """Each step's state, in run order. Steps of a workflow whose supervisor is gone are
-        ``interrupted`` if they had not finished."""
+        """Each step's state, in run order. Steps that had not finished when the workflow ended
+        without its supervisor recording them (it died, or Slurm ended the job) are
+        ``interrupted``."""
         info = self.info()
         steps = info.get("steps", {})
         states = {n: str(steps.get(n, {}).get("state", "pending")) for n in info.get("order", [])}
-        if self.status() == "interrupted":
+        if self.status() in FINAL_STATES:
             states = {n: s if s in STEP_FINAL_STATES else "interrupted" for n, s in states.items()}
         return states
 
@@ -301,9 +302,22 @@ def check_workflow(
         job = attach_workflow(workdir)
     if job is None:
         return None, None
-    from pwgui.core.remote.jobs import ensure_remote_fetched
+    from pwgui.core.remote.jobs import RemoteJob, RemoteJobStatus, ensure_remote_fetched
 
-    ensure_remote_fetched(job)
+    try:
+        ensure_remote_fetched(job)
+    except RemoteError as exc:
+        # like check_job: not over until its results are here, so the next check tries again
+        assert isinstance(job, RemoteJob)
+        state = job.info().get("state")
+        job.apply_poll(
+            RemoteJobStatus(
+                state if state in ("submitted", "running") else "running",
+                f"disconnected: {exc}",
+                disconnected=True,
+                error=str(exc),
+            )
+        )
     info = job.info()
     entries: dict[str, dict[str, Any]] = info.get("steps", {})
     states = job.step_states()

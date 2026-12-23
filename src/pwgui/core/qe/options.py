@@ -216,7 +216,7 @@ class PostOptions:
     eels_q: tuple[float, float, float] = (0.5, 0.0, 0.0)  # in 2π/a, Cartesian
     #: Bader charges (core.qe.bader): the partition algorithm and whether low density is vacuum
     bader_method: Literal["neargrid", "ongrid", "weight"] = "neargrid"
-    bader_vacuum: Literal["auto", "off"] = "auto"
+    bader_vacuum: Literal["off", "auto"] = "off"
     #: BoltzTraP2 transport (core.qe.transport): the dense nscf mesh, the interpolation and the
     #: temperatures (K)
     transport_kspacing: float = 0.25

@@ -336,6 +336,7 @@ class CalculationSetupDialog(QDialog):
         #: each step's input as last rendered (empty without properties)
         self.rendered: dict[str, RenderedStep] = {}
         self._step_previews: dict[str, QPlainTextEdit] = {}
+        self._post = PostOptions()  # the options shown, with those that have no field
         self._script_tab: QPlainTextEdit | None = None  # the Slurm job.sh preview of a cluster
         self._package_digest: str | None = None
         self.elements = structure.elements
@@ -481,14 +482,16 @@ class CalculationSetupDialog(QDialog):
         return scroll
 
     def _temperatures(self) -> tuple[float, ...]:
-        """The temperatures typed (K); entries that are not numbers are ignored (an empty list
-        becomes a ``transport.temperature`` issue)."""
+        """The temperatures typed (K); none if an entry is not a number, which becomes a
+        ``transport.temperature`` issue (a dropped entry would go unnoticed)."""
         values: list[float] = []
         for part in self.tr_temperatures.text().replace(";", ",").split(","):
+            if not part.strip():
+                continue
             try:
                 values.append(float(part))
             except ValueError:
-                continue
+                return ()
         return tuple(values)
 
     @staticmethod
@@ -1663,7 +1666,8 @@ class CalculationSetupDialog(QDialog):
 
     def post_options(self) -> PostOptions:
         axis = self.wf_axis.currentData()
-        return PostOptions(
+        return dataclasses.replace(
+            self._post,  # what no field shows (Bader's algorithm, Wannier90 keywords, …)
             path_density=self.path_density.value(),
             path=self.path_edit.text().strip() or None,
             nscf_kspacing=self.nscf_kspacing.value() or None,
@@ -1885,6 +1889,7 @@ class CalculationSetupDialog(QDialog):
         self.tempw.setValue(md.temperature_k)
         self._set_hubbard(options.hubbard)
         post = options.post
+        self._post = post
         self.path_edit.setText(post.path or "")
         self.path_density.setValue(post.path_density)
         self.nscf_kspacing.setValue(post.nscf_kspacing or 0.0)

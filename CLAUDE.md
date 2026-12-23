@@ -236,7 +236,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
   (valence + core, the `-ref` partition), else `plot_num 0` (valence pseudo-density, approximate
   near the nuclei). The `bader` step copies those cubes and its success is `NUMBER OF ELECTRONS`
-  in stdout; results come from `ACF.dat`. PAW cubes need ecutrho ≈ 16× ecutwfc: check the
+  in stdout; results come from `ACF.dat` (in bohr for cubes; `read_acf` converts to Å). `-vac` is
+  always written: bader's own default is off. PAW cubes need ecutrho ≈ 16× ecutwfc: check the
   integrated electron count against the valence count (`BaderData.coarse`).
 
 ## Transport (`core/qe/transport.py`, M5 WP10)
@@ -249,11 +250,13 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 ## Phase diagrams (`core/thermo/, M5 WP6a)
 - Ω_φ = [E_φ + correction − Σ N_i μ_i(T, p_i)] / norm (Reuter–Scheffler). Every species of a
   phase needs a reservoir (gas from NIST-JANAF Shomate fits in `data/gases.json`, solid = a
-  finished element bulk run, free = Δμ axis). Vendor gas data with `tools/fetch_thermo.py`,
+  finished element bulk run, free = Δμ axis). Gas μ is relative to the molecule at 0 K, H(T) − H(0),
+  as a DFT energy is. A gas of several elements needs reservoirs for the others too
+  (μ_O = μ(H₂O) − 2 μ_H). Vendor gas data with `tools/fetch_thermo.py`,
   never by hand; gases are never extrapolated beyond their tabulated range.
 - Specs (`PhaseDiagramSpec`, versioned JSON, `diagrams` table) name runs by id; energies are
   read from the runs on load (`build_system`), never stored. `compat.check` errors (different
-  functional, cutoffs, pseudopotential md5s, lateral cell, unconverged, asymmetric slab) block
+  functional, cutoffs, pseudopotential md5s or Hubbard U of a shared element, lateral cell, unconverged, asymmetric slab) block
   the diagram (decision E4). Variables: `T`, `p.<species>` (log10 bar), `dmu.<species>` (eV).
 - `references.py` builds the molecule/bulk runs a reservoir lacks with the phases' method (GUI
   "Run Missing References…"). Tests can use the EAM `pw.x` surrogate (`eam_qe` fixture,
@@ -272,6 +275,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   disconnected until a poll succeeds; it never starts a login dialog. Disconnected
   `RemoteJob.poll()` keeps the mirror's last active state and records `disconnected=True`.
   `Connection` reads the process environment at call time when constructed without `env`.
+- **`SSH_ASKPASS` is one executable path** (`askpass_command()` writes a wrapper script); ssh
+  cannot run a command line.
+- **`RemoteJob.refresh()`** is one poll plus sync/fetch; loops use it at `poll_interval_s`.
+  `fetch_final()` fetches twice if Slurm says COMPLETED before the final `job.json` shows up.
+  An unanswered `squeue` never means that a job failed.
 - **`RemoteJob.status()` uses the cached poll** (`apply_poll`) so the GUI thread never runs
   ssh. `poll()` always queries Slurm; background jobs call it. `JobManager` groups active remote
   jobs by `(profile, cluster)` and makes one `squeue`/`sacct` query per group per profile

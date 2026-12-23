@@ -414,11 +414,7 @@ def _poll_one_remote(job: Job, remote: RemoteJob, query: SlurmQuery) -> list[_Up
             remote.sync()
             status = remote.status_from_query(query)
         if (status.final or status.slurm_terminal) and not remote.submission.complete:
-            remote.fetch()
-            status = remote.status_from_query(query)
-            if not status.final:
-                # Slurm ended before the supervisor wrote its last job.json: fetch again later.
-                remote.set_complete(False)
+            status = remote.fetch_final(status)
     except RemoteError as exc:
         remote.apply_poll(
             RemoteJobStatus(

@@ -2,8 +2,8 @@
 """Reference runs a phase diagram lacks (M5 WP6a): the gas molecule in a box and the element bulk.
 
 ``missing_references`` lists them for a system; ``reference_calculation`` builds each one with
-the settings of a phase (functional, cutoffs, pseudopotentials, spin), because energies of
-different methods cannot be compared (``compat``). Molecules run at the Γ point; the bulk is
+the settings of a phase (functional, cutoffs, pseudopotentials, spin, Hubbard U), because energies
+of different methods cannot be compared (``compat``). Molecules run at the Γ point; the bulk is
 ASE's default reference structure for the element at its tabulated lattice constant. It is not
 relaxed: refine it (a relaxation, a better cell) and pick that run as the reference if you
 want more than a quick diagram.
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pwgui.core.qe.kpoints import KGamma
 from pwgui.core.qe.options import build_pw, options_from
 from pwgui.core.qe.pseudos import PseudoInfo
-from pwgui.core.qe.pw_input import PwCalculation
+from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
 from pwgui.core.structure.build import molecule_in_box
 from pwgui.core.structure.model import Structure
 from pwgui.core.thermo.phases import System, ThermoError
@@ -76,6 +76,21 @@ def missing_references(system: System) -> list[ReferencePlan]:
     return plans
 
 
+def _hubbard_for(templates: Sequence[PwCalculation], structure: Structure) -> HubbardSpec | None:
+    """The phases' U on the elements of ``structure`` (the first template with one wins)."""
+    for template in templates:
+        if template.hubbard is None:
+            continue
+        u: dict[tuple[str, str], float] = {}
+        for (kind, manifold), value in template.hubbard.u.items():
+            element = template.pseudos[kind].element
+            if element in structure.elements:
+                u.setdefault((element, manifold), value)
+        if u:
+            return HubbardSpec(template.hubbard.projector, u)
+    return None
+
+
 def reference_calculation(templates: Sequence[PwCalculation], plan: ReferencePlan) -> PwCalculation:
     """The run for ``plan`` with the method of ``templates`` (the phases' calculations): the
     first one's functional, cutoffs and smearing, and the pseudopotential of each element from
@@ -88,7 +103,7 @@ def reference_calculation(templates: Sequence[PwCalculation], plan: ReferencePla
         calculation="scf",
         properties=(),
         study=None,
-        hubbard=None,
+        hubbard=_hubbard_for(templates, plan.structure),
         ecutwfc_ry=float(params["ecutwfc"]) if "ecutwfc" in params else options.ecutwfc_ry,
         ecutrho_ry=float(params["ecutrho"]) if "ecutrho" in params else options.ecutrho_ry,
         kpoints=KGamma() if plan.kind == "gas" else None,

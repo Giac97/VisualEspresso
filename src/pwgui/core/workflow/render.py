@@ -51,7 +51,7 @@ class RenderedStep:
     issues: tuple[Issue, ...]
     copy_from: str | None  # the step whose outdir is copied into this step's directory first
     calculation: PwCalculation | None = None  # for pw.x steps
-    kpath: KPath | None = None  # for bands steps: written next to the input as KPATH_FILE
+    kpath: KPath | None = None  # for band paths: written next to the input as KPATH_FILE
     #: rendered before a relaxation's final structure exists: at run time the input is
     #: written again on that structure
     provisional: bool = False
@@ -307,7 +307,8 @@ class _Renderer:
             write = tddfpt.spectrum_text if step.kind == "tds" else tddfpt.lanczos_text
             text = write(scf, post, mode, where, extra)
         except tddfpt.TddfptError as exc:
-            issues.append(Issue("error", f"{mode}.managed", str(exc), "tddfpt"))
+            code = "eels.managed" if mode == "eels" else "tddfpt.managed"
+            issues.append(Issue("error", code, str(exc), "tddfpt"))
             return RenderedStep(step, None, tuple(issues), None)
         return RenderedStep(step, text, tuple(issues), None)
 

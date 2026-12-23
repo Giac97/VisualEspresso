@@ -12,11 +12,19 @@ def test_table_has_the_planned_gases() -> None:
     assert gas("H2O").elements == {"H": 2, "O": 1}
 
 
-def test_o2_at_room_temperature_matches_janaf() -> None:
-    # S°(298.15 K) = 205.15 J/mol/K and H - H298 = 0: Δμ = -T S = -0.634 eV
-    assert delta_mu_ev("O2", 298.15) == pytest.approx(-0.634, abs=0.003)
-    # JANAF at 600 K: S = 226.45 J/mol/K, H - H298 = 9.245 kJ/mol → Δμ = -1.312 eV
-    assert delta_mu_ev("O2", 600.0) == pytest.approx(-1.312, abs=0.003)
+def test_o2_matches_the_published_ab_initio_thermodynamics_table() -> None:
+    """μ_O(T, 1 atm) relative to half an O₂ molecule at 0 K, the zero of a DFT energy
+    (Reuter and Scheffler, PRB 65, 035406, table I)."""
+    for kelvin, mu_o in ((300.0, -0.27), (600.0, -0.61), (1000.0, -1.10)):
+        assert delta_mu_ev("O2", kelvin) / 2 == pytest.approx(mu_o, abs=0.006)
+
+
+def test_zero_is_the_molecule_at_0_kelvin() -> None:
+    # JANAF at 298.15 K: S° = 205.147 J/mol/K and H°(298.15) - H°(0) = 8.683 kJ/mol
+    assert gas("O2").h298_h0 == pytest.approx(8.683)
+    expected = (8.683 - 298.15 * 0.205147) / 96.485332
+    assert delta_mu_ev("O2", 298.15) == pytest.approx(expected, abs=1e-3)
+    assert all(8.0 < g.h298_h0 < 11.0 for g in load_gases().values())
 
 
 def test_continuous_across_the_fit_ranges() -> None:

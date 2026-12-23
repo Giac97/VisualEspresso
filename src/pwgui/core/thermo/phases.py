@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pwgui.errors import PwguiError
 
@@ -159,8 +160,8 @@ def slab_is_symmetric(positions: np.ndarray, numbers: np.ndarray, cell: np.ndarr
     Necessary for two equal surfaces (a mirror or inversion maps one onto the other)."""
     normal = np.cross(cell[0], cell[1])
     normal = normal / np.linalg.norm(normal)
-    z = positions @ normal
-    centre = (z.max() + z.min()) / 2
+    z: NDArray[np.float64] = np.asarray(positions @ normal, dtype=np.float64)
+    centre = (float(np.max(z)) + float(np.min(z))) / 2
     h = z - centre
     for zi, hi in zip(numbers, h, strict=True):
         partners = (numbers == zi) & (np.abs(h + hi) < 0.1)
@@ -178,6 +179,19 @@ class Candidate:
     formula: str
     energy_ev: float
     composition: Mapping[str, int]
+
+
+def _hubbard_by_element(
+    data: Mapping[str, Any] | None, pseudos: Mapping[str, Mapping[str, Any]]
+) -> dict[str, str]:
+    """Element → its Hubbard corrections as text ("3d 4 eV (ortho-atomic)"), without the kind
+    labels: ``Fe1``/``Fe2`` in one run and ``Fe`` in another are the same method."""
+    found: dict[str, set[str]] = {}
+    for kind, manifold, u in (data or {}).get("u", ()):
+        if float(u):
+            text = f"{manifold} {float(u):g} eV ({(data or {}).get('projector')})"
+            found.setdefault(str(pseudos[kind]["element"]), set()).add(text)
+    return {element: ", ".join(sorted(texts)) for element, texts in sorted(found.items())}
 
 
 def _composition(project: Project, rec: Any) -> dict[str, int]:
@@ -238,7 +252,7 @@ def load_phase(project: Project, spec: PhaseSpec) -> Phase:
         "ecutrho": system.get("ecutrho"),
         "nspin": system.get("nspin", 1),
         "vdw_corr": system.get("vdw_corr"),
-        "hubbard": data.get("hubbard"),
+        "hubbard": _hubbard_by_element(data.get("hubbard"), data["pseudos"]),
     }
     slab = spec.surfaces > 0
     return Phase(

@@ -109,6 +109,9 @@ def test_the_number_of_functions_is_counted_from_the_pseudopotentials(lib, tmp_p
     setup, _ = wannier_setup(calc, PostOptions())
     assert setup is not None
     assert setup.num_wann == 8
+    # QE ignores functions with a negative occupation (unbound), so they are not counted
+    upf.write_text(upf.read_text().replace('l="1" occupation="2.0"', 'l="1" occupation="-1.0"'))
+    assert chi_count(calc) == 2
     assert chi_count(si_calc(lib)) is None  # a header without wavefunctions
 
 

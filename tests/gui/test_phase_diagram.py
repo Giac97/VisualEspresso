@@ -2,6 +2,7 @@
 """Phase diagrams in the GUI (M5 WP6a): the setup form over a project's finished runs, the
 one-axis Ω lines with crossings and the two-axis map."""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -129,3 +130,71 @@ def test_needs_a_project_with_finished_runs(qtbot, window, tmp_path) -> None:  #
     window.set_project(Project.create(tmp_path / "empty"))
     assert window.open_phase_diagram() is None
     assert window.phase_diagram_documents() == []
+
+
+def test_loading_a_saved_diagram_replaces_the_form(qtbot, window, project) -> None:  # noqa: F811
+    window.set_project(project)
+    doc = window.open_phase_diagram()
+    a, b = (c.id for c in doc.candidates)
+    doc.set_phase(a, surfaces=1)
+    doc.set_reservoir("Si", "free", reference=a)
+    doc.save_button.click()
+    (rec,) = project.list_diagrams()
+    doc = window.open_phase_diagram()
+    doc.set_phase(b)  # not part of the saved diagram
+    doc.saved_combo.setCurrentIndex(1)
+    assert [p.id for p in doc.spec().phases] == [a]
+    assert doc.diagram_id == rec.id
+    # back to "New diagram": saving adds one and leaves the saved one alone
+    doc.saved_combo.setCurrentIndex(0)
+    doc.set_phase(b)
+    doc.save_button.click()
+    assert len(project.list_diagrams()) == 2
+    kept = next(r for r in project.list_diagrams() if r.id == rec.id)
+    assert len(kept.spec["phases"]) == 1
+
+
+def test_a_deleted_reference_is_not_replaced_by_another(qtbot, window, project) -> None:  # noqa: F811
+    window.set_project(project)
+    doc = window.open_phase_diagram()
+    a, b = (c.id for c in doc.candidates)
+    doc.set_phase(a)
+    doc.set_phase(b)
+    doc.set_reservoir("Si", "solid", reference=a)
+    spec = doc.spec()
+    gone = dataclasses.replace(spec.reservoirs[0], reference="0" * 32)
+    doc.set_spec(dataclasses.replace(spec, reservoirs=(gone,)))
+    assert doc.reservoir_spec("Si").reference is None
+    doc.compute()
+    assert "thermo.missing_reference" in [i.code for i in doc.issues()]
+
+
+def test_fixed_temperature_without_a_temperature_axis(qtbot, window, project) -> None:  # noqa: F811
+    window.set_project(project)
+    doc = window.open_phase_diagram()
+    a = doc.candidates[0].id
+    doc.set_phase(a)
+    doc.set_reservoir("Si", "free", reference=a)
+    doc.set_axis("x", "dmu.Si", -1.0, 1.0, 5)
+    doc.set_axis("y", "T", 300.0, 900.0, 5)
+    assert not doc.temperature.isEnabled()
+    doc.y_axis.setCurrentIndex(0)
+    assert doc.temperature.isEnabled()
+
+
+def test_a_compound_gas_adds_a_row_for_its_other_element(qtbot, window, tmp_path) -> None:  # noqa: F811
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    project = Project.create(tmp_path / "gas")
+    oxide = bulk("Si", "diamond", a=5.431)
+    cid = add_run(project, lib, oxide, -310.0)
+    window.set_project(project)
+    doc = window.open_phase_diagram()
+    doc.candidates[0] = dataclasses.replace(doc.candidates[0], composition={"Si": 1, "O": 2})
+    doc.set_phase(cid)
+    assert list(doc._rows) == ["O", "Si"]
+    doc.set_reservoir("O", "H2O")
+    assert list(doc._rows) == ["H", "O", "Si"]
+    assert doc.reservoir_spec("O").gas == "H2O"
+    doc.set_reservoir("O", "O2")
+    assert list(doc._rows) == ["O", "Si"]

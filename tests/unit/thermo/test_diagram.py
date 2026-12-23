@@ -222,3 +222,30 @@ def test_norm_options_and_unit_constant() -> None:
     with pytest.raises(ThermoError):
         p.norm("N:H")
     assert pytest.approx(16.0218, abs=1e-3) == EV_ANG2_TO_JM2
+
+
+def water_system(hydrogen: ReservoirSpec | None) -> System:
+    water = ReservoirSpec("O", "gas", "h2o", gas="H2O", fixed=0.0)
+    reservoirs = [PT, water] + ([hydrogen] if hydrogen else [])
+    refs = {"Pt": PT_BULK, "O": Phase("h2o", "H2O", -30.0, {"H": 2, "O": 1}, 0.0), "H": H2_MOL}
+    return system([slab("A", -41.0, Pt=4)], reservoirs, [AxisSpec("T", 600, 900, 4)], refs)
+
+
+def test_a_compound_gas_sets_mu_together_with_its_other_elements() -> None:
+    """O from water next to hydrogen gas: μ_O = μ(H₂O) - 2 μ_H."""
+    hydrogen = ReservoirSpec("H", "gas", "h2", gas="H2", fixed=-1.0)
+    sys_ = water_system(hydrogen)
+    t = np.array([600.0, 800.0])
+    env = {"T": t, "p.O": np.zeros(2), "p.H": np.full(2, -1.0)}
+    mu_h = mu_atom(sys_, hydrogen, env)
+    expected = -30.0 + delta_mu_ev("H2O", t) - 2 * mu_h
+    assert mu_atom(sys_, sys_.spec.reservoirs[1], env) == pytest.approx(expected, abs=1e-12)
+
+
+def test_a_compound_gas_without_the_other_reservoir_is_refused() -> None:
+    env = {"T": np.array([600.0])}
+    for hydrogen in (None, ReservoirSpec("H", "gas", "h2o", gas="H2O", fixed=0.0)):
+        sys_ = water_system(hydrogen)
+        with pytest.raises(ThermoError) as err:
+            mu_atom(sys_, sys_.spec.reservoirs[1], env)
+        assert err.value.code == "thermo.gas_elements"

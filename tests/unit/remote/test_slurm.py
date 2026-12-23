@@ -83,6 +83,7 @@ def test_batch_script_omits_unset_directives_and_handles_quoting() -> None:
     assert "#SBATCH --ntasks=2" in lines
     assert "#SBATCH --cpus-per-task=1" in lines
     assert "export OMP_NUM_THREADS=1" in lines
+    assert "export SRUN_CPUS_PER_TASK=1" in lines  # srun ignores --cpus-per-task since 22.05
     assert "cd '/scratch/a b/pwgui'" in lines
     assert "-m pwgui.core.run.supervisor '/scratch/a b/pwgui'" in script
 
@@ -296,6 +297,8 @@ def test_map_active_states() -> None:
     assert map_slurm_state("RUNNING") == MappedState("running")
     assert map_slurm_state("COMPLETING") == MappedState("running")
     assert map_slurm_state("SUSPENDED") == MappedState("running")
+    assert map_slurm_state("STOPPED") == MappedState("running")  # it keeps its allocation
+    assert map_slurm_state("SPECIAL_EXIT") == MappedState("submitted", "queued")  # requeued, held
 
 
 def test_map_terminal_states_without_job_file() -> None:

@@ -18,6 +18,7 @@ from pwgui.core.qe.tddfpt import (
     tddfpt_issues,
 )
 from pwgui.core.structure.model import Structure
+from pwgui.units import RY_EV
 
 DATA = Path(__file__).parents[2] / "data"
 
@@ -129,3 +130,18 @@ def test_read_silicon_loss(post_run) -> None:
 def test_missing_files(tmp_path) -> None:
     with pytest.raises(TddfptError, match="cannot read"):
         read_spectrum(tmp_path, "molecule")
+
+
+def test_the_broadening_is_written_in_rydberg(lib) -> None:
+    """turbo_spectrum.x reads ``epsil`` in Ry even with ``units = 1`` (eV)."""
+    text = spectrum_text(calc(lib), PostOptions(tddfpt_smear_ev=0.1), "molecule")
+    written = next(line for line in text.splitlines() if "epsil" in line).split("=")[1]
+    assert float(written.replace("d", "e")) * RY_EV == pytest.approx(0.1)
+
+
+def test_the_programs_used_that_broadening(post_run) -> None:
+    for case, step in (("ch4-tddfpt", "tdspectrum"), ("si-eels", "eelsspectrum")):
+        (out,) = (post_run(case) / step).glob("*.out")
+        line = next(x for x in out.read_text().splitlines() if "Broadening" in x)
+        assert line.split()[-1] == "Ry"
+        assert float(line.split()[-2]) * RY_EV == pytest.approx(0.1, abs=1e-6)

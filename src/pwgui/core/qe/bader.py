@@ -10,8 +10,12 @@ The partition comes from a grid density and the charge in each basin is integrat
 - norm-conserving and ultrasoft: ``plot_num = 0``, the valence (pseudo) density only. Core regions
   are missing, so the partition near the nuclei is approximate.
 
-``ACF.dat`` holds one row per atom (position in Å, electrons in the basin, the minimum distance
-to the basin's surface, the basin volume in Å³), then the vacuum and the electron count.
+``ACF.dat`` holds one row per atom (position, electrons in the basin, the minimum distance to the
+basin's surface, the basin volume), then the vacuum and the electron count. ``bader`` keeps the
+length unit of its input: bohr for cube files, which :func:`read_acf` converts to Å and Å³.
+
+``bader`` treats no region as vacuum unless told to (``-vac off`` is its default since 1.03).
+``auto`` leaves the cells below 1e-3 electrons per volume unit (bohr³ for cubes) out of the atoms.
 """
 
 from __future__ import annotations
@@ -29,9 +33,10 @@ from pwgui.core.qe.options import PostOptions
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.validate import Issue
 from pwgui.errors import PwguiError
+from pwgui.units import BOHR_ANG
 
 METHODS = ("neargrid", "ongrid", "weight")
-VACUUM = ("auto", "off")
+VACUUM = ("off", "auto")
 #: ecutrho / ecutwfc below which a PAW all-electron density is too coarse
 MIN_DENSITY_RATIO = 12.0
 #: electrons missing or extra, relative to the valence count, above which the grid is too coarse
@@ -136,8 +141,7 @@ def bader_arguments(cube: str, reference: str | None, post: PostOptions) -> tupl
     if reference is not None:
         args += ["-ref", reference]
     args += ["-b", post.bader_method]
-    if post.bader_vacuum == "off":
-        args += ["-vac", "off"]
+    args += ["-vac", post.bader_vacuum]
     return tuple(args)
 
 
@@ -173,7 +177,7 @@ _FOOTER = re.compile(r"^\s*(VACUUM CHARGE|VACUUM VOLUME|NUMBER OF ELECTRONS):\s*
 
 
 def read_acf(path: Path) -> BaderResult:
-    """Parse ``ACF.dat``."""
+    """Parse the ``ACF.dat`` of a cube file (lengths in bohr) into Å."""
     try:
         text = path.read_text()
     except OSError as exc:
@@ -191,12 +195,12 @@ def read_acf(path: Path) -> BaderResult:
         raise BaderError(f"{path.name} has no Bader charges: did bader finish?")
     data = np.array(rows)
     return BaderResult(
-        data[:, 0:3],
+        data[:, 0:3] * BOHR_ANG,
         data[:, 3],
-        data[:, 4],
-        data[:, 5],
+        data[:, 4] * BOHR_ANG,
+        data[:, 5] * BOHR_ANG**3,
         float(footer.get("VACUUM CHARGE", 0.0)),
-        float(footer.get("VACUUM VOLUME", 0.0)),
+        float(footer.get("VACUUM VOLUME", 0.0)) * BOHR_ANG**3,
         float(footer["NUMBER OF ELECTRONS"]),
     )
 

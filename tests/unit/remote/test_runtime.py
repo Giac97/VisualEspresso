@@ -447,3 +447,15 @@ def test_offline_install_uploads_and_installs_wheels(
     )
     assert check.returncode == 0
     assert check.stdout.strip() == "42"
+
+
+def test_is_installed_is_not_answered_by_a_dead_connection() -> None:
+    from pwgui.core.remote.ssh import CommandResult
+
+    class Dead:
+        def run(self, *_args, **_kw):
+            return CommandResult(255, "", "Connection closed by remote host")
+
+    profile = ClusterProfile(name="lab", host="cluster.example")
+    with pytest.raises(RemoteError, match="Connection closed"):
+        is_installed(Dead(), profile, "abc")  # type: ignore[arg-type]

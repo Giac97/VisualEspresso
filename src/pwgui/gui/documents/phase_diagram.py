@@ -318,9 +318,19 @@ class PhaseDiagramDocument(QWidget):
             self._refresh_reservoirs()
 
     def _species(self) -> list[str]:
+        """Species that need a reservoir: those of the ticked phases, and the other elements of
+        the gases chosen for them (μ of O from H₂O needs one for H)."""
         out: set[str] = set()
         for r in self.checked():
             out |= set(self.candidates[r].composition)
+        gases = load_gases()
+        todo = sorted(out)
+        while todo:
+            species = todo.pop()
+            kind = self._widgets(species)[0].currentData() if species in self._rows else None
+            extra = set(gases[kind].elements) - out if kind in gases else set()
+            out |= extra
+            todo += sorted(extra)
         return sorted(out)
 
     def _slab_ids(self) -> set[str]:
@@ -375,7 +385,7 @@ class PhaseDiagramDocument(QWidget):
             for col, w in enumerate((kind, ref, shift, fixed), start=1):
                 self.reservoirs.setCellWidget(row, col, w)
             self._rows[sp] = {"kind": kind, "ref": ref, "shift": shift, "fixed": fixed}
-            kind.currentIndexChanged.connect(lambda _=0, s=sp: self._kind_changed(s))
+            kind.currentIndexChanged.connect(lambda _=0, s=sp: self._kind_chosen(s))
             ref.currentIndexChanged.connect(lambda _=0: self._axes_from_reservoirs())
             old = keep.get(sp)
             if old is not None:
@@ -392,6 +402,11 @@ class PhaseDiagramDocument(QWidget):
             cast(QDoubleSpinBox, w["shift"]),
             cast(QDoubleSpinBox, w["fixed"]),
         )
+
+    def _kind_chosen(self, species: str) -> None:
+        self._kind_changed(species)
+        if self._species() != list(self._rows):  # a gas brings in (or drops) another element
+            self._refresh_reservoirs()
 
     def _kind_changed(self, species: str) -> None:
         kind, ref, _, fixed = self._widgets(species)
@@ -415,8 +430,8 @@ class PhaseDiagramDocument(QWidget):
         kind.setCurrentIndex(max(kind.findData(wanted), 0))
         kind.blockSignals(False)
         self._kind_changed(r.species)
-        if r.reference:
-            ref.setCurrentIndex(max(ref.findData(r.reference), 0))
+        if r.reference:  # a run that is gone leaves the choice empty, never another run
+            ref.setCurrentIndex(ref.findData(r.reference))
         shift.setValue(r.shift_ev)
         fixed.setValue(r.fixed or 0.0)
 
@@ -490,6 +505,9 @@ class PhaseDiagramDocument(QWidget):
         variable = combo.currentData()
         for w in (lo, hi, n):
             w.setEnabled(variable is not None)
+        self.temperature.setEnabled(
+            not any(c.currentData() == "T" for c in (self.x_axis, self.y_axis))
+        )
         if variable is None:
             return
         defaults = {"T": (300.0, 1000.0), "p": (-12.0, 2.0), "dmu": (-3.0, 0.5)}
@@ -497,9 +515,6 @@ class PhaseDiagramDocument(QWidget):
         if (lo.value(), hi.value()) in ((0.0, 0.0), *defaults.values()):
             lo.setValue(d_lo)
             hi.setValue(d_hi)
-        self.temperature.setEnabled(
-            not any(c.currentData() == "T" for c in (self.x_axis, self.y_axis))
-        )
 
     def set_axis(
         self,
@@ -554,10 +569,13 @@ class PhaseDiagramDocument(QWidget):
         )
 
     def set_spec(self, spec: PhaseDiagramSpec) -> None:
-        """Fill the form from a saved spec; runs that no longer exist are skipped (``compute``
-        reports them)."""
+        """Make the form show a saved spec; runs that no longer exist are skipped (a reservoir
+        without its reference is reported by ``compute``)."""
         self.name.setText(spec.name)
         ids = {c.id: c for c in self.candidates}
+        for cid in ids:
+            self.set_phase(cid, False, surfaces=0, correction=0.0)
+            self.set_bound(cid, False)
         for p in spec.phases:
             if p.id in ids:
                 self.set_phase(p.id, True, surfaces=p.surfaces, correction=p.correction_ev)
@@ -567,6 +585,10 @@ class PhaseDiagramDocument(QWidget):
                 self.set_bound(lid)
         for r in spec.reservoirs:
             self._apply_reservoir(r)
+        if self._species() != list(self._rows):
+            self._refresh_reservoirs()
+            for r in spec.reservoirs:
+                self._apply_reservoir(r)
         self._axes_from_reservoirs()
         self.temperature.setValue(spec.temperature)
         self.norm.setCurrentIndex(max(self.norm.findData(spec.norm), 0))
@@ -578,6 +600,8 @@ class PhaseDiagramDocument(QWidget):
 
     def _load_saved(self) -> None:
         wanted = self.saved_combo.currentData()
+        if wanted is None:  # "New diagram": the form stays, saving makes another diagram
+            self.diagram_id = None
         for rec in self.saved:
             if rec.id == wanted:
                 self.diagram_id = rec.id

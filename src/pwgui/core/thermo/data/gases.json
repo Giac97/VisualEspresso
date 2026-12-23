@@ -1,11 +1,13 @@
 {
- "format": 1,
+ "format": 2,
  "gases": {
   "CH4": {
    "elements": {
     "C": 1,
     "H": 4
    },
+   "h298_h0": 10.024,
+   "janaf_id": "C-067",
    "ranges": [
     {
      "coefficients": [
@@ -43,6 +45,8 @@
     "C": 1,
     "O": 1
    },
+   "h298_h0": 8.671,
+   "janaf_id": "C-093",
    "ranges": [
     {
      "coefficients": [
@@ -80,6 +84,8 @@
     "C": 1,
     "O": 2
    },
+   "h298_h0": 9.364,
+   "janaf_id": "C-095",
    "ranges": [
     {
      "coefficients": [
@@ -116,6 +122,8 @@
    "elements": {
     "Cl": 2
    },
+   "h298_h0": 9.181,
+   "janaf_id": "Cl-073",
    "ranges": [
     {
      "coefficients": [
@@ -166,6 +174,8 @@
    "elements": {
     "F": 2
    },
+   "h298_h0": 8.825,
+   "janaf_id": "F-054",
    "ranges": [
     {
      "coefficients": [
@@ -188,6 +198,8 @@
    "elements": {
     "H": 2
    },
+   "h298_h0": 8.467,
+   "janaf_id": "H-050",
    "ranges": [
     {
      "coefficients": [
@@ -239,6 +251,8 @@
     "H": 2,
     "O": 1
    },
+   "h298_h0": 9.904,
+   "janaf_id": "H-064",
    "ranges": [
     {
      "coefficients": [
@@ -275,6 +289,8 @@
    "elements": {
     "N": 2
    },
+   "h298_h0": 8.67,
+   "janaf_id": "N-023",
    "ranges": [
     {
      "coefficients": [
@@ -326,6 +342,8 @@
     "H": 3,
     "N": 1
    },
+   "h298_h0": 10.045,
+   "janaf_id": "H-083",
    "ranges": [
     {
      "coefficients": [
@@ -362,6 +380,8 @@
    "elements": {
     "O": 2
    },
+   "h298_h0": 8.683,
+   "janaf_id": "O-029",
    "ranges": [
     {
      "coefficients": [

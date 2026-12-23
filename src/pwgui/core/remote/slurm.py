@@ -85,9 +85,14 @@ _SHORT_STATES = {
     "SE": "SPECIAL_EXIT",
 }
 _ACTIVE_RUNNING = frozenset(
-    {"RUNNING", "COMPLETING", "SUSPENDED", "SIGNALING", "STAGE_OUT", "RESIZING"}
+    {"RUNNING", "COMPLETING", "SUSPENDED", "STOPPED", "SIGNALING", "STAGE_OUT", "RESIZING"}
 )
-_ACTIVE_QUEUED = frozenset({"PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED"})
+_ACTIVE_QUEUED = frozenset(
+    {"PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "SPECIAL_EXIT"}
+)
+#: Slurm states of a job that is still queued or running (STOPPED keeps its allocation, and
+#: SPECIAL_EXIT is a requeued job on hold)
+ACTIVE_SLURM_STATES: frozenset[str] = _ACTIVE_RUNNING | _ACTIVE_QUEUED
 
 
 @dataclass(frozen=True)
@@ -202,6 +207,8 @@ def batch_script(
     ]
     lines += list(profile.setup)
     lines.append(f"export OMP_NUM_THREADS={shlex.quote(str(omp))}")
+    # since Slurm 22.05 srun no longer takes --cpus-per-task from the allocation
+    lines.append(f"export SRUN_CPUS_PER_TASK={shlex.quote(str(omp))}")
     lines.append(f"cd {shlex.quote(workdir)}")
     lines.append(
         f"exec {runtime_python_expr(profile, digest)} -m pwgui.core.run.supervisor "
@@ -590,6 +597,10 @@ def slurm_status_lines(text: str, job_id: str | None = None) -> SlurmStatus | No
 
 
 # ---------------------------------------------------------------------- cluster query
+#: squeue exits 1 with this when every job asked for has left its memory (MinJobAge)
+_INVALID_JOB_ID = "invalid job id"
+
+
 @dataclass(frozen=True)
 class SlurmQuery:
     """The Slurm states of a cluster's jobs, from one squeue and (if needed) one sacct call."""
@@ -634,6 +645,8 @@ def query_slurm(
             squeue_ok = True
             for job_id, status in parse_squeue_all(squeue.stdout).items():
                 statuses[job_id] = status
+        elif _INVALID_JOB_ID in f"{squeue.stderr}{squeue.stdout}".lower():
+            squeue_ok = True  # an answer: Slurm has forgotten the job, so it ended
         else:
             squeue_failure = detail(squeue)
 

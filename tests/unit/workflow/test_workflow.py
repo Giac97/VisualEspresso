@@ -383,13 +383,14 @@ def test_property_programs_are_the_planned_ones(lib) -> None:
         assert set(PROPERTY_PROGRAMS[prop]) <= {s.program for s in workflow.steps}, prop
 
 
-def test_properties_missing_programs(fake_qe, tmp_path) -> None:
+def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
     from pwgui.config import Config
     from pwgui.core.workflow.recipes import properties_missing_programs
 
     assert properties_missing_programs(Config(qe_bin_dir=fake_qe)) == {}
     partial = tmp_path / "bin"
     partial.mkdir()
+    monkeypatch.setenv("PATH", str(partial))  # btp2 or bader may be installed here
     for program in ("pw.x", "dos.x"):
         (partial / program).symlink_to(fake_qe / program)
     missing = properties_missing_programs(Config(qe_bin_dir=partial))

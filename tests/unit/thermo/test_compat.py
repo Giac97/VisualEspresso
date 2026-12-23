@@ -162,3 +162,60 @@ def test_spin_polarized_reference_is_a_warning_not_an_error() -> None:
     assert "thermo.spin_differs" in codes(s, "warning")
     # between phases it is still an error
     assert "thermo.settings_differ" in codes(make([slab("a"), slab("b", settings=polarized)]))
+
+
+def hubbard(**by_element: str) -> dict:
+    return {**SETTINGS, "hubbard": by_element}
+
+
+def test_hubbard_u_is_compared_per_shared_element() -> None:
+    """A U on Fe says nothing against an O₂ molecule, which has no Fe."""
+    fe = {"pseudos": {"Fe": "ff", "O": "bb"}}
+    refs = {
+        "Fe": Phase("fe", "Fe bulk", -10.0, {"Fe": 1}, 0.0),
+        "O": Phase("o2", "O2", -20.0, {"O": 2}, 0.0, settings=SETTINGS),
+    }
+    res = (ReservoirSpec("Fe", "solid", "fe"), ReservoirSpec("O", "gas", "o2", gas="O2"))
+
+    def system(u_phase: str, u_bulk: str | None) -> System:
+        bulk = {**(hubbard(Fe=u_bulk) if u_bulk else SETTINGS), "pseudos": {"Fe": "ff"}}
+        oxide = slab("a", composition={"Fe": 4, "O": 4}, settings={**hubbard(Fe=u_phase), **fe})
+        return make([oxide], {**refs, "Fe": replace(refs["Fe"], settings=bulk)}, res)
+
+    assert codes(system("3d 4 eV", "3d 4 eV"), "error") == []
+    assert codes(system("3d 4 eV", None), "error") == ["thermo.settings_differ"]
+    assert codes(system("3d 4 eV", "3d 5 eV"), "error") == ["thermo.settings_differ"]
+
+
+def test_an_element_the_first_phase_lacks_is_compared_too() -> None:
+    """The clean slab has no O, but the oxygen files of the others must still agree."""
+    clean = slab("clean", settings={**SETTINGS, "pseudos": {"Pt": "aa"}})
+    platinum = Phase("ptb", "Pt", -10.0, {"Pt": 1}, 0.0, settings=clean.settings)
+    oxygen = Phase("o2", "O2", -20.0, {"O": 2}, 0.0, settings={**SETTINGS, "pseudos": {"O": "bb"}})
+    refs = {"Pt": platinum, "O": oxygen}
+    other_o = {**SETTINGS, "pseudos": {"Pt": "aa", "O": "other"}}
+    covered = slab("covered", composition={"Pt": 4, "O": 1}, settings=other_o)
+    issues = [i for i in check(make([clean, covered], refs)) if i.code == "thermo.settings_differ"]
+    assert [i.where for i in issues] == ["o2"]
+    same = slab("covered", composition={"Pt": 4, "O": 1})
+    assert "thermo.settings_differ" not in codes(make([clean, same], refs))
+
+
+def test_a_compound_gas_needs_the_other_elements_reservoir() -> None:
+    water = Phase("w", "H2O", -30.0, {"H": 2, "O": 1}, 0.0, settings=SETTINGS)
+    h2 = Phase("h", "H2", -6.0, {"H": 2}, 0.0, settings=SETTINGS)
+    pt = Phase("ptb", "Pt bulk", -10.0, {"Pt": 1}, 0.0, settings=SETTINGS)
+    base = (ReservoirSpec("Pt", "solid", "ptb"), ReservoirSpec("O", "gas", "w", gas="H2O"))
+    phases = [slab("a", composition={"Pt": 4, "O": 1})]
+
+    def found(*extra: ReservoirSpec, h: Phase = h2) -> list[str]:
+        refs = {"Pt": pt, "O": water, **({"H": h} if extra else {})}
+        system = make(phases, refs, (*base, *extra))
+        return codes(
+            replace(system, spec=replace(system.spec, axes=(AxisSpec("T", 600, 800, 3),))), "error"
+        )
+
+    assert found() == ["thermo.gas_elements"]
+    assert found(ReservoirSpec("H", "gas", "h", gas="H2")) == []
+    # both from water: each would define the other
+    assert found(ReservoirSpec("H", "gas", "w", gas="H2O"), h=water) == ["thermo.gas_elements"] * 2

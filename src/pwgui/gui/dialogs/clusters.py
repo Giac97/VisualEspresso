@@ -243,10 +243,12 @@ class ClustersPage(QWidget):
         self._profiles.pop(self._current, None)
         self._profiles[profile.name] = profile
         if profile.name != self._current:
-            row = self.list.currentRow()
+            # by name: while the selection changes, the current item is already the next one
+            for row in range(self.list.count()):
+                if self.list.item(row).text() == self._current:
+                    self.list.item(row).setText(profile.name)
+                    break
             self._current = profile.name
-            self.list.currentItem().setText(profile.name)
-            self.list.setCurrentRow(row)
         self.changed.emit()
 
     def add_cluster(self) -> None:

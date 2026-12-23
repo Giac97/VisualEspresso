@@ -47,7 +47,9 @@ from pwgui.errors import PwguiError
 DEFAULT_NUM_ITER = 200
 #: the run counts as converged when the last iteration changed the spread by less (Å²)
 CONVERGED_DELTA = 1e-8
-_CHI = re.compile(r"<PP_CHI\.\d+\b[^>]*?\bl=\"\s*(\d+)\s*\"")
+_CHI = re.compile(r"<PP_CHI\.\d+\b[^>]*>")
+_CHI_L = re.compile(r"\bl=\"\s*(\d+)\s*\"")
+_CHI_OCCUPATION = re.compile(r"\boccupation=\"\s*([-+\d.EeDd]+)\s*\"")
 
 
 class WannierError(PwguiError):
@@ -107,8 +109,13 @@ def _file_chi(path: Path) -> int | None:
         text = path.read_text(errors="replace")
     except OSError:
         return None
-    ls = [int(m) for m in _CHI.findall(text)]
-    return sum(2 * ell + 1 for ell in ls) if ls else None
+    count = 0
+    for tag in _CHI.findall(text):
+        ell, occupation = _CHI_L.search(tag), _CHI_OCCUPATION.search(tag)
+        # like QE (n_atom_wfc): a negative occupation marks an unbound function it ignores
+        if ell and not (occupation and float(re.sub("[Dd]", "e", occupation[1])) < 0):
+            count += 2 * int(ell[1]) + 1
+    return count or None
 
 
 def resolved_mode(scf: PwCalculation, post: PostOptions) -> str:
@@ -292,7 +299,10 @@ def read_projectability(path: Path) -> tuple[NDArray[np.float64], NDArray[np.flo
 
 def fit_scdm(energies: NDArray[np.float64], projectability: NDArray[np.float64]) -> ScdmFit:
     """Least-squares fit of p(E) = ½ erfc((E − μ)/σ) to the projectabilities (Vitale et al.:
-    SCDM weights follow where the bands are made of the atomic functions). The frozen window
+    SCDM weights follow where the bands are made of the atomic functions). They then take
+    ``scdm_mu`` = μ − 3σ, for SCDM without a frozen window; PWGui freezes the atomic bands and
+    keeps μ, because there the shift does not help (Si: same bands; Al: 0.63 instead of 0.51 eV
+    largest deviation, measured with QE 7.5). The frozen window
     ends where the fit drops to ``FROZEN_PROJECTABILITY``. Raises WannierError when the
     projectability never falls (no conduction states to separate) or never rises."""
     e = np.asarray(energies, float)

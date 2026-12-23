@@ -647,6 +647,13 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     so no `environ.in` writer can be checked against a real run. The menu keeps a disabled
     "Implicit Solvation (Environ)" action. M5 closes with WP1–WP10 and WP12.
 
+41. **Review of M4 and M5 (2026-12-23).** Corrected: gas chemical potentials are relative to 0 K
+    (H(T) − H(0)), as DFT energies are; TDDFPT broadenings are written in Ry; Bader distances are
+    converted from bohr; password logins work (`SSH_ASKPASS` must be one executable path). For
+    40a, shifting the fitted SCDM centre to μ − 3σ (Vitale et al.) was measured and not adopted:
+    with PWGui's frozen window Si is unchanged (242 against 243 meV) and Al is worse (634 against
+    508 meV). Details in M4.md and M5.md.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT only, or also phonopy finite displacements?

@@ -4,6 +4,7 @@ whole run through the fakes (fake sbatch starts the batch script locally in the 
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shlex
 import sys
@@ -32,7 +33,7 @@ from pwgui.core.remote.jobs import (
 )
 from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.remote.runtime import runtime_dir
-from pwgui.core.remote.slurm import SlurmQuery
+from pwgui.core.remote.slurm import SlurmQuery, SlurmStatus
 from pwgui.core.remote.ssh import Connection
 from pwgui.core.run.jobfile import read_job, write_job
 from pwgui.core.run.local import RunSpec, attach, collect
@@ -630,3 +631,104 @@ def test_cli_workflow_show_remote_syncs(capsys, tmp_path, fake_remote, monkeypat
     assert "running" in out
     assert read_job(local)["state"] == "running"
     assert (local / "steps" / "dos" / "dos.out").is_file()
+
+
+def test_a_failing_squeue_is_not_a_failed_job(tmp_path):
+    """squeue timed out and accounting does not know the job (yet): it may well be running."""
+    local, _remote, _submission, profile = make_mirror(tmp_path)
+    job = attach_remote(local, profile=profile, connection=connection_for(profile, tmp_path))
+    status = job.status_from_query(SlurmQuery(squeue_ok=False, sacct_ok=True))
+    assert (status.state, status.disconnected, status.final) == ("running", True, False)
+    # an answering squeue that no longer lists it means that it ended
+    assert job.status_from_query(SlurmQuery()).final
+
+
+def test_a_job_slurm_has_forgotten_has_ended(tmp_path, monkeypatch):
+    """squeue exits 1 with "Invalid job id" once the job left its memory: that is an answer."""
+    from pwgui.core.remote.slurm import query_slurm
+    from pwgui.core.remote.ssh import CommandResult
+
+    class Cluster:
+        def __init__(self, message: str) -> None:
+            self.message = message
+
+        def run(self, argv, **_kw):
+            ok = argv[0] == "sacct"
+            return CommandResult(0 if ok else 1, "", "" if ok else self.message)
+
+    gone = query_slurm(Cluster("slurm_load_jobs error: Invalid job id specified"), ["1"])  # type: ignore[arg-type]
+    assert gone.squeue_ok
+    down = query_slurm(Cluster("slurm_load_jobs error: Unable to contact controller"), ["1"])  # type: ignore[arg-type]
+    assert not down.squeue_ok
+
+
+def test_completed_before_the_last_job_file_is_visible(tmp_path, monkeypatch):
+    """Slurm says COMPLETED while the file system still shows the old job.json: one more fetch."""
+    local, _remote, _submission, profile = make_mirror(tmp_path)
+    job = attach_remote(local, profile=profile, connection=connection_for(profile, tmp_path))
+    record, fetches = read_job(local), []
+
+    def fetch(**_kw) -> None:
+        fetches.append(1)
+        if len(fetches) == 2:
+            write_job(local, {**record, "state": "done"})
+
+    monkeypatch.setattr(job, "fetch", fetch)
+    monkeypatch.setattr(remote_jobs, "STALE_JOB_RETRY_S", 0.0)
+    ended = remote_jobs.RemoteJobStatus("failed", slurm=SlurmStatus("COMPLETED"))
+    assert job.fetch_final(ended).state == "done"
+    assert len(fetches) == 2
+    # a job Slurm killed never wrote one: no second look, Slurm's answer stands
+    write_job(local, record)
+    fetches.clear()
+    killed = remote_jobs.RemoteJobStatus("timeout", slurm=SlurmStatus("TIMEOUT"))
+    assert job.fetch_final(killed).state == "timeout"
+    assert len(fetches) == 1
+
+
+def test_wait_mirrors_the_output_at_the_profiles_interval(tmp_path, monkeypatch):
+    local, _remote, _submission, profile = make_mirror(tmp_path)
+    profile = dataclasses.replace(profile, poll_interval_s=60)
+    job = attach_remote(local, profile=profile, connection=connection_for(profile, tmp_path))
+    states = iter(["running", "running", "done"])
+    synced, slept = [], []
+    monkeypatch.setattr(job, "poll", lambda: remote_jobs.RemoteJobStatus(next(states)))
+    monkeypatch.setattr(job, "sync", lambda: synced.append(1))
+    monkeypatch.setattr(
+        job, "fetch", lambda: write_job(local, {**read_job(local), "state": "done"})
+    )
+    monkeypatch.setattr(remote_jobs.time, "sleep", slept.append)
+    assert job.wait() == "done"
+    assert len(synced) == 2  # while it runs
+    assert slept == [60.0, 60.0]
+
+
+def test_steps_of_a_workflow_slurm_ended_are_not_left_running(tmp_path):
+    steps = {"scf": {"state": "done"}, "nscf": {"state": "running"}}
+    local, _remote, _submission, profile = make_mirror(
+        tmp_path, kind="workflow", job={"steps": steps}
+    )
+    job = attach_remote(local, profile=profile, connection=connection_for(profile, tmp_path))
+    assert isinstance(job, RemoteWorkflowJob)
+    job.apply_poll(remote_jobs.RemoteJobStatus("running"))
+    assert job.step_states() == {"scf": "done", "nscf": "running", "dos": "pending"}
+    job.apply_poll(remote_jobs.RemoteJobStatus("timeout"))
+    assert job.step_states() == {"scf": "done", "nscf": "interrupted", "dos": "interrupted"}
+
+
+def test_a_workflow_whose_fetch_fails_is_checked_again_later(tmp_path, monkeypatch):
+    """One unreachable cluster must not stop the project from checking its other workflows."""
+    local, _remote, _submission, profile = make_mirror(tmp_path, kind="workflow")
+    job = attach_remote(local, profile=profile, connection=connection_for(profile, tmp_path))
+    assert isinstance(job, RemoteWorkflowJob)
+    monkeypatch.setattr(job, "poll", lambda: remote_jobs.RemoteJobStatus("failed"))
+
+    def broken() -> None:
+        raise RemoteError("rsync: connection lost")
+
+    monkeypatch.setattr(job, "fetch", broken)
+    found, check = check_workflow(local, job=job)
+    assert found is job
+    assert check is not None
+    assert not job.finished
+    assert check.state == "running"

@@ -23,18 +23,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "src" / "pwgui" / "core" / "thermo" / "data"
 URL = "https://webbook.nist.gov/cgi/cbook.cgi?ID={id}&Units=SI&Mask=1"
-#: formula -> (WebBook CAS id, element counts)
-SPECIES: dict[str, tuple[str, dict[str, int]]] = {
-    "H2": ("C1333740", {"H": 2}),
-    "O2": ("C7782447", {"O": 2}),
-    "N2": ("C7727379", {"N": 2}),
-    "F2": ("C7782414", {"F": 2}),
-    "Cl2": ("C7782505", {"Cl": 2}),
-    "CO": ("C630080", {"C": 1, "O": 1}),
-    "CO2": ("C124389", {"C": 1, "O": 2}),
-    "H2O": ("C7732185", {"H": 2, "O": 1}),
-    "NH3": ("C7664417", {"N": 1, "H": 3}),
-    "CH4": ("C74828", {"C": 1, "H": 4}),
+JANAF_URL = "https://janaf.nist.gov/tables/{id}.txt"
+#: formula -> (WebBook CAS id, JANAF table, element counts)
+SPECIES: dict[str, tuple[str, str, dict[str, int]]] = {
+    "H2": ("C1333740", "H-050", {"H": 2}),
+    "O2": ("C7782447", "O-029", {"O": 2}),
+    "N2": ("C7727379", "N-023", {"N": 2}),
+    "F2": ("C7782414", "F-054", {"F": 2}),
+    "Cl2": ("C7782505", "Cl-073", {"Cl": 2}),
+    "CO": ("C630080", "C-093", {"C": 1, "O": 1}),
+    "CO2": ("C124389", "C-095", {"C": 1, "O": 2}),
+    "H2O": ("C7732185", "H-064", {"H": 2, "O": 1}),
+    "NH3": ("C7664417", "H-083", {"N": 1, "H": 3}),
+    "CH4": ("C74828", "C-067", {"C": 1, "H": 4}),
 }
 LETTERS = "ABCDEFGH"
 
@@ -70,14 +71,32 @@ def parse_shomate(html: str) -> list[dict[str, object]]:
     return ranges
 
 
+def parse_h298_h0(table: str) -> float:
+    """H°(298.15 K) − H°(0 K) in kJ/mol from a JANAF table (its H-H(Tr) column at 0 K)."""
+    for line in table.splitlines():
+        cells = line.split("\t")
+        if cells[0].strip() == "0" and len(cells) > 4:
+            value = -float(cells[4])
+            if value <= 0:
+                break
+            return value
+    raise ValueError("no H-H(Tr) at 0 K in the JANAF table")
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     gases = {}
-    for name, (cas, elements) in SPECIES.items():
+    for name, (cas, janaf, elements) in SPECIES.items():
         ranges = parse_shomate(fetch(URL.format(id=cas)))
-        gases[name] = {"elements": elements, "webbook_id": cas, "ranges": ranges}
+        gases[name] = {
+            "elements": elements,
+            "webbook_id": cas,
+            "janaf_id": janaf,
+            "h298_h0": parse_h298_h0(fetch(JANAF_URL.format(id=janaf))),
+            "ranges": ranges,
+        }
         print(f"{name}: {[(r['t_min'], r['t_max']) for r in ranges]}")
-    data = {"format": 1, "gases": gases}
+    data = {"format": 2, "gases": gases}
     text = json.dumps(data, indent=1, sort_keys=True) + "\n"
     (OUT / "gases.json").write_text(text, encoding="utf-8")
     digest = hashlib.sha256(text.encode()).hexdigest()
@@ -87,6 +106,8 @@ def main() -> int:
         "        M. W. Chase Jr., NIST-JANAF Thermochemical Tables, 4th ed., J. Phys. Chem. Ref.",
         "        Data, Monograph 9 (1998). Parsed from the 'Gas Phase Heat Capacity (Shomate",
         "        Equation)' tables by tools/fetch_thermo.py.",
+        "h298_h0: H(298.15 K) - H(0 K) in kJ/mol, from the 0 K row of the NIST-JANAF tables",
+        "        (https://janaf.nist.gov/, table janaf_id).",
         "Terms: NIST data are freely available for use with attribution (see the WebBook's",
         "       copyright notice); coefficients are facts, copied unmodified.",
         f"Retrieved: {datetime.now(UTC):%Y-%m-%d}",

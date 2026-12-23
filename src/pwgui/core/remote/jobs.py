@@ -43,6 +43,7 @@ from pwgui.core.remote.launcher import launcher_settings
 from pwgui.core.remote.profiles import DEFAULT_WORKROOT, ClusterProfile
 from pwgui.core.remote.runtime import is_installed, package_hash, resolve_remote_dir
 from pwgui.core.remote.slurm import (
+    ACTIVE_SLURM_STATES,
     SlurmQuery,
     SlurmStatus,
     batch_script,
@@ -510,24 +511,11 @@ def submit_remote(
 # ---------------------------------------------------------------------- WP4: mirror, poll, fetch
 #: Slurm query timeout for polling a mirror
 QUERY_TIMEOUT_S = 30.0
-#: how often a CLI wait checks a remote job's state
-WAIT_POLL_S = 0.5
-#: Slurm states of a job that is still queued or running
-ACTIVE_SLURM_STATES: frozenset[str] = frozenset(
-    {
-        "PENDING",
-        "CONFIGURING",
-        "RUNNING",
-        "COMPLETING",
-        "SUSPENDED",
-        "SIGNALING",
-        "STAGE_OUT",
-        "RESIZING",
-        "REQUEUED",
-        "REQUEUE_HOLD",
-        "REQUEUE_FED",
-    }
-)
+#: how often ``cancel`` asks Slurm whether the supervisor has stopped
+CANCEL_POLL_S = 5.0
+#: Slurm can report COMPLETED before the shared file system shows the supervisor's last job.json:
+#: wait this long and fetch once more before believing that it never wrote one
+STALE_JOB_RETRY_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -624,6 +612,12 @@ class RemoteJob(LocalJob):
                 error=query.error,
             )
         slurm = lookup_status(query.statuses, self.submission.job_id)
+        if slurm is None and not query.squeue_ok:
+            # only accounting answered and it does not know the job: it may well be running
+            why = "squeue did not answer"
+            current = record.get("state", "submitted")
+            state = cast(JobState, current if current in ("submitted", "running") else "submitted")
+            return RemoteJobStatus(state, f"disconnected: {why}", disconnected=True, error=why)
         mapped = map_slurm_state(slurm if slurm is not None else "", record)
         return RemoteJobStatus(mapped.state, mapped.message, slurm=slurm)
 
@@ -647,6 +641,31 @@ class RemoteJob(LocalJob):
         """Keep the latest poll's result so GUI-thread reads never touch ssh."""
         self._polled = status
 
+    def refresh(self) -> RemoteJobStatus:
+        """Ask Slurm once, bring the mirror up to date (small files while the job runs,
+        everything once it ended) and keep the result for :meth:`status`."""
+        result = self.poll()
+        if not result.disconnected:
+            if (result.final or result.slurm_terminal) and not self.submission.complete:
+                result = self.fetch_final(result)
+            elif result.state == "running":
+                self.sync()
+        self.apply_poll(result)
+        return result
+
+    def fetch_final(self, status: RemoteJobStatus) -> RemoteJobStatus:
+        """Fetch the mirror of a job that Slurm has ended; its fetched ``job.json`` decides the
+        state. If Slurm says the job completed but the file is not final yet, fetch once more."""
+        self.fetch()
+        lagging = status.slurm is None or status.slurm.state == "COMPLETED"
+        if self.info().get("state") not in FINAL_STATES and lagging:
+            time.sleep(STALE_JOB_RETRY_S)
+            self.fetch()
+        info = self.info()
+        if info.get("state") in FINAL_STATES:
+            return self.status_from_query(SlurmQuery(), info)
+        return status  # after e.g. scancel the record stays stale: Slurm's answer holds
+
     def status(self) -> JobState:
         if self._polled is not None:
             return self._polled.state
@@ -660,17 +679,15 @@ class RemoteJob(LocalJob):
         on_line: Any = None,
         cancel: Any = None,
         timeout_s: float | None = None,
-        poll_s: float = WAIT_POLL_S,
+        poll_s: float | None = None,
     ) -> JobState:
+        """Follow the job until it ends (or the cluster stops answering), passing its output on
+        as it is mirrored. Slurm is asked every ``poll_s`` (the profile's ``poll_interval_s``)."""
+        interval = float(self.profile.poll_interval_s) if poll_s is None else poll_s
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         stop = False
         while True:
-            result = self.poll()
-            if (result.final or result.slurm_terminal) and not self.submission.complete:
-                self.fetch()
-                if self.info().get("state") in FINAL_STATES:
-                    result = self.status_from_query(SlurmQuery(), self.info())
-            self.apply_poll(result)
+            result = self.refresh()
             lines = [] if isinstance(self, WorkflowJob) else self.read_output()
             if result.final and not isinstance(self, WorkflowJob):
                 lines += self.read_output() + self.flush_output()
@@ -684,7 +701,13 @@ class RemoteJob(LocalJob):
                 stop = True
             if deadline is not None and time.monotonic() > deadline:
                 return result.state
-            time.sleep(poll_s)
+            pause = interval
+            if deadline is not None:
+                pause = min(pause, max(0.0, deadline - time.monotonic()) + 0.01)
+            if cancel is not None and not stop:
+                cancel.wait(pause)
+            else:
+                time.sleep(pause)
 
     # ------------------------------------------------------------------ transfers
     def set_complete(self, complete: bool) -> None:
@@ -747,7 +770,7 @@ class RemoteJob(LocalJob):
         self.set_complete(True)
 
     # ------------------------------------------------------------------ cancel / delete
-    def cancel(self, *, timeout_s: float = 30.0, poll_s: float = WAIT_POLL_S) -> None:
+    def cancel(self, *, timeout_s: float = 30.0, poll_s: float = CANCEL_POLL_S) -> None:
         """Pending → ``scancel``; running → write the remote ``cancel`` file, then ``scancel``
         if Slurm still runs it after :data:`CANCEL_SCANCEL_DELAY_S`."""
         if self.info().get("state") in FINAL_STATES:
@@ -870,13 +893,9 @@ def ensure_remote_fetched(job: LocalJob) -> bool:
         job.apply_poll(status)  # later GUI-thread status() calls use this, not ssh
         if not (status.final or status.slurm_terminal):
             return False
-    job.fetch()
-    info = job.info()
-    if info.get("state") in FINAL_STATES:
-        job.apply_poll(job.status_from_query(SlurmQuery(), info))
-    elif status is not None:
-        # Slurm's answer still decides; the fetched job.json is stale (e.g. after scancel).
-        job.apply_poll(status)
+    if status is None:  # the mirrored job.json is final already
+        status = job.status_from_query(SlurmQuery())
+    job.apply_poll(job.fetch_final(status))
     return True
 
 

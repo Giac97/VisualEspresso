@@ -52,7 +52,8 @@ def load_optics(workdir: str | Path, step: str | None = None) -> OpticsData:
     eps = found[0]
     job = attach_workflow(workdir)
     state = (job.step_states() if job is not None else {}).get(eps.name, "pending")
-    metal = str(workflow.root.get("system", "occupations", "")) in ("smearing", "tetrahedra_opt")
+    occupations = str(workflow.root.get("system", "occupations", ""))
+    metal = occupations == "smearing" or occupations.startswith("tetrahedra")
     try:
         data = load_step_results(workdir / STEPS_DIR / eps.name)
     except StepAnalysisError as exc:

@@ -78,16 +78,13 @@ def test_command_line() -> None:
         "b.cube",
         "-b",
         "neargrid",
-    )
-    assert bader_arguments(
-        "a.cube", None, PostOptions(bader_vacuum="off", bader_method="weight")
-    ) == (
-        "a.cube",
-        "-b",
-        "weight",
         "-vac",
         "off",
     )
+    # explicit: bader's own default is off, so "auto" without a flag would do nothing
+    assert bader_arguments(
+        "a.cube", None, PostOptions(bader_vacuum="auto", bader_method="weight")
+    ) == ("a.cube", "-b", "weight", "-vac", "auto")
 
 
 def test_read_a_real_run(post_run) -> None:
@@ -95,6 +92,10 @@ def test_read_a_real_run(post_run) -> None:
     assert len(result.charge) == 3
     assert result.electrons == pytest.approx(24.0259)
     assert result.vacuum_volume == 0.0
+    # ACF.dat of a cube file is in bohr: the basins fill the cell, a³/4 in Å³
+    assert result.volume.sum() == pytest.approx(5.55**3 / 4, rel=1e-3)
+    assert result.positions[0] == pytest.approx([5.55 / 4] * 3, abs=1e-3)  # Na in antifluorite
+    assert result.min_distance.max() < 2.0
     valence = [9.0, 9.0, 6.0]  # Na (2s2p3s) twice, O
     net = result.net(valence)
     assert min(net[0], net[1]) > 0.5  # Na is a cation
@@ -114,3 +115,15 @@ def test_unreadable_files(tmp_path) -> None:
     (tmp_path / "ACF.dat").write_text(" #  X Y Z\n")
     with pytest.raises(BaderError, match="did bader finish"):
         read_acf(tmp_path / "ACF.dat")
+
+
+def test_a_charged_cell_is_not_a_coarse_grid() -> None:
+    from pwgui.core.workflow.bader_data import BaderData
+
+    valence = np.array([9.0, 9.0, 6.0])
+    ion = BaderData("x", "bader", "done", True, valence=valence, electrons=23.0, tot_charge=1.0)
+    assert ion.grid_error == pytest.approx(0.0)
+    assert not ion.coarse
+    assert BaderData(
+        "x", "bader", "done", True, valence=valence, electrons=23.0
+    ).coarse  # neutral: one is missing

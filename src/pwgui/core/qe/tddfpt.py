@@ -30,7 +30,7 @@ from pwgui.core.qe.options import PostOptions
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.validate import Issue
 from pwgui.errors import PwguiError
-from pwgui.units import HA_EV
+from pwgui.units import HA_EV, RY_EV
 
 Mode = str  # "molecule" or "eels"
 EXTRAPOLATIONS = ("no", "osc", "bi-osc")
@@ -157,7 +157,8 @@ def spectrum_text(
         "itermax0": int(post.tddfpt_itermax),
         "itermax": int(post.tddfpt_itermax_extrapolated),
         "extrapolation": post.tddfpt_extrapolation,
-        "epsil": float(post.tddfpt_smear_ev),
+        # always in Ry, whatever ``units`` says (turbo_spectrum.f90 converts only the grid)
+        "epsil": round(float(post.tddfpt_smear_ev) / RY_EV, 10),
         "units": 1,
         "start": float(post.tddfpt_wmin_ev),
         "end": float(post.tddfpt_wmax_ev),

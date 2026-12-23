@@ -39,8 +39,17 @@ def variables(system: System) -> list[str]:
     return out
 
 
-def mu_atom(system: System, r: ReservoirSpec, env: Env) -> Array:
-    """Chemical potential per atom of reservoir ``r`` (eV, absolute, the DFT energy scale)."""
+def mu_atom(system: System, r: ReservoirSpec, env: Env, _above: tuple[str, ...] = ()) -> Array:
+    """Chemical potential per atom of reservoir ``r`` (eV, absolute, the DFT energy scale).
+
+    A gas of several elements fixes only a sum: μ_O = μ(H₂O) − 2 μ_H, so the other elements need
+    reservoirs of their own that do not lead back to this one."""
+    if r.species in _above:
+        raise ThermoError(
+            f"The reservoirs of {' and '.join(dict.fromkeys(_above))} define each other; take one "
+            "of them from its element.",
+            "thermo.gas_elements",
+        )
     ref = system.references.get(r.species)
     if ref is None:
         raise ThermoError(
@@ -61,6 +70,17 @@ def mu_atom(system: System, r: ReservoirSpec, env: Env) -> Array:
             + g.delta_mu_ev(t)
             + K_BOLTZMANN_EV * t * np.log(10.0) * (log10_p + np.log10(1.0 / P0_BAR))
         )
+        by_species = {q.species: q for q in system.spec.reservoirs}
+        for other, count in g.elements.items():
+            if other == r.species:
+                continue
+            if other not in by_species:
+                raise ThermoError(
+                    f"{r.gas} sets the chemical potential of {r.species} only together with "
+                    f"{other}, which has no reservoir.",
+                    "thermo.gas_elements",
+                )
+            mu = mu - count * mu_atom(system, by_species[other], env, (*_above, r.species))
         return np.asarray(mu / n, float)
     n_ref = ref.composition.get(r.species, 0)
     if n_ref == 0:

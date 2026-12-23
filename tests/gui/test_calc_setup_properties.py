@@ -361,3 +361,17 @@ def test_wannier_needs_an_unpolarized_calculation(dialog) -> None:
     check = dialog.property_checks["wannier"]
     assert not check.isEnabled()
     assert "Spin treatment" in dialog._unavailable_labels["wannier"].text()
+
+
+def test_options_without_a_field_survive_the_dialog(dialog) -> None:
+    """An option no field shows must not fall back to its default when a run is revised."""
+    post = PostOptions(bader_method="weight", wannier_win={"num_iter": 500}, optics_shift_ev=0.6)
+    dialog.set_options(CalcOptions(post=post))
+    assert dialog.options().post == post
+
+
+def test_a_temperature_that_is_no_number_is_an_error_not_dropped(dialog) -> None:
+    dialog.tr_temperatures.setText("300, 600,")
+    assert dialog.post_options().transport_temperatures == (300.0, 600.0)
+    dialog.tr_temperatures.setText("300 K, 600")
+    assert dialog.post_options().transport_temperatures == ()

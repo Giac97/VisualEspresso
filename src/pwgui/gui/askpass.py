@@ -4,7 +4,7 @@
 OpenSSH runs the program named by ``SSH_ASKPASS`` when it needs a password, a key passphrase,
 a one-time verification code or an answer to a host-key question. PWGui points ssh at::
 
-    SSH_ASKPASS=<python> -m pwgui.gui.askpass
+    SSH_ASKPASS=<cache>/askpass        (runs <python> -m pwgui.gui.askpass "$@")
     SSH_ASKPASS_REQUIRE=force
 
 The dialog shows ssh's prompt text verbatim and turns echo off when the prompt asks for a
@@ -13,6 +13,7 @@ secret. The answer goes to stdout; nothing is stored by PWGui.
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from collections.abc import Sequence
@@ -26,6 +27,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from pwgui.config import default_cache_dir
 
 #: words that mark a prompt as asking for a secret rather than a yes/no answer
 _SECRET_MARKERS = (
@@ -51,8 +54,17 @@ def is_secret_prompt(prompt: str) -> bool:
 
 
 def askpass_command() -> str:
-    """The ``SSH_ASKPASS`` value for this interpreter."""
-    return shlex.join([sys.executable, "-m", "pwgui.gui.askpass"])
+    """The ``SSH_ASKPASS`` value for this interpreter: ssh executes it as one program path, not
+    as a command line, so it is a small script in PWGui's cache directory."""
+    text = f'#!/bin/sh\nexec {shlex.join([sys.executable, "-m", "pwgui.gui.askpass"])} "$@"\n'
+    path = default_cache_dir() / "askpass"
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = path.with_name(f"askpass.{os.getpid()}")
+        fresh.write_text(text, encoding="utf-8")
+        fresh.chmod(0o700)
+        fresh.replace(path)
+    return str(path)
 
 
 class AskpassDialog(QDialog):

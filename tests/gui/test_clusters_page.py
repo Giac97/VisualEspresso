@@ -113,3 +113,15 @@ def test_test_button_reads_the_login_node_pw_version(qtbot, fake_remote, tmp_pat
     qtbot.waitUntil(lambda: page.status.text().startswith(("Connected", "Error")), timeout=30000)
     assert "pw.x: PWSCF 7.5" in page.status.text()
     assert page.test_button.isEnabled()
+
+
+def test_renaming_then_selecting_another_renames_the_right_entry(qtbot) -> None:
+    page = ClustersPage({"lab": LAB, "gpu": ClusterProfile(name="gpu", host="g.example")})
+    qtbot.addWidget(page)
+    page.list.setCurrentRow(page.names().index("lab"))
+    page.name.setText("lab2")
+    page.list.setCurrentRow(page.names().index("gpu"))
+    assert sorted(page.names()) == ["gpu", "lab2"]
+    assert page.name.text() == "gpu"
+    assert page.host.text() == "g.example"
+    assert set(page.profiles()) == {"gpu", "lab2"}

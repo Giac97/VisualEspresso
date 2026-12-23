@@ -33,14 +33,14 @@ class BaderData:
     vacuum_charge: float = 0.0
     vacuum_volume: float = 0.0
     electrons: float = 0.0
+    tot_charge: float = 0.0  # of the cell: a charged cell holds fewer (or more) electrons
     error: str = ""
 
     @property
     def grid_error(self) -> float:
-        """Integrated electrons relative to the valence count."""
-        if self.valence is None or not float(self.valence.sum()):
-            return 0.0
-        return (self.electrons - float(self.valence.sum())) / float(self.valence.sum())
+        """Integrated electrons relative to the expected valence count."""
+        expected = 0.0 if self.valence is None else float(self.valence.sum()) - self.tot_charge
+        return (self.electrons - expected) / expected if expected else 0.0
 
     @property
     def coarse(self) -> bool:
@@ -87,6 +87,7 @@ def load_bader(workdir: str | Path, step: str | None = None) -> BaderData:
         float(data["vacuum_charge"]),
         float(data["vacuum_volume"]),
         float(data["electrons"]),
+        float(bader.options.get("tot_charge", 0.0)),
     )
 
 

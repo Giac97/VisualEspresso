@@ -48,7 +48,9 @@ fi
 pw=$(command -v pw.x 2>/dev/null)
 if [ -n "$pw" ]; then
   ldd "$pw" 2>/dev/null | grep -Ei 'mpi|openmpi|intel|mkl' | head -20
-  "$pw" --version 2>&1 | head -8
+  # in a directory of its own: pw.x may leave CRASH or input_tmp.in where it runs
+  probe=$(mktemp -d) && (cd "$probe" && "$pw" --version </dev/null 2>&1 | head -8)
+  [ -n "$probe" ] && rm -rf "$probe"
   strings "$pw" 2>/dev/null | grep -m1 -E 'Program PWSCF' || true
 else
   echo "pw.x: not found in the login shell's PATH"

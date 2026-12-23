@@ -1493,8 +1493,15 @@ def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2)
     """Wait for the workflow, printing each step's state when it changes."""
     import time
 
+    from pwgui.core.remote.jobs import RemoteJob
+
+    if isinstance(job, RemoteJob):  # each look is a Slurm query: at the profile's interval
+        poll_s = float(job.profile.poll_interval_s)
+
     seen: dict[str, str] = {}
     while True:
+        if isinstance(job, RemoteJob):
+            job.refresh()
         finished = job.finished
         for name, state in job.step_states().items():
             if seen.get(name, "pending") != state and not quiet:

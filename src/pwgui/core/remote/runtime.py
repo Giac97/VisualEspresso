@@ -270,11 +270,18 @@ def resolve_remote_dir(
 def is_installed(
     connection: Connection, profile: ClusterProfile, digest: str | None = None
 ) -> bool:
-    """True when the runtime for ``digest`` (default: this package) is complete on the cluster."""
+    """True when the runtime for ``digest`` (default: this package) is complete on the cluster.
+    Raises :class:`RemoteError` when the cluster did not answer."""
     digest = digest or package_hash()
     marker = _path_expr(f"{runtime_dir(profile, digest)}/{MARKER}")
     python = _path_expr(runtime_python(profile, digest))
     result = connection.run(f"test -f {marker} && test -x {python}", timeout_s=30.0)
+    if result.returncode not in (0, 1):  # ssh itself failed (255): not an answer
+        detail = (result.stderr or result.stdout).strip()
+        raise RemoteError(
+            f"Cannot check the PWGui runtime on {profile.host} (exit {result.returncode})"
+            + (f": {detail}" if detail else ".")
+        )
     return result.ok
 
 

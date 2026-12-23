@@ -4,24 +4,43 @@
 Energies compare only for the same method, so a mismatch blocks the diagram. Codes are stable
 (tests use them): ``thermo.settings_differ``, ``thermo.cell_differs``, ``thermo.unconverged``,
 ``thermo.asymmetric_slab``, ``thermo.missing_reference``, ``thermo.composition_unreachable``,
-``thermo.run_missing``, ``thermo.reference_mismatch``, ``thermo.kpoints_differ`` (warning).
+``thermo.run_missing``, ``thermo.reference_mismatch``, ``thermo.gas_elements``,
+``thermo.kpoints_differ`` (warning).
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from pwgui.core.qe.validate import Issue
 from pwgui.core.thermo.diagram import check_ranges
 from pwgui.core.thermo.gases import load_gases
-from pwgui.core.thermo.phases import Phase, System
+from pwgui.core.thermo.phases import Phase, ReservoirSpec, System
 
 LATERAL_TOL_ANG = 0.01
-SETTINGS_KEYS = ("functional", "ecutwfc", "ecutrho", "nspin", "vdw_corr", "hubbard")
+SETTINGS_KEYS = ("functional", "ecutwfc", "ecutrho", "nspin", "vdw_corr")
 
 
 def _differences(a: Phase, b: Phase, ignore: tuple[str, ...] = ()) -> list[str]:
-    out = [k for k in SETTINGS_KEYS if k not in ignore and a.settings.get(k) != b.settings.get(k)]
-    pa, pb = a.settings.get("pseudos", {}), b.settings.get("pseudos", {})
-    out += [f"pseudopotential of {el}" for el in sorted(set(pa) & set(pb)) if pa[el] != pb[el]]
+    return [k for k in SETTINGS_KEYS if k not in ignore and a.settings.get(k) != b.settings.get(k)]
+
+
+def _element_differences(runs: list[Phase]) -> list[tuple[Phase, Phase, str]]:
+    """(run, first run with the element, what differs) for the settings that belong to an
+    element: its pseudopotential and Hubbard U. Each run is compared with the first one that
+    contains the element: a clean surface says nothing about the oxygen of the others."""
+    out = []
+    first: dict[str, Phase] = {}
+    for p in runs:
+        for el in sorted(p.settings.get("pseudos", {})):
+            other = first.setdefault(el, p)
+            if other is p:
+                continue
+            if other.settings["pseudos"][el] != p.settings["pseudos"][el]:
+                out.append((p, other, f"the pseudopotential of {el}"))
+            ua, ub = ((q.settings.get("hubbard") or {}).get(el) for q in (other, p))
+            if ua != ub:
+                out.append((p, other, f"Hubbard U on {el}: {ub or 'none'}, not {ua or 'none'}"))
     return out
 
 
@@ -74,6 +93,17 @@ def check(system: System) -> list[Issue]:
                     where,
                 )
             )
+        for other in gases[r.gas].elements if r.kind == "gas" and r.gas in gases else ():
+            if other != r.species and not _independent(reservoirs, other, r.species):
+                issues.append(
+                    Issue(
+                        "error",
+                        "thermo.gas_elements",
+                        f"{r.gas} sets the chemical potential of {r.species} only together with "
+                        f"{other}: give {other} a reservoir that does not depend on {r.species}.",
+                        where,
+                    )
+                )
     members = [*system.phases, *system.limits]
     for p in system.phases:
         for el in p.composition:
@@ -125,6 +155,16 @@ def check(system: System) -> list[Issue]:
                         p.id,
                     )
                 )
+    for p, other_run, what in _element_differences(list(everything)):
+        issues.append(
+            Issue(
+                "error",
+                "thermo.settings_differ",
+                f"{p.label} differs from {other_run.label} in {what}; energies of different "
+                "methods cannot be compared.",
+                p.id,
+            )
+        )
     slabs = [p for p in system.phases if p.surfaces > 0]
     for p in slabs:
         if not _same_lateral(slabs[0], p):
@@ -169,6 +209,23 @@ def check(system: System) -> list[Issue]:
         issues.append(Issue("error", "thermo.no_phases", "Pick at least two phases.", "phases"))
     issues.sort(key=lambda i: i.level != "error")
     return issues
+
+
+def _independent(
+    reservoirs: Mapping[str, ReservoirSpec],
+    species: str,
+    of: str,
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    """Whether ``species`` has a reservoir whose chemical potential does not need ``of``'s."""
+    r = reservoirs.get(species)
+    if r is None or species == of or species in seen:
+        return False
+    gases = load_gases()
+    if r.kind != "gas" or r.gas not in gases:
+        return True
+    others = [el for el in gases[r.gas].elements if el != species]
+    return all(_independent(reservoirs, el, of, seen | {species}) for el in others)
 
 
 def _formula(p: Phase) -> str:

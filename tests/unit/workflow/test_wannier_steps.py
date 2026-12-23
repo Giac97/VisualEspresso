@@ -448,13 +448,17 @@ def test_bader_recipes(lib) -> None:
         "pwgui.plot21.cube",
         "-b",
         "neargrid",
+        "-vac",
+        "off",
     )
     assert bader.options["valence"] == [4.0, 4.0]
     assert all(step_properties(s) == ("bader",) for s in paw.steps[1:])
     # without PAW one valence density, and no reference
     nc = plan_workflow(nc_calc(lib), ["bader"])
     assert [s.name for s in nc.steps] == ["scf", "bader_valence", "bader"]
-    assert nc.step("bader").arguments == ("pwgui.plot0.cube", "-b", "neargrid")
+    assert nc.step("bader").arguments == (
+        "pwgui.plot0.cube", "-b", "neargrid", "-vac", "off",
+    )  # fmt: skip
     assert parse_properties("charges") == ["bader"]
 
 
