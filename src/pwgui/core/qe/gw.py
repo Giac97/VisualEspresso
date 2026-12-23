@@ -516,7 +516,7 @@ def error_message(stepdir: str | Path) -> str | None:
     """The last ``[ERROR]`` of p2y's or yambo's newest log (parallel runs: in ``LOG/``)."""
     logs = [
         p
-        for pattern in ("l_*", "l-*", "LOG/l*_CPU_1")
+        for pattern in ("l_*", "l-*", "LOG/l*_CPU_1", "LOG/l*_CPU_1_[0-9]*")
         for p in Path(stepdir).glob(pattern)
         if p.is_file()
     ]

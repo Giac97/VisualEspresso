@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE) and WP9 (EPW mobility) done, then Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility) and WP10 (monitor) done, then WP11–WP15 and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -159,9 +159,11 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   structure files. `reopen_last_project()` is called only from `app.main`.
   Workflows sit under their structure with their steps (run order) under them. A step is
   renamed or deleted only with its workflow.
-- A workflow job's monitor adds a steps table (`Job.step_info`, `step_messages`). Its output is
-  every step's output under `step_header` lines, and `progress`/`targets` belong to
-  `Job.progress_step`, the latest pw.x step. A workflow without a live job opens through
+- A workflow job's monitor adds a steps table (`Job.step_info`, `step_messages`) and one output
+  tab per step (`step_outputs`; `Job.output`, for the jobs panel, has them all under `step_header`
+  lines). `progress`/`targets` belong to `Job.progress_step`, the latest pw.x step;
+  `Job.step_progress` says how far each step got, with the series to plot (`step_plots`,
+  `series_table`). It follows the running step until `pick_step`. A workflow without a live job opens through
   `workflow_view` (in the background).
 - Job monitor (`gui/documents/monitor.py`) and plots (`gui/plots.py` `SeriesPlot`): thresholds come from
   core `RunTargets`, never from the GUI. Parsing happens in the `JobManager` poll task, and the GUI reads
@@ -284,7 +286,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   translations) → `p2y` → `yinit` (yambo without an input: a GW run without the setup stops
   silently) → `gw`, plus `gwbands` (pw.x path) and with `gw_check` `gwb50/75`, `gwg50/75`.
 - **p2y and yambo exit 0 on every error.** Success is in the newest log or report
-  (`Program` markers); `gw.error_message` reads the `[ERROR]` lines.
+  (`Program` markers); `gw.error_message` reads the `[ERROR]` lines. Rarely every energy is `NaN`
+  in a "successful" run: `Program.nan_files` fails the step.
 - **Yambo has its own MPI library:** always `Config.launcher_for(program)`, never `cfg.mpirun`.
   QE's launcher would start N serial copies that all "succeed".
 - Bands along the path = pw.x's bands + `interpolate_corrections`; never ypp's whole bands.
@@ -502,6 +505,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   to **`input_tmp.in`**. Run probes (e.g. version detection) in a temporary directory, never in the repository.
 - The **MPI launcher must be configured explicitly** (`qe.mpirun`) and not taken from `PATH`. On the dev machine,
   `pw.x` is linked against the system OpenMPI (`/usr/lib64/openmpi`), while `PATH` has conda's `mpirun`.
+- **Progress of a running step** (`core/qe/progress.py`, M6 WP10): a new program that runs long gets a
+  `StepParser` in `step_parser()`, tested on a real output, and `Program.live_logs` if it reports
+  to files. A fraction is of the step, or of `stage`; never invent one for runs that end when they
+  converge. pw.x names its k-points only with `verbosity = 'high'` (`_non_scf` sets it).
 - **Codes** (`core/codes/registry.py`): every program a step runs has a `Program` convention
   (MPI or serial, pools, input flag, success marker and its log, failure files); add one,
   checked against a real install, before a step runs it. QE programs: `JOB DONE` on stdout and

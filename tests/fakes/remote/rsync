@@ -57,8 +57,9 @@ def matches(pattern: str, rel: str, is_dir: bool) -> bool:
             return False
     if not pattern:
         return False
-    if "/" in pattern or anchored:
-        return fnmatch.fnmatchcase(rel, pattern)
+    if "/" in pattern or anchored:  # rsync's * stops at a slash
+        parts, names = pattern.split("/"), rel.split("/")
+        return len(parts) == len(names) and all(map(fnmatch.fnmatchcase, names, parts))
     return fnmatch.fnmatchcase(Path(rel).name, pattern)
 
 

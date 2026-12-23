@@ -275,7 +275,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M3 | **Builders and databases** | Supercell, surface slab, defects, adsorbates; OPTIMADE search; 3D editing tools | Build a vacuum-padded Pt(111) slab with adsorbate and run a work function. See [`docs/implementation/M3.md`](docs/implementation/M3.md). | 3–5 |
 | M4 | **Remote execution** *(in progress from 2026-12-17, between M5 WP6 and WP7; WP1–WP5 done)* | SSH/Slurm backend, cluster profiles, staging, reattach, job queue UI; error handlers and auto-restart later | A bands workflow runs on a real cluster with the GUI closed midway. See [`docs/implementation/M4.md`](docs/implementation/M4.md). | 4–6 |
 | M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **ab initio atomistic thermodynamics (phase diagrams)**, **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands; an O/Pt(111) phase diagram from finished runs reproduces the hand-computed crossings. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 10–15 |
-| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si. See [`docs/implementation/M6.md`](docs/implementation/M6.md). | 12–17 |
+| M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** (mobility, T<sub>c</sub>); live progress of every program, retry with changes | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si. See [`docs/implementation/M6.md`](docs/implementation/M6.md). | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets (also "run all phases with identical settings" for phase diagrams); comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
 
@@ -683,6 +683,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     edges come from the interpolated bands on the fine mesh. Results are checked (fine mesh, Wannier
     functions, symmetry, Born charges) and carry warnings. Superconducting T<sub>c</sub>
     is not included.
+49. **M6 grows before Environ** (2026-12-23): a monitor that follows every program (WP10, built),
+    retrying a failed run with changed settings (WP11), EPW's Hall mobility, impurities, spin–orbit,
+    slabs and superconductivity (WP12, WP13), Yambo's exciton analysis, spin and spin–orbit (WP14,
+    WP15). Runs are never changed or retried without the user.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

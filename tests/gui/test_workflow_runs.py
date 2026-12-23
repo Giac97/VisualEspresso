@@ -141,8 +141,21 @@ def test_the_message_says_how_far_ph_got(qtbot, window, monkeypatch) -> None:
     job = window.submit_workflow(plan_workflow(calc, ["phonons"]), RunSpec(), "Si ph")
     text = "step 2 of 5: ph (ph.x), q-point 1 of 3, representation 2 of 2"
     qtbot.waitUntil(lambda: job.message == text, timeout=15000)
+    # the monitor draws ph.x's convergence instead of the SCF's, in a plot and a table
+    monitor = window.open_monitor(job)
+    qtbot.waitUntil(lambda: "residue" in monitor.step_plots, timeout=5000)
+    xs, ys = monitor.step_plots["residue"].series()
+    assert len(xs) == len(ys) == monitor.series_table.rowCount() > 0
+    assert monitor.step_plots["residue"].isVisibleTo(monitor)
+    assert not monitor.plot_area.isVisibleTo(monitor)
+    assert monitor.bar.isVisibleTo(monitor)
+    assert monitor.bar.value() == round(1000 / 6)  # half of the first of three q-points
+    assert monitor_rows(monitor)[1][5].startswith("q-point 1 of 3, representation 2 of 2")
+    monitor.pick_step("scf")
+    assert not monitor.step_plots["residue"].isVisibleTo(monitor)
     window.job_manager.stop(job)
     qtbot.waitUntil(lambda: job.finished, timeout=15000)
+    assert not monitor.bar.isVisibleTo(monitor)
 
 
 def test_running_workflow_is_picked_up_when_the_project_reopens(
@@ -251,7 +264,18 @@ def test_monitor_follows_the_steps(qtbot, window, tmp_path, monkeypatch) -> None
     assert job.progress_step == "nscf"
     assert job.targets is not None
     assert job.targets.calculation == "nscf"
-    output = monitor.output.toPlainText()
+    # one output tab per step that started, on the running one until the user picks another
+    tabs = monitor.step_tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["scf", "bands", "nscf", "dos"]
+    assert "JOB DONE." in monitor.step_outputs["scf"].toPlainText()
+    assert monitor.shown_step() == "dos"
+    monitor.pick_step("scf")
+    assert tabs.currentWidget() is monitor.step_outputs["scf"]
+    assert monitor.shown_step() == "scf"
+    monitor.pick_step("dos")
+    assert tabs.currentWidget() is monitor.step_outputs["dos"]
+    # the jobs panel shows every step's output in turn
+    output = "\n".join(job.output)
     for name, program in (("scf", "pw.x"), ("bands", "pw.x"), ("nscf", "pw.x"), ("dos", "dos.x")):
         assert step_header(name, program) in output
     assert output.index(step_header("scf", "pw.x")) < output.index(step_header("dos", "dos.x"))
@@ -281,7 +305,6 @@ def test_finished_workflow_opens_from_its_directory(qtbot, window, tmp_path) -> 
     """A workflow that no job of this window follows (it finished before the project was
     reopened) opens as a monitor read from its directory, with the recorded outcomes."""
     from pwgui.gui.documents.monitor import MonitorDocument
-    from pwgui.gui.jobs import step_header
 
     window.new_project(tmp_path / "Study")
     job = window.submit_workflow(si_workflow(window), RunSpec(), "Si props")
@@ -302,7 +325,7 @@ def test_finished_workflow_opens_from_its_directory(qtbot, window, tmp_path) -> 
     assert [r[2] for r in rows] == ["done"] * 4
     assert rows[0][5].startswith("E = ")
     assert rows[3][5].startswith("analysis failed")  # the fake dos.x writes no real DOS
-    assert step_header("bands", "pw.x") in monitor.output.toPlainText()
+    assert "JOB DONE." in monitor.step_outputs["bands"].toPlainText()
     assert not monitor.stop_button.isEnabled()
     window.open_project_workflow(record.id)  # the same tab again
     assert len(window.monitor_documents()) == 1

@@ -622,6 +622,8 @@ def _non_scf(
     }
     control = {k: v for k, v in params.get("control", {}).items() if k not in _SCF_ONLY_CONTROL}
     control["calculation"] = calculation
+    # pw.x tells which k-point it works on only then (M6 WP10)
+    control.setdefault("verbosity", "high")
     params["control"] = control
     system = params.setdefault("system", {})
     wanted = post.nbnd if post.nbnd is not None else bands_with_empty(scf)

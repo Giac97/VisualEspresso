@@ -11,8 +11,10 @@ the :class:`~pwgui.gui.jobs.JobManager`:
 - the pw.out tail and every series as a table (accessibility, and what tests check).
 
 A workflow job (M2 WP7) adds a table of its steps (state, start, elapsed time, outcome; a
-double-click asks for the step's results), and its plots follow the latest pw.x step. Its
-output is every step's output in turn, under a header line per step. Stop cancels the workflow.
+double-click asks for the step's results) and one output tab per step. The running step shows how
+far it got, the time left once that can be told, and the plots of its kind (M6 WP10: spreads,
+mobilities, ph.x's convergence, barriers). The view follows the running step until the user picks
+another in the table or the tabs. Stop cancels the workflow.
 
 The monitor only reads the job; parsing happens in the manager's poll task.
 """
@@ -26,14 +28,14 @@ from pathlib import Path
 
 from ase import Atoms
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QTextCursor
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -43,14 +45,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pwgui.core.qe.progress import Series, StepProgress
 from pwgui.core.qe.pw_out import IonicStep, PwProgress
 from pwgui.core.qe.pw_rules import RunTargets
 from pwgui.core.structure.model import element_of_kind
 from pwgui.gui.jobs import MAX_LINES, Job, JobManager
 from pwgui.gui.plots import SeriesPlot
-from pwgui.gui.theme import monospace_font
 from pwgui.gui.viewer3d.structure_view import StructureView
 from pwgui.gui.widgets.jobs_panel import ask_delete_remote, elapsed_text, status_text
+from pwgui.gui.widgets.output_view import OutputView, issue_text
 
 PHASE_TEXT = {
     "setup": "setting up",
@@ -79,7 +82,7 @@ STEP_COLUMNS = (
 )
 SCF_COLUMNS = ("Iteration", "Energy (eV)", "Estimated accuracy (eV)")
 #: steps shown without scrolling in a workflow's steps table
-MAX_STEP_ROWS = 8
+MAX_STEP_ROWS = 6
 WORKFLOW_COLUMNS = ("Step", "Program", "State", "Started", "Elapsed", "Result")
 STEP_STATE_TEXT = {
     "pending": "waiting",
@@ -126,6 +129,8 @@ def detail_text(job: Job) -> str:
     if job.is_workflow:
         if job.status == "running" and job.message:
             parts.append(job.message)  # "step 2 of 4: bands (pw.x)"
+            if job.time_left_text:
+                parts.append(job.time_left_text)
         if job.progress_step != job.step:  # the parsed pw.x step is over: only its plots stay
             if p is not None and p.scf and job.progress_step is not None:
                 parts.append(f"plots: step {job.progress_step}")
@@ -162,6 +167,8 @@ def step_rows(job: Job, now: float | None = None) -> list[tuple[str, ...]]:
         result = job.step_messages.get(s.name, "")
         if not result and s.state in ("skipped", "failed") and s.error:
             result = s.error
+        if s.state == "running" and (reached := job.step_progress.get(s.name)) is not None:
+            result = ", ".join(t for t in (reached.text, job.time_left_text) if t)
         rows.append(
             (
                 s.name,
@@ -173,6 +180,13 @@ def step_rows(job: Job, now: float | None = None) -> list[tuple[str, ...]]:
             )
         )
     return rows
+
+
+def series_rows(series: Sequence[Series]) -> list[tuple[float | None, ...]]:
+    """A step's series as one table: x, then each series' value there."""
+    columns = [dict(zip(s.x, s.y, strict=True)) for s in series]
+    xs = sorted({x for column in columns for x in column})
+    return [(x, *(column.get(x) for column in columns)) for x in xs]
 
 
 def atoms_of_step(step: IonicStep, pbc: Sequence[bool]) -> Atoms | None:
@@ -216,6 +230,7 @@ class MonitorDocument(QWidget):
         self.job = job
         self.manager = manager
         self._steps_shown = -1
+        self._scrolled_to: str | None = None
         self.view: StructureView | None = None
 
         # -------------------------------------------------------------- header
@@ -273,6 +288,13 @@ class MonitorDocument(QWidget):
         header.addWidget(self.open_button, 0, 6)
         header.addWidget(self.detail, 1, 0, 1, 7)
         header.addWidget(self.problems, 2, 0, 1, 7)
+        #: how much of the running step (or of its present stage) is done
+        self.bar = QProgressBar(self)
+        self.bar.setRange(0, 1000)
+        self.bar.setMaximumHeight(16)
+        self.bar.setAccessibleName("Progress of the running step")
+        self.bar.hide()
+        header.addWidget(self.bar, 4, 0, 1, 7)
         banner_row = QHBoxLayout()
         banner_row.addWidget(self.banner, 1)
         banner_row.addWidget(self.connect_button)
@@ -303,42 +325,76 @@ class MonitorDocument(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         for i, name in enumerate(("scf", "energy", "force", "pressure")):
             grid.addWidget(self.plots[name], i // 2, i % 2)
+        #: the shown step's own plots, by series name (made when first needed)
+        self.step_plots: dict[str, SeriesPlot] = {}
+        self.step_plot_area = QWidget(self)
+        self._step_plot_row = QHBoxLayout(self.step_plot_area)
+        self._step_plot_row.setContentsMargins(0, 0, 0, 0)
+        self.step_plot_area.hide()
         self.plot_area = QSplitter(Qt.Orientation.Horizontal, self)
         self.plot_area.addWidget(grid_widget)
 
         # -------------------------------------------------------------- output and tables
-        self.output = QPlainTextEdit(self)
-        self.output.setReadOnly(True)
-        self.output.setFont(monospace_font())
-        self.output.setMaximumBlockCount(MAX_LINES)
-        self.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.output = OutputView(MAX_LINES, self)  # a single run's (a workflow has step_tabs)
         self.output.setAccessibleName("pw.x output")
-        self.output.setPlainText("\n".join(job.output))
-        self.output.moveCursor(QTextCursor.MoveOperation.End)
-        # Follow the output's end until the user scrolls up (and again once they are back).
-        # The range also grows when the layout settles or lines arrive: stay at its end then.
-        self._following = True
-        bar = self.output.verticalScrollBar()
-        bar.valueChanged.connect(self._on_scrolled)
-        bar.rangeChanged.connect(self._on_output_range)
+        #: a workflow's outputs, one tab per step that started
+        self.step_outputs: dict[str, OutputView] = {}
+        self.step_tabs = QTabWidget(self)
+        self.step_tabs.setDocumentMode(True)
+        self.step_tabs.setVisible(job.is_workflow)
+        self.output.setVisible(not job.is_workflow)
+        #: the step the user picked (None: follow the running one)
+        self._picked: str | None = None
+        self.issues = QLabel(self)
+        self.next_issue = QPushButton("Next Warning or Error", self)
+        self.next_issue.clicked.connect(self._show_next_issue)
+        issue_row = QHBoxLayout()
+        issue_row.addWidget(self.issues)
+        issue_row.addWidget(self.next_issue)
+        issue_row.addStretch(1)
+        output_page = QWidget(self)
+        output_layout = QVBoxLayout(output_page)
+        output_layout.setContentsMargins(0, 0, 0, 0)
+        output_layout.addWidget(self.output if not job.is_workflow else self.step_tabs, 1)
+        output_layout.addLayout(issue_row)
+        if job.is_workflow:
+            for name, lines in job.step_outputs.items():
+                self._step_view(name).set_lines(lines)
+        else:
+            self.output.set_lines(job.output)
+        self.step_tabs.tabBarClicked.connect(self._on_tab_clicked)
+        self.step_tabs.currentChanged.connect(lambda _i: self._refresh_issues())
         self.steps_table = _table(STEP_COLUMNS, "Ionic steps", self)
         self.scf_table = _table(SCF_COLUMNS, "Current SCF", self)
         self.tabs = QTabWidget(self)
-        self.tabs.addTab(self.output, "Output")
+        self.series_table = _table((), "Convergence of the step", self)
+        self.series_table.hide()
+        self.tabs.addTab(output_page, "Output")
         self.tabs.addTab(self.steps_table, "Ionic Steps")
         self.tabs.addTab(self.scf_table, "SCF")
 
         self.workflow_table = _table(WORKFLOW_COLUMNS, "Workflow steps", self)
         self.workflow_table.horizontalHeader().setStretchLastSection(True)
-        self.workflow_table.setToolTip("Double-click a finished step to open its results")
+        self.workflow_table.setToolTip(
+            "Click a step to see its output and plots; double-click a finished one for its results"
+        )
+        self.workflow_table.clicked.connect(self._on_step_clicked)
         self.workflow_table.doubleClicked.connect(self._on_step_activated)
         self.workflow_table.setVisible(job.is_workflow)
 
         body = QSplitter(Qt.Orientation.Vertical, self)
-        body.addWidget(self.plot_area)
+        plots = QWidget(self)
+        plots_layout = QVBoxLayout(plots)
+        plots_layout.setContentsMargins(0, 0, 0, 0)
+        plots_layout.addWidget(self.plot_area)
+        plots_layout.addWidget(self.step_plot_area)
+        self.plots_page = plots
+        body.addWidget(plots)
         body.addWidget(self.tabs)
-        body.setStretchFactor(0, 3)
-        body.setStretchFactor(1, 2)
+        body.setStretchFactor(0, 1 if job.is_workflow else 3)
+        body.setStretchFactor(1, 1 if job.is_workflow else 2)
+        if job.is_workflow:
+            body.setSizes([1000, 1000])  # the output matters as much as the plots
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addLayout(header)
@@ -351,6 +407,7 @@ class MonitorDocument(QWidget):
         manager.job_progress.connect(self._on_progress)
         manager.job_changed.connect(self._on_changed)
         manager.job_output.connect(self._on_output)
+        manager.step_output.connect(self._on_step_output)
         self.refresh()
 
     # ------------------------------------------------------------------ updates
@@ -362,16 +419,98 @@ class MonitorDocument(QWidget):
         if job is self.job:
             self.refresh()
 
-    def _on_scrolled(self, value: int) -> None:
-        self._following = value >= self.output.verticalScrollBar().maximum()
-
-    def _on_output_range(self, _low: int, high: int) -> None:
-        if self._following:
-            self.output.verticalScrollBar().setValue(high)
-
     def _on_output(self, job: Job, line: str) -> None:
-        if job is self.job:
+        if job is self.job and not job.is_workflow:
             self.output.appendPlainText(line)
+
+    def _on_step_output(self, job: Job, step: str, lines: list[str]) -> None:
+        if job is self.job:
+            view = self._step_view(step)
+            if lines:
+                view.appendPlainText("\n".join(lines))
+                self._refresh_issues()
+
+    # ------------------------------------------------------------------ the shown step
+    def _step_view(self, step: str) -> OutputView:
+        view = self.step_outputs.get(step)
+        if view is None:
+            view = self.step_outputs[step] = OutputView(MAX_LINES, self)
+            view.setAccessibleName(f"Output of step {step}")
+            self.step_tabs.addTab(view, step)
+            if self._picked is None:
+                self.step_tabs.setCurrentWidget(view)
+        return view
+
+    def shown_step(self) -> str | None:
+        """The step whose output and plots are shown: the picked one, else the running (or
+        last) one."""
+        return self._picked or self.job.step or next(reversed(self.step_outputs), None)
+
+    def pick_step(self, step: str | None) -> None:
+        """Show ``step``; the running one (or None) means: follow the workflow again."""
+        self._picked = None if step == self.job.step else step
+        view = self.step_outputs.get(self.shown_step() or "")
+        if view is not None:
+            self.step_tabs.setCurrentWidget(view)
+        self.refresh()
+
+    def _on_tab_clicked(self, index: int) -> None:
+        if index >= 0:
+            self.pick_step(self.step_tabs.tabText(index))
+
+    def _on_step_clicked(self, _index: object) -> None:
+        item = self.workflow_table.item(self.workflow_table.currentRow(), 0)
+        if item is not None and item.text() in self.step_outputs:
+            self.pick_step(item.text())
+
+    def _current_output(self) -> OutputView | None:
+        if not self.job.is_workflow:
+            return self.output
+        view = self.step_tabs.currentWidget()
+        return view if isinstance(view, OutputView) else None
+
+    def _refresh_issues(self) -> None:
+        view = self._current_output()
+        text = issue_text(view) if view is not None else ""
+        self.issues.setText(text)
+        self.issues.setVisible(bool(text))
+        self.next_issue.setVisible(bool(text))
+
+    def _show_next_issue(self) -> None:
+        if (view := self._current_output()) is not None:
+            view.show_next_issue()
+
+    def _show_series(self, series: Sequence[Series]) -> None:
+        """The shown step's own plots and their table."""
+        for s in series:
+            if s.name not in self.step_plots:
+                plot = SeriesPlot(s.title, s.x_label, s.y_label, s.log)
+                self.step_plots[s.name] = plot
+                self._step_plot_row.addWidget(plot)
+            plot = self.step_plots[s.name]
+            plot.setTitle(s.title)
+            plot.set_series(s.x, s.y)
+            label = f"{s.threshold_label} {s.threshold:g}" if s.threshold is not None else ""
+            plot.set_threshold("threshold", s.threshold, label)
+        names = {s.name for s in series}
+        for name, plot in self.step_plots.items():
+            plot.setVisible(name in names)
+        self.step_plot_area.setVisible(bool(series))
+        index = self.tabs.indexOf(self.series_table)
+        if not series:
+            if index >= 0:
+                self.tabs.removeTab(index)
+            return
+        if index < 0:
+            self.tabs.addTab(self.series_table, "Convergence")
+        labels = [series[0].x_label, *(s.y_label for s in series)]
+        rows = series_rows(series)
+        self.series_table.setColumnCount(len(labels))
+        self.series_table.setHorizontalHeaderLabels(labels)
+        self.series_table.setRowCount(len(rows))
+        for r, values in enumerate(rows):
+            for c, value in enumerate(values):
+                self.series_table.setItem(r, c, _cell(value, "g" if c == 0 else ".6g"))
 
     def refresh(self) -> None:
         """Redraw everything from the job's current state (cheap: a few hundred points)."""
@@ -381,7 +520,13 @@ class MonitorDocument(QWidget):
         for name, plot in self.plots.items():
             plot.setVisible(name in shown)
         if job.is_workflow:  # bands and nscf runs have no SCF to plot
-            self.plot_area.setVisible(progress is not None and bool(progress.scf))
+            shown_step = self.shown_step()
+            reached = job.step_progress.get(shown_step or "", StepProgress())
+            self._show_series(reached.series)
+            scf = progress is not None and bool(progress.scf)
+            other = self._picked is not None and self._picked != job.progress_step
+            self.plot_area.setVisible(scf and not reached.series and not other)
+            self.plots_page.setVisible(bool(reached.series) or (scf and not other))
             self._fill_workflow()
         if progress is not None:
             self._plot(progress, targets)
@@ -417,6 +562,12 @@ class MonitorDocument(QWidget):
         height = table.horizontalHeader().height() + 2 * table.frameWidth()
         height += sum(table.rowHeight(r) for r in range(min(len(rows), MAX_STEP_ROWS)))
         table.setFixedHeight(height)
+        if self.job.step != self._scrolled_to:  # once per step: the user may scroll
+            self._scrolled_to = self.job.step
+            for r, values in enumerate(rows):
+                first = table.item(r, 0)
+                if values[0] == self.job.step and first is not None:
+                    table.scrollToItem(first)
 
     def _on_step_activated(self, index: object) -> None:
         row = self.workflow_table.currentRow()
@@ -434,6 +585,14 @@ class MonitorDocument(QWidget):
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
         self.detail.setText(detail_text(job))
+        reached = job.step_progress.get(job.step or "")
+        fraction = reached.fraction if reached is not None else None
+        if job.status == "running" and reached is not None and fraction is not None:
+            self.bar.setValue(round(1000 * fraction))
+            self.bar.setFormat(f"{reached.stage or job.step}: %p %")
+            self.bar.show()
+        else:
+            self.bar.hide()
         step = job.progress.last_step if job.progress is not None else None
         self.energy.setText(f"E = {step.energy_ev:.6f} eV" if step is not None else "")
         self.stop_button.setEnabled(not job.finished)
@@ -538,8 +697,10 @@ class MonitorDocument(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.job.workdir)))
 
     def restyle(self) -> None:
-        for plot in self.plots.values():
+        for plot in (*self.plots.values(), *self.step_plots.values()):
             plot.restyle()
+        for view in (self.output, *self.step_outputs.values()):
+            view.restyle()
         if self.view is not None:
             self.view.redraw(reset_camera=False)
 
@@ -549,6 +710,7 @@ class MonitorDocument(QWidget):
             (self.manager.job_progress, self._on_progress),
             (self.manager.job_changed, self._on_changed),
             (self.manager.job_output, self._on_output),
+            (self.manager.step_output, self._on_step_output),
         ):
             signal.disconnect(slot)
         if self.view is not None:
@@ -559,6 +721,7 @@ __all__ = [
     "MonitorDocument",
     "atoms_of_step",
     "detail_text",
+    "series_rows",
     "step_label",
     "step_rows",
     "visible_plots",

@@ -1848,7 +1848,7 @@ def _print_steps(job: WorkflowJob) -> None:
 
     info = job.info()
     print(f"{info.get('name') or job.workdir.name}: workflow {job.status()}  ({job.workdir})")
-    progress = job.long_step_progress()
+    progress = job.progress_text()
     entries = info.get("steps", {})
     for name, state in job.step_states().items():
         entry = entries.get(name, {})

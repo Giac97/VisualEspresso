@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -132,6 +133,19 @@ def tail_text(path: Path, size: int = 65536) -> str:
         return ""
 
 
+def has_nan(workdir: Path, program: str) -> bool:
+    """Whether a result file of ``program`` holds numbers that are none (some programs write them
+    and report success)."""
+    from pwgui.core.codes.registry import program as convention
+
+    return any(
+        re.search(r"\bnan\b", path.read_text(errors="replace"), re.IGNORECASE)
+        for pattern in convention(program).nan_files
+        for path in Path(workdir).glob(pattern)
+        if path.is_file()
+    )
+
+
 def final_state(
     workdir: Path,
     returncode: int | None,
@@ -148,6 +162,8 @@ def final_state(
     workdir = Path(workdir)
     rules = convention(program)
     if returncode != 0 or any(any(workdir.glob(g)) for g in rules.fail_files):
+        return "failed"
+    if has_nan(workdir, program):
         return "failed"
     done_marker = marker or rules.done_marker
     if done_marker is None:

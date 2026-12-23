@@ -10,7 +10,8 @@ Jobs found again when a project opens are adopted (:meth:`JobManager.adopt`).
 
 A workflow (:meth:`JobManager.submit_workflow`) is one job: its supervisor runs the steps in
 order. The poll reads the steps' states and times and streams each step's output in turn, under
-a header line per step; pw.x steps are parsed (a new parser per step), so ``Job.progress`` and
+a header line per step (and by step in ``Job.step_outputs``); pw.x steps are parsed (a new parser
+per step), so ``Job.progress`` and
 ``Job.targets`` are those of the latest pw.x step (``Job.progress_step``). When steps finish,
 the poll checks them (:func:`~pwgui.core.run.workflow.check_workflow`, which also analyzes them)
 and leaves the new outcomes in ``Job.check`` for the main window to record.
@@ -31,6 +32,13 @@ from typing import Literal
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from pwgui.config import Config, default_runs_dir
+from pwgui.core.qe.progress import (
+    StepParser,
+    StepProgress,
+    TimeLeft,
+    step_parser,
+    time_left_text,
+)
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_out import Diagnosis, PwOutParser, PwProgress
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
@@ -51,14 +59,12 @@ from pwgui.core.run.local import (
 )
 from pwgui.core.run.workflow import (
     STEP_FINAL_STATES,
-    ProgressParser,
     StepInfo,
     WorkflowCheck,
     WorkflowJob,
     attach_workflow,
     check_workflow,
     earlier_outputs,
-    progress_parser,
     resume_workflow,
     submit_workflow,
 )
@@ -176,8 +182,15 @@ class Job:
     #: poll task only: steps whose output was read to the end, and the step being read
     tail_done: set[str] = field(default_factory=set, repr=False)
     tail_step: str | None = field(default=None, repr=False)
-    #: follows the running ph.x or neb.x step
-    step_parser: ProgressParser | None = field(default=None, repr=False)
+    #: poll task only: follows the running step's program
+    step_parser: StepParser | None = field(default=None, repr=False)
+    time_left: TimeLeft = field(default_factory=TimeLeft, repr=False)
+    #: how far each step got (the last one seen for finished steps)
+    step_progress: dict[str, StepProgress] = field(default_factory=dict)
+    #: ``about 12 min left`` for the running step (empty: not known)
+    time_left_text: str = ""
+    #: each step's output, with its program's own log (at most MAX_LINES lines each)
+    step_outputs: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def finished(self) -> bool:
@@ -232,28 +245,39 @@ class _Update:
     step_info: tuple[StepInfo, ...] = ()  # workflows
     progress_step: str | None = None  # workflows: the pw.x step ``progress`` belongs to
     disconnected: bool = False  # a remote cluster could not be reached
+    step_lines: list[tuple[str, list[str]]] = field(default_factory=list)  # workflows
+    step_progress: dict[str, StepProgress] = field(default_factory=dict)  # workflows: news
+    time_left_text: str = ""  # workflows
 
 
-def _tail_steps(
-    job: Job, local: WorkflowJob, steps: Sequence[StepInfo], final: bool
-) -> tuple[list[str], str | None, RunTargets | None]:
-    """New output of the steps that ran, in run order: every line of a step that started and
-    finished between two polls too. Returns the lines, the pw.x step whose lines were parsed
-    (its parser is new when the step is) and that step's targets when it is new."""
-    lines: list[str] = []
+@dataclass
+class _Tail:
+    """What :func:`_tail_steps` read: the lines (all, with a header per step, and by step), the
+    pw.x step whose lines were parsed, its targets when it is new, and how far steps got."""
+
+    lines: list[str] = field(default_factory=list)
+    by_step: list[tuple[str, list[str]]] = field(default_factory=list)
     parsed: str | None = None
     targets: RunTargets | None = None
+    progress: dict[str, StepProgress] = field(default_factory=dict)
+
+
+def _tail_steps(job: Job, local: WorkflowJob, steps: Sequence[StepInfo], final: bool) -> _Tail:
+    """New output of the steps that ran, in run order: every line of a step that started and
+    finished between two polls too. A pw.x step gets a new :class:`PwOutParser`."""
+    tail = _Tail()
     for step in steps:
         if step.name in job.tail_done or step.started is None:
             continue
         pw = step.program == "pw.x"
         if job.tail_step != step.name:
             job.tail_step = step.name
-            lines.append(step_header(step.name, step.program))
+            tail.lines.append(step_header(step.name, step.program))
             if pw:
                 job.parser = PwOutParser()
-                targets = local.step_targets(step.name)
-            job.step_parser = progress_parser(step.program)
+                tail.targets = local.step_targets(step.name)
+            job.step_parser = step_parser(step.program, local.step_dir(step.name))
+            job.time_left = TimeLeft(local.step_started(step.name))
             if job.step_parser is not None:
                 for path in earlier_outputs(local.step_output_path(step.name)):
                     for line in path.read_text(errors="replace").splitlines():
@@ -263,19 +287,23 @@ def _tail_steps(
         if complete:
             new += local.read_step_output(step.name) + local.flush_step_output(step.name)
             job.tail_done.add(step.name)
+        own = local.read_step_log(step.name)
         if pw:
             for line in new:
                 job.parser.feed(line + "\n")
             if complete:
                 job.parser.finish()
-            parsed = step.name
-        elif job.step_parser is not None:
+            tail.parsed = step.name
+        new += own
+        if job.step_parser is not None:
             for line in new:
                 job.step_parser.feed(line)
-        lines += new
+            tail.progress[step.name] = job.step_parser.progress()
+        tail.lines += new
+        tail.by_step.append((step.name, new))
         if not complete:
             break  # steps run one at a time: the later ones have not started
-    return lines, parsed, targets
+    return tail
 
 
 def _poll_workflow(
@@ -289,7 +317,8 @@ def _poll_workflow(
     steps = {s.name: s.state for s in step_info}
     current = local.current_step()
     final = state in FINAL_STATES
-    lines, parsed, targets = _tail_steps(job, local, step_info, final)
+    tail = _tail_steps(job, local, step_info, final)
+    left = ""
     finished = {n for n, s in steps.items() if s in _TAIL_DONE}
     check = None
     if final or finished - known:
@@ -304,25 +333,29 @@ def _poll_workflow(
     elif current in steps:
         program = next(s.program for s in step_info if s.name == current)
         message = f"step {order.index(current) + 1} of {len(order)}: {current} ({program})"
-        if progress_parser(str(program)) is not None and job.step_parser is not None:
-            message += f", {text}" if (text := job.step_parser.text()) else ""
+        if (reached := tail.progress.get(str(current))) is not None and reached.text:
+            message += f", {reached.text}"
+            left = time_left_text(job.time_left.update(reached, time.time()), reached.stage)
     else:
         message = f"{len(order)} steps"
     started = info.get("started") if job.started is None else None
     return _Update(
         job,
-        lines[-MAX_LINES:],
+        tail.lines[-MAX_LINES:],
         state,
         started,
         None,
-        progress=job.parser.progress if parsed is not None else None,
-        targets=targets,
+        progress=job.parser.progress if tail.parsed is not None else None,
+        targets=tail.targets,
         steps=steps,
         current=current,
         message=message,
         check=check,
         step_info=step_info,
-        progress_step=parsed,
+        progress_step=tail.parsed,
+        step_lines=tail.by_step,
+        step_progress=tail.progress,
+        time_left_text=left,
         disconnected=bool(remote_status and remote_status.disconnected),
     )
 
@@ -341,10 +374,16 @@ def workflow_view(workdir: Path, name: str, step_messages: Mapping[str, str]) ->
     job.step_info = tuple(local.steps())
     job.steps = {s.name: s.state for s in job.step_info}
     job.step_messages = dict(step_messages)
-    lines, parsed, targets = _tail_steps(job, local, job.step_info, final=True)
-    job.output = lines[-MAX_LINES:]
-    if parsed is not None:
-        job.progress, job.progress_step, job.targets = job.parser.progress, parsed, targets
+    tail = _tail_steps(job, local, job.step_info, final=True)
+    job.output = tail.lines[-MAX_LINES:]
+    job.step_outputs = {step: lines[-MAX_LINES:] for step, lines in tail.by_step}
+    job.step_progress = tail.progress
+    if tail.parsed is not None:
+        job.progress, job.progress_step, job.targets = (
+            job.parser.progress,
+            tail.parsed,
+            tail.targets,
+        )
     info = local.info()
     started, finished = info.get("started"), info.get("finished")
     if started:
@@ -474,6 +513,7 @@ class JobManager(QObject):
     job_added = Signal(object)  # Job
     job_changed = Signal(object)  # Job
     job_output = Signal(object, str)  # Job, line
+    step_output = Signal(object, str, object)  # Job, step, new lines (workflows)
     job_progress = Signal(object)  # Job: its ``progress`` changed
 
     def __init__(self, config: Config, parent: QObject | None = None) -> None:
@@ -821,6 +861,18 @@ class JobManager(QObject):
                 u.job.message = ""
             for line in u.lines:
                 self.job_output.emit(u.job, line)
+            for step, new in u.step_lines:
+                kept = u.job.step_outputs.setdefault(step, [])
+                kept.extend(new)
+                del kept[:-MAX_LINES]
+                self.step_output.emit(u.job, step, new)
+            news = {**u.job.step_progress, **u.step_progress}
+            if u.job.is_workflow and (news, u.time_left_text) != (
+                u.job.step_progress,
+                u.job.time_left_text,
+            ):
+                u.job.step_progress, u.job.time_left_text = news, u.time_left_text
+                self.job_progress.emit(u.job)
             if u.progress_step is not None and u.progress_step != u.job.progress_step:
                 u.job.progress_step = u.progress_step  # a new pw.x step: its own targets
                 u.job.targets = u.targets

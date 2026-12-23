@@ -38,6 +38,11 @@ class Program:
     done_marker: str | None = "JOB DONE"  # printed on success; None: exit status 0 is enough
     log: str | None = None  # file (glob) the marker is written to; None: the program's stdout
     fail_files: tuple[str, ...] = ("CRASH",)  # files (globs) whose presence means failure
+    #: result files (globs) in which a NaN means failure, whatever the program says
+    nan_files: tuple[str, ...] = ()
+    #: files (globs, in the step's directory) it reports its progress to, beside stdout; the
+    #: newest one counts
+    live_logs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,10 @@ CODES: Mapping[str, Code] = {
     )
 }
 
+#: in parallel Yambo writes one log per process: the first one speaks for all (a resumed run's
+#: ends in _01, _02, …)
+_YAMBO_LOGS = ("LOG/l[-_]*_CPU_1", "LOG/l[-_]*_CPU_1_[0-9]*", "l[-_]*")
+
 #: how workflow steps run each program; programs of codes whose steps are not built yet are
 #: added with those steps, after checking their behaviour on a real install
 PROGRAMS: Mapping[str, Program] = {
@@ -166,7 +175,13 @@ PROGRAMS: Mapping[str, Program] = {
         Program("q2r.x", "qe", mpi=False),  # seconds, and little of it is parallel
         Program("matdyn.x", "qe", mpi=False),
         # EPW 5.9 prints no JOB DONE (M6 WP9)
-        Program("epw.x", "qe", pool_per_rank=True, done_marker="Total program execution"),
+        Program(
+            "epw.x",
+            "qe",
+            pool_per_rank=True,
+            done_marker="Total program execution",
+            live_logs=("*.wout",),  # Wannier90 inside EPW: minutes without a line on stdout
+        ),
         Program("bands.x", "qe", pools=True),  # core.qe.post writes its input; no step runs it
         Program(  # btp2 interpolate / integrate: no MPI, success is its exit status
             "btp2",
@@ -194,6 +209,7 @@ PROGRAMS: Mapping[str, Program] = {
             done_marker="P2Y completed",
             log="l_p2y*",
             fail_files=(),
+            live_logs=_YAMBO_LOGS,
         ),
         Program(
             "yambo",
@@ -202,6 +218,9 @@ PROGRAMS: Mapping[str, Program] = {
             done_marker="Game Over",
             log="r[-_]*",
             fail_files=(),
+            # seen once in 25 runs of the same input: every energy NaN, then "Game Over"
+            nan_files=("o-*.qp*",),
+            live_logs=_YAMBO_LOGS,
         ),
         # ends with "Game Over" even without the databases it needs: its table is the proof
         Program(
@@ -212,6 +231,7 @@ PROGRAMS: Mapping[str, Program] = {
             done_marker="Strength",
             log="o-*.exc_qpt1_E_sorted*",
             fail_files=(),
+            live_logs=_YAMBO_LOGS,
         ),
         Program(
             "wannier90.x",
@@ -221,6 +241,7 @@ PROGRAMS: Mapping[str, Program] = {
             done_marker="All done: wannier90 exiting",
             log="*.wout",
             fail_files=("*.werr",),
+            live_logs=("*.wout",),
         ),
     )
 }

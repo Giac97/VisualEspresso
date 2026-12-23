@@ -54,6 +54,8 @@ COARSE_FINE_MESH = 0.05
 MIN_WINDOW_KT = 8.0
 MAX_TEMPERATURES = 50
 MAX_ITERATIONS = 100
+#: fine q-points between two progress lines (20 costs no more time than 500)
+RESTART_STEP = 20
 MAX_WANNIER_ITERATIONS = 5000
 #: states this close to a band edge are compared for symmetry
 EDGE_RANGE_EV = 0.1
@@ -308,6 +310,7 @@ def mobility_text(
         ("scattering_serta", f(True)),
         ("iterative_bte", f(True)),
         ("mob_maxiter", f(MAX_ITERATIONS)),
+        ("restart_step", f(RESTART_STEP)),
         ("broyden_beta", f(0.7)),
         ("int_mob", f(False)),
         ("carrier", f(True)),

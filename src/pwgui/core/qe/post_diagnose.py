@@ -106,11 +106,19 @@ def _neb_stop(run: RunResult) -> Diagnosis | None:
 def _yambo_error(run: RunResult) -> Diagnosis | None:
     """p2y and yambo exit with 0 on errors and say why only in their logs."""
     from pwgui.core.qe.gw import error_message
+    from pwgui.core.run.jobfile import has_nan
 
     if run.stdout_path.name not in ("p2y.out", "yambo.out"):
         return None
     message = error_message(run.stdout_path.parent)
     if message is None:
+        if run.stdout_path.name == "yambo.out" and has_nan(run.stdout_path.parent, "yambo"):
+            return Diagnosis(
+                "gw.nan",
+                "Yambo finished, but its quasiparticle energies are not numbers (NaN).",
+                "Resume the workflow: it computes this step again. The same input usually works "
+                "the second time; if not, change the number of MPI processes.",
+            )
         return None
     if "symmorphic" in message:
         return Diagnosis(

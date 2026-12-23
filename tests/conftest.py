@@ -340,6 +340,10 @@ if [ "$prog" = ph.x ]; then
     printf '     Calculation of q =    0.0000000   0.0000000   0.0000000\n'
     printf '     There are    2 irreducible representations\n'
     printf '     Representation #   2 modes #   4   5   6\n'
+    printf '      iter #   1 total cpu time :     0.6 secs   av.it.:   4.6\n'
+    printf '      thresh= 1.000E-02 alpha_mix =  0.700 |ddv_scf|^2 =  1.837E-07\n'
+    printf '      iter #   2 total cpu time :     0.7 secs   av.it.:   8.4\n'
+    printf '      thresh= 4.286E-05 alpha_mix =  0.700 |ddv_scf|^2 =  2.827E-09\n'
     mkdir -p "$saved"
     for f in control_ph status_run patterns.1 dynmat.1.1; do echo "<a/>" > "$saved/$f.xml"; done
     printf '<a' > "$saved/dynmat.1.2.xml"

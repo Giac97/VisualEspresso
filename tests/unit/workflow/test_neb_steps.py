@@ -156,7 +156,7 @@ def test_progress_and_no_path_yet(h3, cfg, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PWGUI_FAKE_HOLD", "neb.x")
     job = submit_workflow(h3(), tmp_path / "wf", cfg, RunSpec())
     deadline = time.monotonic() + 30
-    while job.long_step_progress() != "path step 1, image 2":
+    while job.step_progress().text != "path step 1, image 2":
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.05)
     data = load_neb(tmp_path / "wf")

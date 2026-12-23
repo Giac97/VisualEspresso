@@ -26,10 +26,11 @@ import shutil
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from pwgui.config import Config
 from pwgui.core.codes.registry import program as program_rules
+from pwgui.core.qe.progress import StepProgress, TimeLeft, read_progress, time_left_text
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
 from pwgui.core.qe.pw_rules import RunTargets, run_targets
 from pwgui.core.run.jobfile import (
@@ -40,6 +41,7 @@ from pwgui.core.run.jobfile import (
     SUPERVISOR_LOG,
     JobState,
     final_state,
+    has_nan,
     host_name,
     now,
     process_alive,
@@ -301,6 +303,7 @@ class WorkflowJob(LocalJob):
     def __init__(self, workdir: Path, proc: Any = None) -> None:
         super().__init__(workdir, proc)
         self._step_tails: dict[str, OutputTail] = {}
+        self._log_tails: dict[Path, OutputTail] = {}
 
     def workflow(self) -> Workflow:
         return Workflow.from_dict(json.loads((self.workdir / WORKFLOW_FILE).read_text()))
@@ -361,20 +364,47 @@ class WorkflowJob(LocalJob):
             tail = self._step_tails[name] = OutputTail(self.step_output_path(name))
         return tail.read()
 
-    def long_step_progress(self) -> str:
-        """How far the running ph.x or neb.x step got (else empty). Reads its whole output."""
+    def live_log(self, name: str) -> Path | None:
+        """The file a step's program reports its progress to beside its output (Yambo's log,
+        Wannier90's ``.wout``); None if it has none (yet)."""
+        program = str(self.info().get("steps", {}).get(name, {}).get("program", "pw.x"))
+        patterns = program_rules(program).live_logs
+        found = [p for g in patterns for p in self.step_dir(name).glob(g) if p.is_file()]
+        return max(found, key=lambda p: (p.stat().st_mtime, p.name), default=None)
+
+    def read_step_log(self, name: str) -> list[str]:
+        """Complete lines of a step's :meth:`live_log` written since the last call."""
+        path = self.live_log(name)
+        if path is None:
+            return []
+        if path not in self._log_tails:
+            self._log_tails[path] = OutputTail(path)
+        return self._log_tails[path].read()
+
+    def step_progress(self) -> StepProgress:
+        """How far the running step got. Reads its whole output."""
         current = self.current_step()
         if current is None:
-            return ""
-        parser = progress_parser(str(self.info()["steps"][current].get("program")))
-        if parser is None:
-            return ""
-        output = self.step_output_path(current)
-        for path in (*earlier_outputs(output), output):
-            if path.exists():
-                for line in path.read_text(errors="replace").splitlines():
-                    parser.feed(line)
-        return parser.text()
+            return StepProgress()
+        output, log = self.step_output_path(current), self.live_log(current)
+        paths = [*earlier_outputs(output), output, *([log] if log is not None else [])]
+        program = str(self.info()["steps"][current].get("program"))
+        return read_progress(program, paths, self.step_dir(current))
+
+    def step_started(self, name: str) -> float | None:
+        """When a step began, if it began from nothing (None for a resumed one)."""
+        entry = self.info().get("steps", {}).get(name, {})
+        started = entry.get("started")
+        return float(started) if started and not entry.get("resumed") else None
+
+    def progress_text(self) -> str:
+        """The running step's progress in one line, with the time left if it can be told."""
+        progress, current = self.step_progress(), self.current_step()
+        if not progress.text or current is None:
+            return progress.text
+        left = TimeLeft(self.step_started(current)).update(progress, now())
+        parts = [progress.text, time_left_text(left, progress.stage)]
+        return ", ".join(p for p in parts if p)
 
     def flush_step_output(self, name: str) -> list[str]:
         """A step's last line if its output does not end with a newline (once it finished)."""
@@ -407,22 +437,6 @@ STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skippe
 #: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF, relaxation and variant
 #: runs; a bands or nscf XML has no total energy and says it did not converge)
 _RESULT_KINDS = frozenset({"pw", "scf", "variant", "final"})
-
-
-class ProgressParser(Protocol):
-    """Follows the output of a program that runs long."""
-
-    def feed(self, line: str) -> None: ...
-    def text(self) -> str: ...
-
-
-def progress_parser(program: str) -> ProgressParser | None:
-    from pwgui.core.qe.neb import NebOutParser
-    from pwgui.core.qe.phonon import PhOutParser
-
-    if program == "ph.x":
-        return PhOutParser()
-    return NebOutParser() if program == "neb.x" else None
 
 
 @dataclass(frozen=True)
@@ -606,8 +620,9 @@ def supervise_workflow(
                 # the step keeps its parent's outdir (relative to each step's directory)
                 outdir = str(rendered.calculation.get("control", "outdir", DEFAULT_OUTDIR))
                 copy_outdir(workdir / STEPS_DIR / rendered.copy_from / outdir, stepdir / outdir)
-            if rendered.links and entry.get("resumed"):
-                clear_step(stepdir)  # EPW would take the stopped attempt's scratch for its own
+            if entry.get("resumed") and (rendered.links or has_nan(stepdir, step.program)):
+                # EPW would take the stopped attempt's scratch for its own, Yambo a NaN database
+                clear_step(stepdir)
             for source, name in rendered.links:
                 link_file(workdir / STEPS_DIR / source, stepdir / name)
             for source, filename in rendered.copy_files:
@@ -696,7 +711,6 @@ __all__ = [
     "copy_outdir",
     "earlier_outputs",
     "plan_resume",
-    "progress_parser",
     "resume_workflow",
     "step_spec",
     "submit_workflow",

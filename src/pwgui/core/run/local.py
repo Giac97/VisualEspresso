@@ -264,6 +264,8 @@ class OutputTail:
     def read(self) -> list[str]:
         try:
             with self.path.open("rb") as f:
+                if f.seek(0, os.SEEK_END) < self._pos:  # written anew
+                    self._pos, self._partial = 0, b""
                 f.seek(self._pos)
                 data = f.read()
         except OSError:

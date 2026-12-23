@@ -58,7 +58,7 @@ def test_ph_continues_after_a_stop(cfg, tmp_path, monkeypatch) -> None:
     job = submit_workflow(workflow(["phonons"]), wd, cfg, RunSpec(nprocs=2))
     ph_out = wd / "steps" / "ph" / "ph.out"
     wait_for(lambda: ph_out.exists() and "Representation #" in ph_out.read_text())
-    assert job.long_step_progress() == "q-point 1 of 3, representation 2 of 2"
+    assert job.step_progress().text == "q-point 1 of 3, representation 2 of 2"
     with pytest.raises(RunError, match="still running"):
         resume_workflow(wd, cfg)
     job.cancel()

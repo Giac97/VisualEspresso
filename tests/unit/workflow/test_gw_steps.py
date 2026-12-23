@@ -208,6 +208,38 @@ def test_a_failed_gw_step_resumes(lib, fake_qe, post_run, tmp_path, monkeypatch)
     assert load_gw(workdir).qp_gap.gap_ev == pytest.approx(1.133, abs=1e-3)
 
 
+@posix
+def test_energies_that_are_no_numbers_fail_the_step(
+    lib, fake_qe, post_run, tmp_path, monkeypatch
+) -> None:
+    """Seen with the real Yambo 5.3: every energy NaN, then "Game Over" and exit status 0.
+    Resuming computes the step again without its databases."""
+    recorded = post_run("si-gw")
+    table = recorded / "gw" / "o-qp.qp"
+    good = table.read_text()
+    rows = [
+        line if line.startswith("#") else " ".join([*line.split()[:3], *["NaN"] * 10])
+        for line in good.splitlines()
+    ]
+    table.write_text("\n".join(rows) + "\n")
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(recorded))
+    workdir = tmp_path / "wf"
+    job = submit_workflow(
+        plan_workflow(si_calc(lib), ["gw"], FIXTURE), workdir, config(fake_qe), RunSpec()
+    )
+    assert job.wait(timeout_s=60) == "failed"
+    assert job.step_states()["gw"] == "failed"
+    _, check = check_workflow(workdir)
+    assert [d.code for d in check.outcomes["gw"].diagnoses] == ["gw.nan"]
+    (workdir / "steps" / "gw" / "qp").mkdir(exist_ok=True)
+    (workdir / "steps" / "gw" / "qp" / "ndb.QP").write_text("NaN")
+    table.write_text(good)
+    job = resume_workflow(workdir, config(fake_qe))
+    assert job.wait(timeout_s=60) == "done"
+    assert not (workdir / "steps" / "gw" / "qp" / "ndb.QP").exists()
+    assert load_gw(workdir).qp_gap.gap_ev == pytest.approx(1.133, abs=1e-3)
+
+
 def test_a_workflow_without_gw(lib, tmp_path) -> None:
     import json
 

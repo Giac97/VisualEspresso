@@ -1,5 +1,6 @@
 &CONTROL
   calculation = 'nscf'
+  verbosity = 'high'
   outdir = './out'
   prefix = 'pwgui'
   pseudo_dir = 'pseudo'

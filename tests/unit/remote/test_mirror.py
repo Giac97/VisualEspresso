@@ -206,6 +206,11 @@ def test_sync_pulls_job_and_small_live_outputs_only(tmp_path, fake_remote, monke
             "CRASH": b"",
             "steps/scf/pw.out": b"scf line\n",
             "steps/scf/pw.err": b"",
+            # where Yambo and Wannier90 report their progress (M6 WP10)
+            "steps/gw/LOG/l-qp_gw0_CPU_1": b"first process\n",
+            "steps/gw/LOG/l-qp_gw0_CPU_12": b"another process\n",
+            "steps/gw/qp/ndb.QP": b"database",
+            "steps/w90/pwgui.wout": b"spreads\n",
             "out/pwgui.save/data-file-schema.xml": b"<xml/>",
             "big.out": b"x" * (11 * 1024 * 1024),
         },
@@ -221,6 +226,10 @@ def test_sync_pulls_job_and_small_live_outputs_only(tmp_path, fake_remote, monke
     assert mirrored["started"] == record["started"]
     assert (local / "pw.out").read_bytes() == b"partial output\n"
     assert (local / "steps" / "scf" / "pw.out").read_bytes() == b"scf line\n"
+    assert (local / "steps/gw/LOG/l-qp_gw0_CPU_1").read_bytes() == b"first process\n"
+    assert not (local / "steps/gw/LOG/l-qp_gw0_CPU_12").exists()
+    assert not (local / "steps/gw/qp/ndb.QP").exists()
+    assert (local / "steps/w90/pwgui.wout").read_bytes() == b"spreads\n"
     # Large files, XML and wavefunctions do not come with a live sync.
     assert not (local / "big.out").exists()
     assert not (local / "out" / "pwgui.save" / "data-file-schema.xml").exists()

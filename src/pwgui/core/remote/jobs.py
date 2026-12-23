@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from pwgui.config import Config, default_runs_dir
+from pwgui.core.codes.registry import PROGRAMS
 from pwgui.core.qe.pseudos import PseudoInfo, file_md5
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.pw_rules import run_targets
@@ -98,6 +99,13 @@ EXCLUDE_PATTERNS = (
     *("ns.wf*", "ndb.pp*", "ndb.dipoles*", "ndb.BS_*"),  # Yambo's largest databases
     *("*.epmatwp", "*.epmatk*", "[FI]epmatk*", "sparse*_*"),  # EPW's matrix elements
 )
+
+
+def _live_log_filters() -> list[str]:
+    """rsync filters for the files programs report their progress to beside their output."""
+    patterns = dict.fromkeys(log for p in PROGRAMS.values() for log in p.live_logs)
+    folders = dict.fromkeys(p.rpartition("/")[0] for p in patterns if "/" in p)
+    return [f"--include=/steps/*/{name}" for name in (*(f"{d}/" for d in folders), *patterns)]
 
 
 @dataclass(frozen=True)
@@ -784,7 +792,8 @@ class RemoteJob(LocalJob):
 
     def sync(self, *, timeout_s: float = SYNC_TIMEOUT_S) -> None:
         """Pull ``job.json`` and the outputs of running steps (small ``*.out``/``*.err`` files
-        only, appended and verified) into the local mirror."""
+        and the
+        programs' own logs only, appended and verified) into the local mirror."""
         remote = self.submission.remote_dir.rstrip("/")
         job_local = self.workdir / JOB_FILE
         self.connection.get(
@@ -804,6 +813,7 @@ class RemoteJob(LocalJob):
             "--include=/steps/*/*.out",
             "--include=/steps/*/*.err",
             "--include=/steps/*/CRASH",
+            *_live_log_filters(),
             "--exclude=*",
         )
         self.connection.get(
