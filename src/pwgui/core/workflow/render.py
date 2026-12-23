@@ -19,7 +19,18 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from pwgui.core.qe import bader, gw, neb, optics, phonon, tddfpt, transport, vibrations, wannier
+from pwgui.core.qe import (
+    bader,
+    bse,
+    gw,
+    neb,
+    optics,
+    phonon,
+    tddfpt,
+    transport,
+    vibrations,
+    wannier,
+)
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import (
@@ -47,7 +58,7 @@ KPATH_FILE = "kpath.json"
 WANNIER_KINDS = frozenset({"w90pp", "pw2wan", "w90"})
 TDDFPT_KINDS = frozenset({"tdl", "eels", "tds"})
 PHONON_KINDS = frozenset({"ph", "q2r", "matdyn"})
-GW_KINDS = frozenset({"p2y", "yinit", "gw"})
+GW_KINDS = frozenset({"p2y", "yinit", "gw", "bse", "excitons"})
 #: control variables of a relaxation that an SCF does not use
 _RELAX_ONLY_CONTROL = frozenset({"forc_conv_thr", "etot_conv_thr", "nstep", "dt"})
 
@@ -333,7 +344,7 @@ class _Renderer:
         return RenderedStep(step, text, tuple(issues), None, copy_files=copies)
 
     def _render_gw(self, step: Step) -> RenderedStep:
-        """p2y and Yambo's setup take arguments only (their 'input' records the command); yambo
+        """p2y, Yambo's setup and ypp take arguments only (their 'input' records the command); yambo
         reads ``yambo.in`` and, in place, the SAVE directory of the ``p2y`` step."""
         nscf = next((a for a in self.workflow.ancestors(step.name) if a.kind == "nscf"), None)
         if nscf is None or nscf.parent is None:
@@ -341,8 +352,13 @@ class _Renderer:
         scf = self.calculation(nscf.parent)
         post = _post(step.options)
         issues = gw.gw_issues(scf, post)
+        if step.kind in ("bse", "excitons") and not has_errors(issues):
+            issues += bse.bse_issues(scf, post)
         if has_errors(issues):
             return RenderedStep(step, None, tuple(issues), None)
+        if step.kind == "bse":
+            text = bse.bse_text(scf, post, f"../gw/{gw.JOB}")
+            return RenderedStep(step, text, tuple(issues), None)
         if step.kind != "gw":
             text = f"# {step.program} " + " ".join(step.arguments) + "\n"
         elif step.options.get("check"):

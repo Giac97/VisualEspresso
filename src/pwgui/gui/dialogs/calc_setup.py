@@ -179,6 +179,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "phonons": "Phonon dispersion, DOS and harmonic free energy by DFPT (ph.x)",
     "vibrations": "Vibrations and infrared spectrum of a molecule by DFPT (ph.x, Γ only)",
     "gw": "Quasiparticle gap and bands, G₀W₀ (Yambo, norm-conserving, insulators)",
+    "bse": "Optical absorption with excitons, BSE on G₀W₀ (Yambo; adds the GW steps)",
 }
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
@@ -1288,6 +1289,31 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.gw_form = form
+        bse_box = QGroupBox("Absorption with excitons (BSE)")
+        column = QVBoxLayout(bse_box)
+        self._property_check(column, "bse")
+        form = QFormLayout()
+        self.bse_valence = _ispin(1, 1000, defaults.bse_valence, self)
+        self._field(form, "Valence bands", self.bse_valence, "bse.range")
+        self.bse_conduction = _ispin(1, 1000, defaults.bse_conduction, self)
+        self._field(form, "Conduction bands", self.bse_conduction)
+        self.bse_solver = QComboBox(self)
+        self.bse_solver.addItem("Diagonalization: spectrum and list of excitons", "diagonalization")
+        self.bse_solver.addItem("Haydock recursion: spectrum only, less memory", "haydock")
+        self._field(form, "Solver", self.bse_solver, "bse.solver")
+        self.bse_wmax = _dspin(1.0, 200.0, defaults.bse_wmax_ev, 1.0, 1, self)
+        self._field(form, "Highest energy (eV)", self.bse_wmax, "bse.wmax")
+        self.bse_broadening = _dspin(0.01, 2.0, defaults.bse_broadening_ev, 0.05, 2, self)
+        self._field(form, "Broadening (eV)", self.bse_broadening, "bse.broadening")
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Uses the k-mesh, screening and quasiparticle energies of the GW run above, "
+                "whose bands must include these. Spectra and binding energies converge slowly "
+                "with the k-mesh. For a slab the result is its 2D polarizability."
+            )
+        )
+        self.bse_form = form
         return self._page(
             bands,
             dos,
@@ -1301,6 +1327,7 @@ class CalculationSetupDialog(QDialog):
             phonons,
             tddfpt,
             gw_box,
+            bse_box,
             self._note(
                 "Each property adds steps that run after the calculation, as one workflow: an "
                 "SCF on the relaxed structure first after a relaxation. The preview shows one "
@@ -1774,7 +1801,7 @@ class CalculationSetupDialog(QDialog):
         """Settings of unticked properties are disabled (they would not be used)."""
         checks = self.property_checks
         for form, props in (
-            (self.bands_form, ("bands", "phonons", "gw")),  # they share the path
+            (self.bands_form, ("bands", "phonons", "gw", "bse")),  # they share the path
             (self.ph_form, ("phonons", "vibrations")),
             (self.dos_form, ("dos", "pdos")),
             (self.wf_form, ("work_function",)),
@@ -1783,7 +1810,8 @@ class CalculationSetupDialog(QDialog):
             (self.optics_form, ("optics",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
-            (self.gw_form, ("gw",)),
+            (self.gw_form, ("gw", "bse")),  # the BSE runs on the GW step
+            (self.bse_form, ("bse",)),
         ):
             used = any(checks[p].isChecked() for p in props)  # type: ignore[index]
             for row in range(form.rowCount()):
@@ -1921,6 +1949,11 @@ class CalculationSetupDialog(QDialog):
             gw_conduction=self.gw_conduction.value(),
             gw_terminator=self.gw_terminator.isChecked(),
             gw_check=self.gw_check.isChecked(),
+            bse_valence=self.bse_valence.value(),
+            bse_conduction=self.bse_conduction.value(),
+            bse_solver=self.bse_solver.currentData(),
+            bse_wmax_ev=self.bse_wmax.value(),
+            bse_broadening_ev=self.bse_broadening.value(),
             transport_kspacing=self.tr_kspacing.value(),
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
@@ -2169,6 +2202,11 @@ class CalculationSetupDialog(QDialog):
         self.gw_conduction.setValue(post.gw_conduction)
         self.gw_terminator.setChecked(post.gw_terminator)
         self.gw_check.setChecked(post.gw_check)
+        self.bse_valence.setValue(post.bse_valence)
+        self.bse_conduction.setValue(post.bse_conduction)
+        self._select(self.bse_solver, post.bse_solver)
+        self.bse_wmax.setValue(post.bse_wmax_ev)
+        self.bse_broadening.setValue(post.bse_broadening_ev)
         self.tr_kspacing.setValue(post.transport_kspacing)
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)

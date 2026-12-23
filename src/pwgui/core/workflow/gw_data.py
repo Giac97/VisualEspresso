@@ -87,7 +87,7 @@ class GwData:
         return out
 
 
-def _energies(data: dict[str, Any]) -> gw.QpEnergies:
+def energies(data: dict[str, Any]) -> gw.QpEnergies:
     z = np.asarray(data["z"], float)
     mesh = [int(n) for n in data["mesh"]]
     return gw.QpEnergies(
@@ -156,7 +156,7 @@ def load_gw(workdir: str | Path) -> GwData:
 
     try:
         main_data = results(main)
-        qp = _energies(main_data)
+        qp = energies(main_data)
     except (OSError, PwguiError) as exc:
         return GwData(workflow.name, state, error=str(exc))
     qp_gap = gw.gap(qp.qp_ev, qp.bands, qp.occupied)
@@ -173,7 +173,7 @@ def load_gw(workdir: str | Path) -> GwData:
             continue
         try:
             raw = results(step)
-            found = _energies(raw)
+            found = energies(raw)
         except (OSError, PwguiError) as exc:
             notes.append(f"Step {step.name}: {exc}")
             continue

@@ -68,7 +68,7 @@ def test_document(qtbot, finished, tmp_path, monkeypatch) -> None:
     rows = [[table.item(r, c).text() for c in range(5)] for r in range(table.rowCount())]
     assert rows[0][:4] == ["Gap, on the mesh", "0.708", "1.133", "(0, 0, 0)"]
     assert rows[2][:4] == ["Gap, along the path", "0.561", "0.959", "Γ"]
-    assert rows[3] == ["Direct gap, along the path", "2.546", "3.149", "Γ", "Γ"]
+    assert rows[3] == ["Direct gap, along the path", "2.546", "3.148", "Γ", "Γ"]
     curves = doc.band_plot.curves()
     assert len(curves) == 16  # eight corrected bands, twice
     assert doc.band_plot.legend_names()[:2] == ["DFT", "G₀W₀"]

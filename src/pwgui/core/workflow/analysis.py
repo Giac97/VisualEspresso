@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import gw, neb, phonon, vibrations
+from pwgui.core.qe import bse, gw, neb, phonon, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
@@ -162,6 +162,10 @@ def analyze_step(
         return _transport(stepdir, step, steps, entries)
     if step.kind == "gw":
         return _gw(stepdir, step, steps, entries)
+    if step.kind == "bse":
+        return _bse(stepdir)
+    if step.kind == "excitons":
+        return _excitons(stepdir)
     if step.kind == "matdyn" and step.options.get("dos"):
         return _phonon_dos(stepdir, kinds)
     if step.kind == "matdyn":
@@ -375,6 +379,42 @@ def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
         "peak_ev": [p[0] for p in peaks],
         "peak_eps2": [p[1] for p in peaks],
         "wmax_ev": float(result.energies_ev[-1]),
+    }
+
+
+def _bse(stepdir: Path) -> dict[str, Any]:
+    found = bse.read_spectrum(stepdir)
+    write_step_results(
+        stepdir,
+        "bse",
+        {
+            "quantity": found.quantity,
+            "energies_ev": found.energies_ev,
+            "imaginary": found.imaginary,
+            "real": found.real,
+            "imaginary_ip": found.imaginary_ip,
+            "real_ip": found.real_ip,
+        },
+    )
+    peak = int(np.argmax(found.imaginary))
+    return {
+        "kind": "bse",
+        "quantity": found.quantity,
+        "peak_ev": float(found.energies_ev[peak]),
+        "static": float(found.real[0]),
+    }
+
+
+def _excitons(stepdir: Path) -> dict[str, Any]:
+    found = bse.read_excitons(stepdir)
+    write_step_results(
+        stepdir, "excitons", {"energies_ev": found.energies_ev, "strengths": found.strengths}
+    )
+    return {
+        "kind": "excitons",
+        "lowest_ev": found.lowest,
+        "lowest_bright_ev": found.lowest_bright,
+        "count": len(found.energies_ev),
     }
 
 
@@ -695,6 +735,13 @@ def analysis_summary(analysis: Mapping[str, Any] | None) -> str:
             )
         wf = analysis.get("work_function_ev")
         return f"work function {wf:.3f} eV" if wf is not None else ""
+    if kind == "bse":
+        return f"Absorption with excitons, strongest at {analysis['peak_ev']:.2f} eV"
+    if kind == "excitons":
+        text = f"Lowest exciton {analysis['lowest_ev']:.2f} eV"
+        if analysis.get("lowest_bright_ev") is not None:
+            text += f", lowest bright one {analysis['lowest_bright_ev']:.2f} eV"
+        return text
     if kind == "gw":
         return (
             f"GW gap {analysis['gap_ev']:.2f} eV (DFT {analysis['dft_gap_ev']:.2f}), direct "

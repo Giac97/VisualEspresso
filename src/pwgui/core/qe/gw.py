@@ -13,7 +13,7 @@ input. Facts these rules rest on, checked with Yambo 5.3.0 and QE 7.5:
 - p2y and yambo exit with status 0 on errors. Success is in their report files.
 - ``%QPkrange`` ends at the last irreducible k-point even if it asks for more, so the number of
   points of the full mesh is a bound that needs no symmetry analysis.
-- A stopped run leaves its databases in ``gw/``; the same command continues from them.
+- A stopped run leaves its databases in ``qp/``; the same command continues from them.
 
 The corrections E_QP - E_DFT vary slowly with k, the energies do not: bands along a path are the
 DFT bands of a pw.x run there plus the interpolated corrections.
@@ -39,8 +39,9 @@ from pwgui.core.qe.validate import Issue
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
 
-#: job name (-J): Yambo's databases go to this directory, its results to ``o-gw.qp``
-JOB = "gw"
+#: job name (-J): Yambo's databases go to this directory, its results to ``o-qp.qp``. Not "gw": a
+#: later step would not find its databases in ``../gw/gw`` (see core.qe.bse)
+JOB = "qp"
 #: empty states up to about this energy (eV, free electrons in the cell) when no number is given
 DEFAULT_BAND_ENERGY_EV = 80.0
 #: ħ²/2m in eV·Å²
@@ -230,6 +231,31 @@ def check_points(scf: PwCalculation, post: PostOptions) -> list[CheckPoint]:
     return points
 
 
+def exchange_ry(scf: PwCalculation, post: PostOptions) -> float:
+    return post.gw_exchange_ry if post.gw_exchange_ry is not None else _ecutrho(scf) / 2
+
+
+def field_direction(structure: Structure) -> list[float]:
+    """q → 0 averaged over the periodic directions: every one for a crystal."""
+    axis = slab_axis(structure)
+    return [0.0 if i == axis else 1.0 for i in range(3)]
+
+
+def screening_lines(bands: int, block_ry: float, field: str) -> list[str]:
+    """The variables of the plasmon-pole screening. A BSE run must repeat them exactly to use the
+    GW run's databases."""
+    return [
+        "% BndsRnXp",
+        f"  1 | {bands} |",
+        "%",
+        f"NGsBlkXp= {block_ry:g}  Ry",
+        "% LongDrXp",
+        f"  {field} |",
+        "%",
+        "PPAPntXp= 27.21138  eV",
+    ]
+
+
 def gw_text(
     scf: PwCalculation,
     post: PostOptions,
@@ -244,10 +270,9 @@ def gw_text(
     occupied = occupied_bands(scf)
     first, last = (occupied, occupied + 1) if edges_only else band_range(scf, post)
     ecutrho = _ecutrho(scf)
-    exchange = post.gw_exchange_ry if post.gw_exchange_ry is not None else ecutrho / 2
+    exchange = exchange_ry(scf, post)
     axis = slab_axis(scf.structure)
-    # q → 0 averaged over the periodic directions: every one for a crystal
-    field = [0.0 if i == axis else 1.0 for i in range(3)]
+    field = " | ".join(f"{x:.6f}" for x in field_direction(scf.structure))
     lines = [
         "rim_cut                          # Coulomb interaction: random integration, cutoff",
         "HF_and_locXC                     # exchange and V_xc",
@@ -256,7 +281,7 @@ def gw_text(
         "el_el_corr                       # electron-electron correlation",
         "dyson                            # quasiparticle equation",
         "em1d                             # dynamical inverse dielectric matrix",
-        "ExtendOut                        # every column in o-gw.qp",
+        "ExtendOut                        # every column in o-qp.qp",
         f"RandQpts= {post.gw_rim_points}",
         "RandGvec= 100              RL",
     ]
@@ -266,14 +291,7 @@ def gw_text(
         f"EXXRLvcs= {exchange:g}  Ry",
         f"VXCRLvcs= {ecutrho:g}  Ry",
         'Chimod= "HARTREE"',
-        "% BndsRnXp",
-        f"  1 | {bands} |",
-        "%",
-        f"NGsBlkXp= {block:g}  Ry",
-        "% LongDrXp",
-        "  " + " | ".join(f"{x:.6f}" for x in field) + " |",
-        "%",
-        "PPAPntXp= 27.21138  eV",
+        *screening_lines(bands, block, field),
         "% GbndRnge",
         f"  1 | {bands} |",
         "%",
@@ -289,7 +307,7 @@ def gw_text(
 # ====================================================================== results
 @dataclass(frozen=True)
 class QpTable:
-    """``o-gw.qp``: one row per state. ``dft_ev`` is relative to the DFT valence band maximum."""
+    """``o-qp.qp``: one row per state. ``dft_ev`` is relative to the DFT valence band maximum."""
 
     k: NDArray[np.int_]  # 1-based, pw.x's order
     band: NDArray[np.int_]  # 1-based

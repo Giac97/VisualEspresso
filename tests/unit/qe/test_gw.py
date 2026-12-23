@@ -174,7 +174,7 @@ def test_quasiparticle_table(post_run) -> None:
 
 
 def test_table_without_the_extended_columns(tmp_path) -> None:
-    (tmp_path / "o-gw.qp").write_text(
+    (tmp_path / "o-qp.qp").write_text(
         "# X G`s                   :  27 [used]\n"
         "#    K-point            Band               Eo [eV]            E-Eo [eV]       "
         "   Sc|Eo [eV]\n#\n"
@@ -188,10 +188,10 @@ def test_table_without_the_extended_columns(tmp_path) -> None:
 def test_the_newest_table_counts(post_run, tmp_path) -> None:
     import os
 
-    old = (post_run("si-gw") / "gw" / "o-gw.qp").read_text()
-    (tmp_path / "o-gw.qp").write_text("# stopped\n")
-    os.utime(tmp_path / "o-gw.qp", (1, 1))
-    (tmp_path / "o-gw.qp_01").write_text(old)  # written by the resumed run
+    old = (post_run("si-gw") / "gw" / "o-qp.qp").read_text()
+    (tmp_path / "o-qp.qp").write_text("# stopped\n")
+    os.utime(tmp_path / "o-qp.qp", (1, 1))
+    (tmp_path / "o-qp.qp_01").write_text(old)  # written by the resumed run
     assert len(gw.read_qp(tmp_path).k) == 32
 
 
@@ -205,7 +205,7 @@ def test_unreadable_tables(tmp_path) -> None:
         (head + " 1  4  0.0  ***\n", "unreadable line"),
         (head + " 1  4  0.0  NaN\n", "no solution"),
     ):
-        (tmp_path / "o-gw.qp").write_text(text)
+        (tmp_path / "o-qp.qp").write_text(text)
         with pytest.raises(gw.GwError, match=message):
             gw.read_qp(tmp_path)
 

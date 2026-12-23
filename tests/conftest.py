@@ -516,6 +516,18 @@ if [ "$PWGUI_FAKE_FAIL" = "$prog" ]; then
 echo " [10] Game Over & Game summary" > r-gw_fake
 """,
     )
+    # ypp says "Game Over" even without the databases it needs: only its table marks success
+    _script(
+        d / "ypp",
+        f"""prog=ypp
+echo "args: $*" > args.txt
+if [ "$PWGUI_FAKE_FAIL" != "$prog" ]; then
+  printf '# E [ev] Strength Index\\n 2.0 1.0 1\\n' > o-sorted.exc_qpt1_E_sorted
+  {replay_steps("ypp.out")}
+fi
+echo " [09] Game Over & Game summary" > r-sorted_excitons
+""",
+    )
     # bader (M5 WP9): ``bader <cube> [-ref <cube>] ...`` needs its cubes, writes ACF.dat and
     # prints the line that marks success
     _script(

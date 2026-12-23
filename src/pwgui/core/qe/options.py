@@ -76,6 +76,7 @@ Property = Literal[
     "phonons",
     "vibrations",
     "gw",
+    "bse",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -246,6 +247,12 @@ class PostOptions:
     gw_terminator: bool = True  # Bruneval-Gonze
     gw_rim_points: int = 1_000_000  # RandQpts: random points of the Coulomb integration
     gw_check: bool = False  # cheaper runs that show how converged the gap is
+    #: absorption with excitons (core.qe.bse, Yambo BSE) on the GW run's mesh and screening
+    bse_valence: int = 3  # bands of the electron-hole pairs, all corrected by the GW run
+    bse_conduction: int = 3
+    bse_solver: str = "diagonalization"  # or "haydock": less memory, no list of excitons
+    bse_wmax_ev: float = 10.0
+    bse_broadening_ev: float = 0.1
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

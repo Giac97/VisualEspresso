@@ -56,6 +56,8 @@ StepKind = Literal[
     "p2y",
     "yinit",
     "gw",
+    "bse",
+    "excitons",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -98,12 +100,20 @@ PROGRAMS: Mapping[StepKind, str] = {
     "p2y": "p2y",
     "yinit": "yambo",
     "gw": "yambo",
+    # excitons (M6 WP8): the Bethe-Salpeter equation on the gw step's databases, read in place,
+    # then ypp's list of its solutions
+    "bse": "yambo",
+    "excitons": "ypp",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other
 #: post-processing programs read the parent's outdir in place.
 STARTS_FROM_PARENT = frozenset({"bands", "nscf"})
+
+
+#: programs run with the arguments in the step's options
+_WITH_ARGUMENTS = frozenset({"bader", "btp2i", "btp2t", "p2y", "yinit", "gw", "bse", "excitons"})
 
 
 @dataclass(frozen=True)
@@ -133,7 +143,7 @@ class Step:
             return ("-pp", WANNIER_SEEDNAME)
         if self.kind == "w90":
             return (WANNIER_SEEDNAME,)
-        if self.kind in ("bader", "btp2i", "btp2t", "p2y", "yinit", "gw"):
+        if self.kind in _WITH_ARGUMENTS:
             return tuple(str(a) for a in self.options.get("arguments", ()))
         return ()
 

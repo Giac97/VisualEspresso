@@ -290,6 +290,7 @@ def test_unavailable_properties(lib) -> None:
         "tddfpt",
         "eels",
         "gw",
+        "bse",
     }
     assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {
         "hubbard_u",
@@ -298,6 +299,7 @@ def test_unavailable_properties(lib) -> None:
         "tddfpt",
         "eels",
         "gw",
+        "bse",
     }
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
     assert set(noncollinear) == {
@@ -309,6 +311,7 @@ def test_unavailable_properties(lib) -> None:
         "tddfpt",
         "eels",
         "gw",
+        "bse",
         "phonons",
         "vibrations",
     }
@@ -320,6 +323,7 @@ def test_unavailable_properties(lib) -> None:
         "tddfpt",
         "eels",
         "gw",
+        "bse",
     }
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
@@ -404,6 +408,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
         "pdos", "charge_density", "spin_density", "elf", "work_function", "hubbard_u",
         "wannier", "optics", "tddfpt", "eels", "bader", "transport", "phonons", "vibrations",
         "gw",
+        "bse",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

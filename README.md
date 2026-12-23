@@ -17,7 +17,7 @@ ready-to-run input decks for use on other machines.
 > - convergence tests, equations of state, elastic constants, transition states (NEB) and phase
 >   diagrams;
 > - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges, BoltzTraP2 transport and
->   Yambo G₀W₀ gaps;
+>   Yambo G₀W₀ gaps and absorption with excitons (BSE);
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -110,6 +110,7 @@ structure), each step in its own directory. More properties use other programs:
 | `bader` | Bader charges | `bader` | `conda install -c conda-forge bader`; PAW for the all-electron partition |
 | `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
 | `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators; `conda create -n yambo -c conda-forge yambo` |
+| `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
 Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or
@@ -189,7 +190,7 @@ pwgui-gui            # or: python -m pwgui.gui
   Analysis menu shows each result (a convergence plot suggests cutoffs and k-spacing, with *Use
   These Values*; an E(V) fit; the C₍ᵢⱼ₎ matrix with moduli and stability). **Analysis → Wannier
   Functions, Optical Spectra, TDDFPT Spectra, Bader Charges, Transport Coefficients,
-  Quasiparticle Bands (GW)** and
+  Quasiparticle Bands (GW), Absorption with Excitons (BSE)** and
   **Hubbard U** read the matching property's results. **Analysis → Phase Diagram** builds an ab
   initio thermodynamics diagram from finished runs (Reuter–Scheffler), with the phonons' free
   energy if you ask for it. **Analysis → Phonons** and **Molecular Vibrations** show dispersion,

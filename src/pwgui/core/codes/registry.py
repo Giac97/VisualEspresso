@@ -130,12 +130,12 @@ CODES: Mapping[str, Code] = {
         Code(
             "yambo",
             "Yambo",
-            ("yambo", "p2y"),
+            ("yambo", "p2y", "ypp"),
             "https://www.yambo-code.eu",
             "GPL-2.0",
             "D. Sangalli et al., J. Phys.: Condens. Matter 31, 325902 (2019)",
-            "Yambo 5.x (yambo, p2y), e.g. 'conda create -n yambo -c conda-forge yambo' (its own "
-            "environment)",
+            "Yambo 5.x (yambo, p2y, ypp), e.g. 'conda create -n yambo -c conda-forge yambo' "
+            "(its own environment)",
             probe_args=("-version",),
             own_mpi=True,
             version_pattern=r"Ver\.\s*(\S+)",
@@ -197,6 +197,16 @@ PROGRAMS: Mapping[str, Program] = {
             input_flag=None,
             done_marker="Game Over",
             log="r[-_]*",
+            fail_files=(),
+        ),
+        # ends with "Game Over" even without the databases it needs: its table is the proof
+        Program(
+            "ypp",
+            "yambo",
+            mpi=False,
+            input_flag=None,
+            done_marker="Strength",
+            log="o-*.exc_qpt1_E_sorted*",
             fail_files=(),
         ),
         Program(

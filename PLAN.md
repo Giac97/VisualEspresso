@@ -675,6 +675,9 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     LDA/GGA insulators with norm-conserving files. Bands along the path are pw.x's plus the
     interpolated corrections, not Yambo's interpolated bands. Codes built with another MPI library
     than QE have `codes.<name>.mpirun`. Environ moves behind Yambo and EPW.
+47. **Yambo BSE runs on the GW steps' databases** (2026-12-23): property `bse` always brings the GW
+    steps and uses their k-mesh, screening and energies. The spectrum of a run that fell back to
+    DFT energies is refused.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.

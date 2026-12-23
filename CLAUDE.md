@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) and WP7 (Yambo GW) done, then Yambo BSE, EPW and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB) WP7 (Yambo GW) and WP8 (Yambo BSE) done, then EPW and Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -40,6 +40,7 @@ pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
 pwgui run S W --insulator --properties gw   # G0W0 gap and bands (Yambo, norm-conserving); --gw-kspacing --gw-bands --gw-block --gw-check
+pwgui run S W --insulator --properties bse   # absorption with excitons on the GW run; --bse-range V C --bse-solver haydock
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
@@ -287,9 +288,17 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   QE's launcher would start N serial copies that all "succeed".
 - Bands along the path = pw.x's bands + `interpolate_corrections`; never ypp's whole bands.
 - Yambo rounds the dielectric matrix to whole G-shells: compare `block_size`, not Ry.
-  `VXCRLvcs` stays at `ecutrho`. A resumed run writes `o-gw.qp_01`: `gw.newest`.
+  `VXCRLvcs` stays at `ecutrho`. A resumed run writes `o-qp.qp_01`: `gw.newest`.
 - GUI document `gui/documents/gw.py` (no 3D view): tests read `band_plot`, `correction_plot`,
   `gap_table`, `check_table`.
+
+## Absorption with excitons (`core/qe/bse.py`, M6 WP8)
+- Property `bse` = the GW steps → `bse` (yambo) → `excitons` (ypp; not with Haydock). It reads
+  `../gw/qp` in place: the screening variables must repeat the GW input's
+  (`gw.screening_lines`), or Yambo recomputes it.
+- Never name a Yambo job (`-J`) like its step: Yambo does not search `../gw/gw`.
+- Yambo goes on with DFT energies if it cannot read `ndb.QP`: `read_spectrum` refuses that run.
+- Slabs give `alpha` (2D polarizability, bohr), not ε. GUI document `gui/documents/bse.py`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

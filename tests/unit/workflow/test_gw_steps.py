@@ -75,7 +75,7 @@ def test_the_recipe(lib) -> None:
     assert all(step_properties(s) == ("gw",) for s in wf.steps[1:])
     assert wf.step("p2y").arguments == ("-I", "../gwnscf/out/pwgui.save")
     assert wf.step("yinit").arguments == ("-I", "../p2y")  # no input file: the setup
-    assert wf.step("gw").arguments == ("-I", "../p2y", "-F", "yambo.in", "-J", "gw")
+    assert wf.step("gw").arguments == ("-I", "../p2y", "-F", "yambo.in", "-J", "qp")
     rendered = render_all(wf)
     assert all(r.ok for r in rendered.values()), {n: r.issues for n, r in rendered.items()}
     assert "force_symmorphic = .true." in str(rendered["gwnscf"].text)

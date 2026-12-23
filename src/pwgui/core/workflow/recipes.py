@@ -20,6 +20,8 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 - ``gw``: SCF → ``gwnscf`` (irreducible mesh, many empty bands) → ``p2y`` → ``yinit`` (Yambo's
   setup) → ``gw`` (``yambo``, G0W0 quasiparticle energies), and ``gwbands``, the DFT bands along
   the path that the interpolated corrections are added to (M6 WP7, core.qe.gw);
+- ``bse``: the GW steps → ``bse`` (``yambo``, absorption with excitons) → ``excitons`` (``ypp``,
+  their energies and strengths; M6 WP8, core.qe.bse);
 - ``phonons``: SCF → ``ph.x`` on a q-mesh → ``q2r.x`` → ``matdyn.x`` twice, for the dispersion
   and the DOS (M6 WP1, core.qe.phonon). The root converges tightly (``phonon_root``).
 - ``vibrations`` (molecules): SCF → ``ph.x`` at Γ (M6 WP3, core.qe.vibrations).
@@ -32,7 +34,7 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from pwgui.core.qe import gw, wannier
+from pwgui.core.qe import bse, gw, wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.kpath import kpath_issues
@@ -204,8 +206,10 @@ def plan_workflow(
                 {"q_spacing": post.hp_q_spacing, "conv_thr_chi": post.hp_conv_thr_chi},
             )
         )
-    if "gw" in wanted:
+    if "gw" in wanted or "bse" in wanted:  # the BSE needs the GW run's screening and energies
         steps += _gw_steps(scf, calc, post)
+    if "bse" in wanted:
+        steps += _bse_steps(post)
     if "phonons" in wanted:  # last: nscf steps copy the SCF's outdir, ph.x fills it with scratch
         ph = _pick(post_options, "phonon_qspacing", "phonon_tr2", "phonon_asr")
         band = {**ph, **_pick(post_options, "path_density", "path")}
@@ -237,6 +241,8 @@ def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "")
 
 def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
+    if step.kind in ("bse", "excitons"):
+        return ("bse",)
     if step.kind in ("p2y", "yinit", "gw") or step.options.get("gw"):
         return ("gw",)
     if step.kind == "bands":
@@ -315,7 +321,7 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         )
     blockers = [i for i in gw.gw_issues(calc, PostOptions()) if i.code in _GW_BLOCKERS]
     if blockers:
-        out["gw"] = blockers[0].message
+        out["gw"] = out["bse"] = blockers[0].message
     if (blocked := phonons_unsupported(calc)) is not None:
         out["phonons"] = blocked.message
     if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
@@ -354,6 +360,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "phonons": ("pw.x", "ph.x", "q2r.x", "matdyn.x"),
     "vibrations": ("pw.x", "ph.x"),
     "gw": ("pw.x", "p2y", "yambo"),
+    "bse": ("pw.x", "p2y", "yambo", "ypp"),
 }
 
 
@@ -400,6 +407,7 @@ ALIASES: Mapping[str, Property] = {
     "g0w0": "gw",
     "yambo": "gw",
     "quasiparticle": "gw",
+    "excitons": "bse",
     "vibration": "vibrations",
     "vib": "vibrations",
     "ir": "vibrations",
@@ -466,14 +474,32 @@ _GW_BLOCKERS = frozenset(
 )
 
 
+def _prefixed(post: PostOptions, *prefixes: str) -> dict[str, Any]:
+    return {
+        f.name: getattr(post, f.name)
+        for f in dataclasses.fields(post)
+        if f.name.startswith(prefixes) and getattr(post, f.name) is not None
+    }
+
+
+def _bse_steps(post: PostOptions) -> list[Step]:
+    """The absorption spectrum on the ``gw`` step's databases and, if the matrix is diagonalized,
+    the list of its excitons."""
+    options = _prefixed(post, "gw_", "bse_")
+    screening = f"../gw/{gw.JOB}"
+    run = ["-I", "../p2y", "-F", "yambo.in", "-J", f"{bse.JOB},{screening}"]
+    steps = [Step("bse", "bse", "gw", {**options, "arguments": run})]
+    if post.bse_solver == "diagonalization":
+        jobs = f"{bse.LIST_JOB},../bse/{bse.JOB},{screening}"
+        arguments = ["-I", "../p2y", "-J", jobs, "-e", "s"]
+        steps.append(Step("excitons", "excitons", "bse", {**options, "arguments": arguments}))
+    return steps
+
+
 def _gw_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]:
     """The nscf run, Yambo's preparation, the DFT bands along the path, the GW run and, if asked
     for, the cheaper runs of the convergence check."""
-    options = {
-        f.name: getattr(post, f.name)
-        for f in dataclasses.fields(post)
-        if f.name.startswith("gw_") and getattr(post, f.name) is not None
-    }
+    options = _prefixed(post, "gw_")
     options["gw"] = True
     outdir = str(calc.get("control", "outdir", DEFAULT_OUTDIR))
     prefix = str(calc.get("control", "prefix", DEFAULT_PREFIX))

@@ -88,6 +88,7 @@ from pwgui.core.thermo.phases import PhaseDiagramSpec, ThermoError, build_system
 from pwgui.core.thermo.references import missing_references, reference_calculation
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.bader_data import BaderData, load_bader
+from pwgui.core.workflow.bse_data import BseData, load_bse
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.gw_data import GwData, load_gw
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
@@ -124,6 +125,7 @@ from pwgui.gui.dialogs.preferences import PreferencesDialog
 from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.bader import BaderDocument
+from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
@@ -531,6 +533,12 @@ class MainWindow(QMainWindow):
             tip="G₀W₀ gap, corrected bands and convergence (Yambo) of the workflow selected in "
             "the project tree or monitored",
         )
+        self.act_bse_results = self._action(
+            "Absorption with E&xcitons (BSE)",
+            self.show_bse,
+            tip="Absorption spectrum, excitons and binding energy (Yambo) of the workflow "
+            "selected in the project tree or monitored",
+        )
         self.act_vibration_results = self._action(
             "Molecular &Vibrations",
             self.show_vibrations,
@@ -628,6 +636,7 @@ class MainWindow(QMainWindow):
             ("&Phonons (DFPT)…", ("phonons",)),
             ("&Molecular Vibrations (DFPT)…", ("vibrations",)),
             ("&Quasiparticle Bands (GW)…", ("gw",)),
+            ("Absorption with E&xcitons (BSE)…", ("bse",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -681,6 +690,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_phonon_results)
         analysis.addAction(self.act_vibration_results)
         analysis.addAction(self.act_gw_results)
+        analysis.addAction(self.act_bse_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1241,6 +1251,45 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_gw(workdir), shown, failed, self)
+
+    def bse_documents(self) -> list[BseDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), BseDocument)
+        ]
+
+    def show_bse(self) -> None:
+        """Analysis → Absorption with Excitons: of the workflow selected in the project tree (or
+        a step of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a BSE step in the project tree, or show its monitor.",
+                10000,
+            )
+            return
+        self.open_bse(*target)
+
+    def open_bse(self, workdir: Path, name: str) -> None:
+        """The absorption spectrum of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.bse_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: BseData) -> None:
+            if data.spectrum is None:
+                self.statusBar().showMessage(f"{name}: no spectrum yet ({data.error})", 15000)
+                return
+            doc = BseDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"BSE: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_bse(workdir), shown, failed, self)
 
     def vibration_documents(self) -> list[VibrationDocument]:
         return [
@@ -2761,6 +2810,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.state == "done" and (info.kind == "gw" or step == "gwbands"):
             self.open_gw(job.workdir, job.name)
             return
+        if info is not None and info.kind in ("bse", "excitons") and info.state == "done":
+            self.open_bse(job.workdir, job.name)
+            return
         if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
             self.open_electronic(job.workdir, job.name)
             return
@@ -2967,6 +3019,8 @@ class MainWindow(QMainWindow):
             phonons.restyle()
         for quasiparticles in self.gw_documents():
             quasiparticles.restyle()
+        for absorption in self.bse_documents():
+            absorption.restyle()
         for vibrations in self.vibration_documents():
             vibrations.restyle()
         for study in self.study_documents():

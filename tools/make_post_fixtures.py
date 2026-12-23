@@ -50,6 +50,7 @@ from pwgui.core.run.workflow import submit_workflow
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import plan_from_options, plan_workflow
+from pwgui.core.workflow.render import GW_KINDS
 
 ROOT = Path(__file__).resolve().parents[1]
 #: pslibrary 1.0.0 PAW files (tools/fetch_test_pseudos.py)
@@ -103,8 +104,11 @@ KEEP = (
     # Yambo (si-gw): the quasiparticle tables and the reports that mark success
     "l_p2y",
     "r_setup",
-    "r-gw_*",
-    "o-gw.qp",
+    "r-qp_*",
+    "o-qp.qp",
+    "r-eh_*",  # its warnings matter: DFT energies used instead of the GW run's
+    "o-eh.eps_q1_*",
+    "o-sorted.exc_qpt1_E_sorted",
 )
 #: steps whose XML is kept
 KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands")
@@ -299,7 +303,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         return plan_workflow(calc, ["transport"], post, name="Si")
 
     def si_gw() -> Workflow:
-        # Yambo G0W0 on a 3x3x3 mesh with the convergence check: too coarse in everything, but
+        # Yambo G0W0 and BSE on a 3x3x3 mesh with the convergence check: far too coarse, but
         # every file of a real run (needs --yambo)
         s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
         post = PostOptions(
@@ -317,7 +321,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
             overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
         )
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
-        return plan_workflow(calc, ["gw"], post, name="Si")
+        return plan_workflow(calc, ["gw", "bse"], post, name="Si")
 
     def si_phonons() -> Workflow:
         # DFPT on a 2x2x2 q-mesh: norm-conserving, small cutoff; frequencies within a few cm-1
@@ -432,7 +436,7 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
                 paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
             for path in sorted(paths):
                 data = path.read_bytes()
-                if step.kind in ("p2y", "yinit", "gw"):  # Yambo signs its files with the host
+                if step.kind in GW_KINDS:  # Yambo signs its files with the host
                     data = data.replace(platform.node().split(".")[0].encode(), b"host")
                 kept[str(path.relative_to(deck))] = data
         return kept

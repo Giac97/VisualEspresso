@@ -178,7 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
         "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ), "
         "phonons (ph.x: dispersion, DOS, harmonic free energy), "
         "vibrations (of a molecule: ph.x at Γ, infrared intensities), "
-        "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only)",
+        "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only), "
+        "bse (Yambo: absorption with excitons, after the same GW run)",
     )
     properties.add_argument(
         "--gw-kspacing",
@@ -207,6 +208,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=(4, 4),
         metavar=("V", "C"),
         help="gw: valence and conduction bands to correct (4 4)",
+    )
+    properties.add_argument(
+        "--bse-range",
+        type=int,
+        nargs=2,
+        default=(3, 3),
+        metavar=("V", "C"),
+        help="bse: valence and conduction bands of the electron-hole pairs (3 3)",
+    )
+    properties.add_argument(
+        "--bse-solver",
+        choices=("diagonalization", "haydock"),
+        default="diagonalization",
+        help="bse: haydock needs less memory but lists no excitons",
+    )
+    properties.add_argument(
+        "--bse-wmax", type=float, default=10.0, metavar="EV", help="bse: highest energy (10)"
+    )
+    properties.add_argument(
+        "--bse-broadening", type=float, default=0.1, metavar="EV", help="bse: broadening (0.1)"
     )
     properties.add_argument(
         "--gw-check",
@@ -1355,6 +1376,11 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         gw_valence=args.gw_range[0],
         gw_conduction=args.gw_range[1],
         gw_check=args.gw_check,
+        bse_valence=args.bse_range[0],
+        bse_conduction=args.bse_range[1],
+        bse_solver=args.bse_solver,
+        bse_wmax_ev=args.bse_wmax,
+        bse_broadening_ev=args.bse_broadening,
         transport_temperatures=tuple(float(t) for t in args.transport_temperatures.split(",")),
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
         tddfpt_itermax=args.tddfpt_iterations,
@@ -1509,6 +1535,8 @@ def _run_workflow(
         _print_vibrations(job.workdir)
     if any(s.kind == "gw" for s in workflow.steps):
         _print_gw(job.workdir)
+    if any(s.kind == "bse" for s in workflow.steps):
+        _print_bse(job.workdir)
     state = job.status()
     return 0 if state == "done" else 130 if state == "cancelled" else 1
 
@@ -1565,6 +1593,28 @@ def _print_phonons(workdir: Path) -> None:
             )
     elif data.thermo_note:
         print(f"note: {data.thermo_note}", file=sys.stderr)
+
+
+def _print_bse(workdir: Path) -> None:
+    from pwgui.core.workflow.bse_data import load_bse
+
+    data = load_bse(workdir)
+    if data.spectrum is None:
+        print(f"BSE: {data.error}", file=sys.stderr)
+        return
+    print("Absorption with excitons (Yambo, Bethe-Salpeter equation)")
+    print(f"  strongest absorption     {data.peak_ev:8.3f} eV (without excitons "
+          f"{data.peak_ip_ev:.3f})")  # fmt: skip
+    if data.direct_gap_ev is not None:
+        print(f"  direct GW gap (mesh)     {data.direct_gap_ev:8.3f} eV")
+    if data.excitons is not None:
+        print(f"  lowest exciton           {data.excitons.lowest:8.3f} eV")
+        if data.excitons.lowest_bright is not None:
+            print(f"  lowest bright exciton    {data.excitons.lowest_bright:8.3f} eV")
+        if data.binding_ev is not None:
+            print(f"  binding energy           {data.binding_ev:8.3f} eV")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _print_gw(workdir: Path) -> None:
