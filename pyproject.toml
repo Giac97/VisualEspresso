@@ -122,6 +122,9 @@ markers = [
     "qe: needs a working Quantum ESPRESSO installation (pw.x) and test pseudopotentials",
     "slow: takes more than a few seconds",
     "gui: needs PySide6 (runs offscreen)",
+    "wannier90: needs wannier90.x and pw2wannier90.x (with qe)",
+    "bader: needs the bader program (with qe)",
+    "boltztrap2: needs btp2, BoltzTraP2 (with qe)",
     "cluster: needs a real Slurm cluster (PWGUI_TEST_CLUSTER=<profile>); interactive login",
 ]
 qt_api = "pyside6"

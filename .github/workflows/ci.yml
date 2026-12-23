@@ -65,7 +65,8 @@ jobs:
     # the M2 acceptance: Si bands and DOS, Fe PDOS, the Al(111) work function and a detached
     # workflow recorded from its reopened project (numbers pinned from QE 7.5); the M3 acceptance:
     # Pt(111) slabs from the builders with the dipole correction, the clean slab's two work
-    # functions agreeing and O raising its side's (pymatgen from the builders extra).
+    # functions agreeing and O raising its side's (pymatgen from the builders extra); the M5 codes
+    # (Wannier90, epsilon.x, turbo_eels.x, bader, BoltzTraP2 from conda-forge) on Si and NaCl.
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -79,7 +80,7 @@ jobs:
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: environment.yml
-          create-args: qe=7.4 openmpi
+          create-args: qe=7.4 openmpi wannier90 bader boltztrap2
           cache-environment: true
       - run: pip install -e ".[dev,gui,builders]"
       - name: Test pseudopotentials (pinned sha256, not committed)

@@ -37,6 +37,15 @@ FILES = {
     "O.pbe-n-kjpaw_psl.1.0.0.UPF": (
         "6d4f573d1f5d8fab1d334ed76fefbac21fdbb2c406af7f85ab8c6aab0e84ccc0"
     ),
+    #: pinned 2026-12-23 (M5 WP12): norm-conserving Si for epsilon.x, Wannier90, TDDFPT and
+    #: BoltzTraP2 (LDA, the file of QE's own examples); Na and Cl PAW for the Bader test
+    "Si.pz-vbc.UPF": "e8d933754cd51c6bb4b2a809151f89e0647e53d878bab88d26e1b5a5d68d5217",
+    "Na.pbe-spn-kjpaw_psl.1.0.0.UPF": (
+        "2ef613181778bf298af56327b0ac4ee4c85a8714d7c2967cb3e7e250e3a3404f"
+    ),
+    "Cl.pbe-n-kjpaw_psl.1.0.0.UPF": (
+        "74008956dde5d235330a1561c180273fc78996eed51dca09039362f89a0988ab"
+    ),
 }
 
 
