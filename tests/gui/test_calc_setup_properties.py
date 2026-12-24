@@ -212,7 +212,7 @@ def test_run_needs_every_program(qtbot, fake_qe, monkeypatch, tmp_path) -> None:
     note = d._unavailable_labels["pdos"]
     assert not note.isHidden()
     assert note.text().startswith("Export only: projwfc.x not found in")
-    assert "Preferences → Codes" in note.text()
+    assert "Preferences → Quantum ESPRESSO" in note.text()
     tick(d, "pdos")
     assert d.options().properties == ("pdos",)
     assert not d.run_button.isEnabled()

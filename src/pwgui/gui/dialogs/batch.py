@@ -42,6 +42,7 @@ from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.flow import Flow, outline_options
 from pwgui.errors import PwguiError
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
+from pwgui.gui.help_viewer import leave_help_usable
 from pwgui.gui.workers import run_in_background
 
 COLUMNS = ("Structure", "Formula", "Atoms", "Cutoffs", "k-points", "Steps", "State")
@@ -62,6 +63,7 @@ class BatchDialog(QDialog):
         flow: Flow | None = None,
     ) -> None:
         super().__init__(parent)
+        leave_help_usable(self)
         self.flow = flow  # a custom workflow: it has the settings, the setup only the resources
         self.setWindowTitle(
             "Run for Several Structures" if flow is None else f"Run Workflow: {flow.name}"

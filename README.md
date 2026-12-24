@@ -25,12 +25,9 @@ ready-to-run input decks for use on other machines.
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
-> live monitoring, results, band structure and DOS plots, volumetric data, projects and deck export. Start with the tutorials:
-> - [From a CIF to a relaxed structure](docs/tutorial/cif-to-relaxed-structure.md);
-> - [Band structure and DOS of silicon](docs/tutorial/silicon-bands-and-dos.md);
-> - [Work function of Pt(111) with oxygen](docs/tutorial/pt111-oxygen-work-function.md);
-> - [Elastic constants of aluminium](docs/tutorial/aluminium-elastic-constants.md);
-> - [Wannier functions of silicon](docs/tutorial/silicon-wannier-functions.md).
+> live monitoring, results, band structure and DOS plots, volumetric data, projects and deck export. The
+> [documentation](src/pwgui/gui/resources/help/index.md) is also in the program (**Help → PWGui Help**, F1).
+> New users start with the [silicon band structure](src/pwgui/gui/resources/help/silicon-band-structure.md).
 >
 > See [`PLAN.md`](PLAN.md) for the roadmap, and the per-milestone notes in
 > [`docs/implementation/`](docs/implementation/) for what is built.

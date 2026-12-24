@@ -76,6 +76,8 @@ class PseudoLibraryDialog(QDialog):
     #: a family's files were installed (FetchReport): the main window adds the directory to
     #: the configuration and calls :meth:`set_library`
     files_installed = Signal(object)
+    #: the library was read again (Rescan, or new files)
+    library_changed = Signal()
 
     def __init__(self, library: PseudoLibrary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -131,6 +133,14 @@ class PseudoLibraryDialog(QDialog):
         self.rescan_button.clicked.connect(self.rescan)
         self.populate()
         self.tabs.currentChanged.connect(self._on_tab)
+        if not len(library):  # nothing to browse: show where files come from
+            self.show_families()
+
+    def show_families(self) -> None:
+        """The Families tab, with one selected so that its download is one click away."""
+        self.tabs.setCurrentIndex(1)
+        if self.selected_family() is None:
+            self.family_table.selectRow(0)
 
     # ------------------------------------------------------------------ families
     def _families_page(self) -> QWidget:
@@ -235,13 +245,15 @@ class PseudoLibraryDialog(QDialog):
         if self._coverage_pending:
             return
         self._coverage_pending = True
-        self.family_status.setText("Matching the library against the families…")
+        matching = "Matching the library against the families…"
+        self.family_status.setText(matching)
 
         def done(result: list[FamilyCoverage]) -> None:
             self._coverage_pending = False
             self._coverage_stale = False
             self.coverages = {c.family.spec.key: c for c in result}
-            self.family_status.setText(f"{len(self.library)} library files matched by md5.")
+            if self.family_status.text() == matching:  # else a download reported meanwhile
+                self.family_status.setText(f"{len(self.library)} library files matched by md5.")
             self._fill_family_table()
 
         def failed(exc: BaseException) -> None:
@@ -403,6 +415,8 @@ class PseudoLibraryDialog(QDialog):
             self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         n_el = len({p.element for p in infos})
         text = f"{len(infos)} files for {n_el} elements."
+        if not infos:
+            text += " Families downloads tested ones."
         if report is not None:
             text += f" Rescan: {report.summary()}."
         self.status.setText(text)
@@ -431,6 +445,7 @@ class PseudoLibraryDialog(QDialog):
         def done(report: RefreshReport) -> None:
             self.rescan_button.setEnabled(True)
             self.populate(report)
+            self.library_changed.emit()
             if self.tabs.currentIndex() == 1 or self._coverage_stale:
                 self.update_coverage()  # the files changed: so may the families' coverage
 

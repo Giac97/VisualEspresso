@@ -38,6 +38,7 @@ from pwgui.core.codes.detect import CodeStatus, CodeVersion, codes_status, probe
 from pwgui.core.codes.registry import CODES
 from pwgui.core.qe.version import QEVersion, detect_qe_version
 from pwgui.gui.dialogs.clusters import ClustersPage
+from pwgui.gui.help_viewer import leave_help_usable
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode
 from pwgui.gui.workers import run_in_background
@@ -73,6 +74,7 @@ def _muted(text: str) -> QLabel:
 class PreferencesDialog(QDialog):
     def __init__(self, settings: GuiSettings, config: Config, parent: QWidget | None = None):
         super().__init__(parent)
+        leave_help_usable(self)
         self.settings = settings
         self.config = config  # file-level configuration being edited
         self.setWindowTitle("Preferences")

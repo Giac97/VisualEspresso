@@ -1,0 +1,64 @@
+# Properties and studies
+
+A *property* is computed after the main calculation, in the same workflow. Tick it in the section
+**Properties** of the setup window, or choose it in **Calculation → Workflows**, which ticks it for you. When
+the run is done, open the result in the menu **Analysis**.
+
+After a relaxation, properties are computed for the relaxed structure.
+
+## With Quantum ESPRESSO alone
+
+| In Calculation → Workflows | Result in Analysis | Notes |
+|---|---|---|
+| **Band Structure…** | **Band Structure** | gaps are too small with PBE |
+| **DOS / PDOS…** | **Density of States** | by element, atom and orbital |
+| **Charge Density / ELF…** | **Volumetric Data** | in 3D and as a slice |
+| **Work Function…** | **Volumetric Data** | slabs only |
+| **Phonons (DFPT)…** | **Phonons** | relax first; slow: hours for more than a few atoms |
+| **Molecular Vibrations (DFPT)…** | **Molecular Vibrations** | with the infrared spectrum |
+| **Hubbard U (hp.x)…** | **Hubbard U** | slow |
+| **Optical Spectra (epsilon.x)…** | **Optical Spectra** | norm-conserving files; no excitons |
+| **Molecular Absorption (TDDFPT)…** | **TDDFPT Spectra** | molecules, Γ point only |
+| **Electron Energy Loss (TDDFPT)…** | **TDDFPT Spectra** | norm-conserving files, insulators |
+| **Carrier Mobility (EPW)…** | **Carrier Mobility (EPW)** | very slow; non-magnetic semiconductors |
+| **Superconductivity (EPW)…** | **Superconductivity (EPW)** | very slow; non-magnetic metals |
+
+*Norm-conserving files* are a kind of pseudopotential. The PseudoDojo families in
+**Tools → Pseudopotential Library…** have them; the SSSP families mix several kinds.
+
+## With another program
+
+These need a program that you install yourself. **Edit → Preferences…**, **Codes** shows which ones PWGui
+finds.
+
+| In Calculation → Workflows | Program | Notes |
+|---|---|---|
+| **Wannier Functions…** | Wannier90 | not for magnetic materials |
+| **Bader Charges…** | bader | best with PAW files |
+| **Transport (BoltzTraP2)…** | BoltzTraP2 | per relaxation time, which it does not compute |
+| **Quasiparticle Bands (GW)…** | Yambo | better gaps; insulators, norm-conserving files |
+| **Absorption with Excitons (BSE)…** | Yambo | adds the GW steps |
+| **Implicit Solvation (Environ)…** | Environ | molecules and neutral slabs |
+
+If a program is missing, the setup says "Export only": you can write the inputs and run them elsewhere.
+
+## Studies
+
+A study runs the same calculation several times. They are at the end of **Calculation → Workflows**:
+- **Convergence Test…** finds the cutoff and k-points that you need. In the result,
+  **Use These Values…** starts a calculation with them.
+- **Equation of State…** gives the equilibrium volume and the bulk modulus.
+- **Elastic Constants…** gives the stiffness matrix and the moduli.
+- **Transition State (NEB)…** finds the path and the barrier between two structures.
+
+## From finished runs
+
+- **Analysis → Phase Diagram…** shows which phase is stable at a temperature and pressure.
+- **Analysis → Trajectory (MD)** shows temperature, pair distances and diffusion of a molecular dynamics
+  run.
+
+## Limits
+
+- The default meshes of GW, excitons, mobility and superconductivity give a first look, not a final
+  number. These results converge slowly: repeat them with finer meshes and compare.
+- Properties that a calculation cannot have are grey, and the reason is written under them.

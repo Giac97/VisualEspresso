@@ -179,6 +179,7 @@ from pwgui.gui.documents.vibrations import VibrationDocument
 from pwgui.gui.documents.volume import VolumeDocument
 from pwgui.gui.documents.wannier import WannierDocument
 from pwgui.gui.export import ask_export_directory, export_in_background
+from pwgui.gui.help_viewer import CONTENTS, SETUP, TUTORIAL, HelpWindow
 from pwgui.gui.jobs import Job, JobManager, resume_job, retry_job, workflow_view
 from pwgui.gui.settings import GuiSettings
 from pwgui.gui.theme import ThemeMode, apply_theme
@@ -623,6 +624,18 @@ class MainWindow(QMainWindow):
             self.open_comparison,
             tip="The runs of the project in one table: energies, gaps, volumes, properties",
         )
+        self.act_help = self._action(
+            "PWGui &Help",
+            self.open_help,
+            "F1",
+            "How to do the main tasks, also without a network connection",
+        )
+        self.act_tutorial = self._action(
+            "&Tutorial: Silicon Band Structure",
+            partial(self.open_help, TUTORIAL),
+            tip="A first calculation, from the structure to the plot",
+        )
+        self.help_window: HelpWindow | None = None
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -777,6 +790,8 @@ class MainWindow(QMainWindow):
         tools.addAction(self.act_variable_reference)
 
         help_ = menu("&Help")
+        help_.addActions([self.act_help, self.act_tutorial])
+        help_.addSeparator()
         help_.addActions([self.act_welcome, self.act_qe_docs])
         help_.addSeparator()
         help_.addActions([self.act_about, self.act_about_qt])
@@ -860,12 +875,26 @@ class MainWindow(QMainWindow):
                 self.documents.setCurrentIndex(i)
                 return
         page = WelcomePage(
-            [self.act_import, self.act_new_project, self.act_open_project, self.act_preferences],
+            [
+                self.act_tutorial,
+                self.act_import,
+                self.act_new_project,
+                self.act_open_project,
+                self.act_preferences,
+            ],
             self.example_actions,
             self,
         )
         self.documents.insertTab(0, page, "Welcome")
         self.documents.setCurrentIndex(0)
+
+    def open_help(self, page: str = CONTENTS) -> HelpWindow:
+        """Show a page of the documentation in the help window (one per main window)."""
+        if self.help_window is None:
+            # no parent: a dialog that blocks this window must not block the text beside it
+            self.help_window = HelpWindow()
+        self.help_window.show_page(page)
+        return self.help_window
 
     def structure_documents(self) -> list[StructureDocument]:
         return [
@@ -2324,6 +2353,8 @@ class MainWindow(QMainWindow):
             dialog.set_calculation(settings, source, notes)
         if revise is not None:
             dialog.set_options(revise(dialog.options()))
+        dialog.pseudos_requested.connect(lambda: self.open_pseudo_library(dialog))
+        dialog.help_requested.connect(partial(self.open_help, SETUP))
         dialog.add_final_structures(self._final_candidates(doc))
         if calculation_type:
             dialog.set_calculation_type(calculation_type)
@@ -3564,10 +3595,14 @@ class MainWindow(QMainWindow):
             log.warning("Unreadable pseudopotential %s: %s", path, message)
         return self._pseudo_library
 
-    def open_pseudo_library(self) -> None:
-        dialog = PseudoLibraryDialog(self.pseudo_library(), self)
+    def open_pseudo_library(self, setup: CalculationSetupDialog | None = None) -> None:
+        """Browse the library, or get files for the calculation being set up in ``setup``."""
+        dialog = PseudoLibraryDialog(self.pseudo_library(), setup or self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.files_installed.connect(lambda report: self._on_family_files(dialog, report))
+        if setup is not None:
+            dialog.library_changed.connect(lambda: setup.set_library(dialog.library))
+            dialog.show_families()
         dialog.show()
 
     def _on_family_files(self, dialog: PseudoLibraryDialog, report: FetchReport) -> None:
@@ -3735,6 +3770,8 @@ class MainWindow(QMainWindow):
             else:  # leave: running jobs go on; a project's queued jobs stay queued in it
                 QThreadPool.globalInstance().waitForDone(15000)
         self.close_project()
+        if self.help_window is not None:
+            self.help_window.close()  # else the application goes on without this window
         self.settings.q.setValue("window/geometry", self.saveGeometry())
         self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
         for doc in self.structure_documents():

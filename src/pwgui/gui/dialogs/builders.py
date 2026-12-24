@@ -47,6 +47,7 @@ from pwgui.core.structure import build, interface, sites, surface
 from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
+from pwgui.gui.help_viewer import leave_help_usable
 from pwgui.gui.viewer3d.structure_view import StructureView
 
 _SEVERITY = {"info": 0, "warning": 1, "error": 2}
@@ -79,6 +80,7 @@ class BuilderDialog(QDialog):
 
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        leave_help_usable(self)
         self.setWindowTitle(title)
         self.built: Structure | None = None
         self._structure: Structure | None = None

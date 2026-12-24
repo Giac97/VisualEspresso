@@ -78,13 +78,14 @@ def where_searched(cfg: Config, executable: str) -> str:
 def missing_message(cfg: Config, executable: str) -> str:
     """Why ``executable`` cannot run and what to do about it."""
     c = code_of(executable)
+    page = "Quantum ESPRESSO" if c.name == "qe" else "Codes"  # its page has QE's directory
     rules = PROGRAMS.get(executable)
     name = executable
     if rules is not None and rules.build_mark:
         name = f"A {rules.file_name} built with {c.title}"
     return (
         f"{name} not found {where_searched(cfg, executable)}. Install {c.install}, or "
-        f"set its directory in Preferences → Codes ('pwgui config set {c.config_key} DIR')."
+        f"set its directory in Preferences → {page} ('pwgui config set {c.config_key} DIR')."
     )
 
 

@@ -86,3 +86,6 @@ class WelcomePage(QWidget):
         outer.setContentsMargins(48, 48, 48, 48)
         outer.addWidget(container, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         outer.addStretch(1)
+
+    def shown_actions(self) -> list[QAction]:
+        return [b.defaultAction() for b in self.findChildren(QToolButton)]

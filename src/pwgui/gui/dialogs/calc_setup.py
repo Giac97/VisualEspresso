@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDoubleValidator, QGuiApplication, QStandardItemModel
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -148,6 +148,7 @@ from pwgui.core.workflow.revise import (
 )
 from pwgui.errors import ConfigError, PwguiError, RemoteError, SchemaError, StructureError
 from pwgui.gui.export import ask_export_directory, export_in_background
+from pwgui.gui.help_viewer import leave_help_usable
 from pwgui.gui.theme import monospace_font
 from pwgui.gui.widgets.variable_browser import VariableBrowser
 from pwgui.units import RY_EV
@@ -352,6 +353,12 @@ def kpoints_text(kpoints: KPoints) -> str:
 
 
 class CalculationSetupDialog(QDialog):
+    #: "Get Pseudopotentials…": the main window opens the library, whose files come back
+    #: through :meth:`set_library`
+    pseudos_requested = Signal()
+    #: Help (F1): the main window opens the page on setting up a calculation
+    help_requested = Signal()
+
     def __init__(
         self,
         structure: Structure,
@@ -361,6 +368,7 @@ class CalculationSetupDialog(QDialog):
         library: PseudoLibrary | None = None,
     ) -> None:
         super().__init__(parent)
+        leave_help_usable(self)
         self.structure = structure
         label = structure.label or structure.formula
         self.config = config
@@ -474,6 +482,10 @@ class CalculationSetupDialog(QDialog):
         self.buttons.addButton(self.export_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.run_button, QDialogButtonBox.ButtonRole.AcceptRole)
         self.buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        help_button = self.buttons.addButton(QDialogButtonBox.StandardButton.Help)
+        help_button.setAutoDefault(False)
+        help_button.setShortcut("F1")
+        self.buttons.helpRequested.connect(self.help_requested)
         self.buttons.rejected.connect(self.reject)
 
         #: where the settings came from (Clone Settings, Import, …) and what was left out
@@ -493,7 +505,13 @@ class CalculationSetupDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(self.origin)
         layout.addWidget(self.retry_note)
+        #: why Run is off, unless the user chose to export only (a tooltip is easily missed)
+        self.run_note = QLabel(self)
+        self.run_note.setWordWrap(True)
+        self.run_note.setAccessibleName("Why Run is not available")
+        self.run_note.hide()
         layout.addWidget(splitter, 1)
+        layout.addWidget(self.run_note)
         layout.addWidget(self.buttons)
 
         self._timer = QTimer(self)
@@ -1579,22 +1597,25 @@ class CalculationSetupDialog(QDialog):
             self.pseudo_table.setCellWidget(row, 0, QLabel(f"  {el}"))
             combo = QComboBox()
             combo.setAccessibleName(f"Pseudopotential for {el}")
-            candidates = self.library.for_element(el)
-            if not candidates:
-                combo.addItem("— none found —", None)
-            for info in candidates:
-                combo.addItem(info.filename, info)
-                combo.setItemData(
-                    combo.count() - 1,
-                    f"{info.path}\n{info.describe()}",
-                    Qt.ItemDataRole.ToolTipRole,
-                )
+            self._fill_candidates(combo, el)
             combo.currentIndexChanged.connect(lambda _i, el=el: self._on_pseudo_changed(el))
             self.pseudo_combos[el] = combo
             self.pseudo_table.setCellWidget(row, 1, combo)
             self.pseudo_table.setItem(row, 2, QTableWidgetItem())
         self._choose_default_pseudos()
-        dirs = ", ".join(str(d) for d in self.library.dirs) or "(none)"
+        self.get_pseudos_button = QPushButton("Get Pseudopotentials…", self)
+        self.get_pseudos_button.setToolTip(
+            "Open the pseudopotential library, which downloads tested files for most elements"
+        )
+        self.get_pseudos_button.setAutoDefault(False)
+        self.get_pseudos_button.clicked.connect(self.pseudos_requested)
+        get_row = QWidget(self)
+        get_layout = QHBoxLayout(get_row)
+        get_layout.setContentsMargins(0, 0, 0, 0)
+        get_layout.addWidget(self.get_pseudos_button)
+        get_layout.addStretch(1)
+        self.library_note = self._note("")
+        self._update_library_note()
         issue = QLabel()
         issue.setWordWrap(True)
         issue.hide()
@@ -1604,16 +1625,64 @@ class CalculationSetupDialog(QDialog):
             family_row,
             self.pseudo_table,
             issue,
-            self._note(
-                f"Library: {dirs} ({len(self.library)} files). Defaults prefer files of the "
-                f"selected functional ({DEFAULT_PSEUDO_FUNCTIONAL} if it comes from the "
-                "pseudopotentials) with suggested cutoffs, PAW before ultrasoft before "
-                "norm-conserving. Hybrids (PBE0, HSE) use their parent functional's files and "
-                "prefer norm-conserving ones. A family's files (matched by md5) come first, "
-                "with the family's tested cutoffs. Change the directories in Preferences; "
-                "download PseudoDojo metadata in Tools → Pseudopotential Library → Families."
-            ),
+            get_row,
+            self.library_note,
         )
+
+    def _update_library_note(self) -> None:
+        dirs = ", ".join(str(d) for d in self.library.dirs) or "(none)"
+        self.library_note.setText(
+            f"Library: {dirs} ({len(self.library)} files). Defaults prefer files of the "
+            f"selected functional ({DEFAULT_PSEUDO_FUNCTIONAL} if it comes from the "
+            "pseudopotentials) with suggested cutoffs, PAW before ultrasoft before "
+            "norm-conserving. Hybrids (PBE0, HSE) use their parent functional's files and "
+            "prefer norm-conserving ones. A family's files (matched by md5) come first, "
+            "with the family's tested cutoffs. Change the directories in Preferences; "
+            "download PseudoDojo metadata in Tools → Pseudopotential Library → Families."
+        )
+
+    def _fill_candidates(self, combo: QComboBox, element: str) -> None:
+        """The library's files for ``element``."""
+        candidates = self.library.for_element(element)
+        if not candidates:
+            combo.addItem("— none found —", None)
+        for info in candidates:
+            combo.addItem(info.filename, info)
+            combo.setItemData(
+                combo.count() - 1,
+                f"{info.path}\n{info.describe()}",
+                Qt.ItemDataRole.ToolTipRole,
+            )
+
+    def set_library(self, library: PseudoLibrary) -> None:
+        """Offer the files of ``library`` (files were downloaded meanwhile). The user's own
+        picks stay when it still has them; the other elements get the default choice."""
+        chosen = {el: p.path for el, p in self.selected_pseudos().items() if p is not None}
+        family = self.family.currentData()
+        self.library = library
+        self.family.blockSignals(True)
+        while self.family.count() > 1:
+            self.family.removeItem(1)
+        self._fill_families()
+        self.family.blockSignals(False)
+        self._set_family(family)
+        self._choosing = True
+        for el, combo in self.pseudo_combos.items():
+            combo.clear()
+            self._fill_candidates(combo, el)
+            paths = [
+                p.path if isinstance(p := combo.itemData(i), PseudoInfo) else None
+                for i in range(combo.count())
+            ]
+            if el in self._pseudos_by_hand and chosen.get(el) in paths:
+                combo.setCurrentIndex(paths.index(chosen[el]))
+            else:
+                self._pseudos_by_hand.discard(el)
+        self._choosing = False
+        self._choose_default_pseudos()
+        self._update_family_note()
+        self._update_library_note()
+        self.refresh()
 
     def _fill_families(self) -> None:
         """One entry per family; those whose metadata is missing are shown disabled."""
@@ -1677,8 +1746,8 @@ class CalculationSetupDialog(QDialog):
                 for el in missing
             )
             text = (
-                f"Not in the library ({files}): get the family's files and add their "
-                f"directory in Preferences. {text}"
+                f"Not in the library ({files}): Get Pseudopotentials downloads the "
+                f"family's files. {text}"
             )
         self.family_note.setText(text)
         self.family_note.show()
@@ -3148,6 +3217,12 @@ class CalculationSetupDialog(QDialog):
         missing = missing_programs(self.config, programs)
         if missing:
             return " ".join(missing.values()) + " Export a deck to run it elsewhere."
+        without = [el for el, info in self.selected_pseudos().items() if info is None]
+        if without and not self._for_batch:
+            return (
+                f"No pseudopotential for {', '.join(without)}. Press Get Pseudopotentials… in the "
+                "Pseudopotentials section."
+            )
         if has_errors(self.current_issues):
             return "Fix the errors listed under Issues first."
         return None
@@ -3215,6 +3290,9 @@ class CalculationSetupDialog(QDialog):
     def _update_run_button(self) -> None:
         blocker = self._run_blocker()
         self.run_button.setEnabled(blocker is None)
+        shown = blocker is not None and self.target.currentData() != "export"
+        self.run_note.setText(f"Run is not available: {blocker}" if shown else "")
+        self.run_note.setVisible(shown)
         steps = len(self.rendered)
         if self._for_batch:
             self.run_button.setToolTip(blocker or "Go back to the list of structures")
@@ -3267,6 +3345,8 @@ class CalculationSetupDialog(QDialog):
         self.setWindowTitle(f"Settings for the batch, shown for {self.structure.label or 'one'}")
         self.run_button.setText("Use These Settings")
         self.export_button.hide()
+        self.get_pseudos_button.hide()  # the list of structures holds the library
+        self.buttons.button(QDialogButtonBox.StandardButton.Help).hide()
         self.title_edit.setEnabled(False)  # each run is named after its structure
         self._update_run_button()
 
