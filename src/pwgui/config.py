@@ -23,11 +23,16 @@ environment variable points to another file. Example::
 Environment variables override file values for one session (never written back):
 ``PWGUI_QE_BIN_DIR``, ``PWGUI_MPIRUN`` and ``PWGUI_PSEUDO_DIRS`` (``os.pathsep``-separated).
 
+The file's ``format`` number and :data:`MIGRATIONS` let a new version read an older file
+(:mod:`pwgui.core.settings_format`). Loading never writes; ``save`` keeps the keys this version does
+not know, and copies a file of another format (or an unreadable one) before it replaces it.
+
 :class:`Config` is immutable: ``with_value`` returns a modified copy. Call ``save`` to persist it.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import os
@@ -44,10 +49,23 @@ from typing import Any
 import platformdirs
 
 from pwgui.core.codes.registry import CODES, PROGRAMS, Code, CodeError, code_of, file_name
+from pwgui.core.remote.profiles import FIELDS as CLUSTER_FIELDS
 from pwgui.core.remote.profiles import ClusterProfile
+from pwgui.core.settings_format import (
+    FORMAT_KEY,
+    Step,
+    add_number,
+    backup,
+    migrate,
+    newer_note,
+)
 from pwgui.errors import ConfigError
 
 log = logging.getLogger(__name__)
+
+#: ``MIGRATIONS[i]`` turns the TOML data of format ``i`` into format ``i + 1``. Never edit a
+#: released step: append a new one.
+MIGRATIONS: list[Step] = [add_number]
 
 ENV_CONFIG = "PWGUI_CONFIG"
 ENV_CACHE_DIR = "PWGUI_CACHE_DIR"
@@ -255,6 +273,8 @@ class Config:
     clusters: Mapping[str, ClusterProfile] = field(default_factory=dict)
     #: File the configuration was read from (None for defaults). Not part of equality.
     source: Path | None = field(default=None, compare=False)
+    #: what this version does not know in the file, laid out as in the file: ``save`` keeps it
+    unknown: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------ loading / saving
     @classmethod
@@ -270,24 +290,42 @@ class Config:
             return cls(source=path)
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError as exc:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
             raise ConfigError(f"{path}: invalid TOML ({exc}). Fix or delete the file.") from None
         except OSError as exc:
             raise ConfigError(f"{path}: cannot read ({exc}).") from None
-        values: dict[str, Any] = {}
+        version = _format_of(data, path)
+        newer = version > len(MIGRATIONS)
+        if newer:
+            log.warning("%s", newer_note(path, version, len(MIGRATIONS)))
+        data = migrate(data, version, MIGRATIONS)
+        values: dict[str, Any] = {"unknown": _unknown(data)}
+
+        def unreadable(exc: ConfigError) -> None:
+            """A known key with a value this version cannot use: an error, except in a newer file,
+            where its meaning may have changed."""
+            if not newer:
+                raise exc
+            log.warning("%s Using the default.", exc)
+
         raw_clusters = data.get("clusters")
         if raw_clusters is not None:
             if not isinstance(raw_clusters, dict):
-                raise ConfigError(f"{path}: 'clusters' must be a table of cluster profiles.")
+                unreadable(ConfigError(f"{path}: 'clusters' must be a table of cluster profiles."))
+                raw_clusters = {}
             clusters: dict[str, ClusterProfile] = {}
             for name, table in raw_clusters.items():
                 if not isinstance(table, dict):
-                    raise ConfigError(
-                        f"{path}: clusters.{name} must be a table of profile settings."
+                    unreadable(
+                        ConfigError(f"{path}: clusters.{name} must be a table of profile settings.")
                     )
-                clusters[name] = ClusterProfile.from_table(
-                    name, table, where=f"{path}: clusters.{name}"
-                )
+                    continue
+                try:
+                    clusters[name] = ClusterProfile.from_table(
+                        name, table, where=f"{path}: clusters.{name}"
+                    )
+                except ConfigError as exc:
+                    unreadable(exc)
             values["clusters"] = clusters
         for section, table in _sections(data):
             if not isinstance(table, dict):
@@ -301,7 +339,7 @@ class Config:
                 try:
                     values[key.attr] = key.from_toml(raw, f"{section}.{name}")
                 except ConfigError as exc:
-                    raise ConfigError(f"{path}: {exc}") from None
+                    unreadable(ConfigError(f"{path}: {exc}"))
         return cls(**values, source=path)
 
     def with_env(self, env: Mapping[str, str] | None = None) -> Config:
@@ -316,28 +354,48 @@ class Config:
         return replace(self, **changes) if changes else self
 
     def save(self, path: Path | None = None) -> Path:
-        """Write atomically (temporary file + rename). Returns the path written."""
+        """Write atomically (temporary file + rename). Returns the path written. A file there that
+        is of another format, or unreadable, is copied to ``<name>.<why>.bak`` first."""
         path = path or self.source or default_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        label = _backup_label(path)
+        if label is not None:
+            log.info("%s: the previous file is kept as %s.", path, backup(path, label))
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(self.to_toml(), encoding="utf-8")
         tmp.replace(path)
         return path
 
     def to_toml(self) -> str:
-        lines = ["# PWGui configuration. Edit here or with `pwgui config set KEY VALUE`."]
-        section = None
+        unknown = {k: v for k, v in self.unknown.items() if k not in ("codes", "clusters")}
+        codes = dict(self.unknown.get("codes", {}))
+        extra_clusters = self.unknown.get("clusters", {})
+        lines = [
+            "# PWGui configuration. Edit here or with `pwgui config set KEY VALUE`.",
+            f"{FORMAT_KEY} = {len(MIGRATIONS)}",
+        ]
+        # keys outside tables come before the first table
+        lines += _toml_lines({k: v for k, v in unknown.items() if not isinstance(v, dict)})
+        sections: dict[str, list[str]] = {}
         for key in KEYS.values():
-            if key.section != section:
-                section = key.section
-                lines += ["", f"[{section}]"]
             value = key.to_toml(getattr(self, key.attr))
-            lines.append(f"{key.name} = {_toml_value(value)}")
+            sections.setdefault(key.section, []).append(f"{key.name} = {_toml_value(value)}")
+        for section, known in sections.items():
+            code = section.removeprefix("codes.")
+            rest = unknown.pop(section, {}) if code == section else codes.pop(code, {})
+            lines += ["", f"[{section}]", *known, *_toml_lines(rest)]
+        for name, table in codes.items():
+            if isinstance(table, dict):
+                lines += ["", f"[codes.{_toml_key(name)}]", *_toml_lines(table)]
+        loose = {k: v for k, v in codes.items() if not isinstance(v, dict)}
+        if loose:
+            lines += ["", "[codes]", *_toml_lines(loose)]
         for name in sorted(self.clusters):
-            profile = self.clusters[name]
-            lines += ["", f"[clusters.{_toml_key(name)}]"]
-            for field_name, value in profile.to_table().items():
-                lines.append(f"{field_name} = {_toml_value(value)}")
+            table = {**self.clusters[name].to_table(), **extra_clusters.get(name, {})}
+            lines += ["", f"[clusters.{_toml_key(name)}]", *_toml_lines(table)]
+        for name, table in unknown.items():
+            if isinstance(table, dict):
+                lines += ["", f"[{_toml_key(name)}]", *_toml_lines(table)]
         return "\n".join(lines) + "\n"
 
     # ------------------------------------------------------------------ key access (CLI)
@@ -481,6 +539,59 @@ def _sections(data: Mapping[str, Any]) -> list[tuple[str, Any]]:
     return out
 
 
+def _format_of(data: Mapping[str, Any], path: Path) -> int:
+    """The file's format number (0: none, as before M8)."""
+    value = data.get(FORMAT_KEY, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(
+            f"{path}: '{FORMAT_KEY}' must be the number PWGui wrote, got {value!r}. "
+            "Delete the line."
+        )
+    return value
+
+
+def _backup_label(path: Path) -> str | None:
+    """Why the file at ``path`` must be copied before it is replaced; None: no need to."""
+    try:
+        version = _format_of(tomllib.loads(path.read_text(encoding="utf-8")), path)
+    except FileNotFoundError:
+        return None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, ConfigError):
+        return "unreadable"
+    return None if version == len(MIGRATIONS) else f"format-{version}"
+
+
+def _unknown(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a file that no key of this version reads, in the file's layout. A value in
+    the place of a table this version writes is an error of the file, not kept."""
+    out: dict[str, Any] = {}
+    for section, table in data.items():
+        nested = section in ("clusters", "codes")
+        if not isinstance(table, dict):
+            if not nested and not _names(section):
+                out[section] = table
+        elif nested:
+            rest: dict[str, Any] = {}
+            for name, sub in table.items():
+                known = CLUSTER_FIELDS if section == "clusters" else _names(f"codes.{name}")
+                if isinstance(sub, dict):
+                    rest[name] = {k: v for k, v in sub.items() if k not in known}
+                elif not known:
+                    rest[name] = sub
+            out[section] = rest
+        else:
+            out[section] = {k: v for k, v in table.items() if k not in _names(section)}
+    return out
+
+
+def _names(section: str) -> frozenset[str]:
+    return frozenset(key.name for key in KEYS.values() if key.section == section)
+
+
+def _toml_lines(table: Mapping[str, Any]) -> list[str]:
+    return [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in table.items()]
+
+
 def _toml_key(name: str) -> str:
     """A TOML table key: bare when simple, quoted otherwise (dots would nest tables)."""
     return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
@@ -499,7 +610,15 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)  # JSON escapes are valid TOML basic strings
+        # JSON escapes are valid TOML basic strings, but TOML also wants DEL escaped
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    # only in keys of another version (Config.unknown)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, datetime.datetime | datetime.date | datetime.time):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return "{" + ", ".join(_toml_lines(value)) + "}"
     raise TypeError(f"cannot serialize {value!r}")

@@ -28,7 +28,8 @@ DEFAULT_RUNTIME_ROOT = "~/.local/share/pwgui-remote"
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 #: Slurm's time formats: minutes, minutes:seconds, hours:minutes:seconds, days-hours, ...
 _TIME_RE = re.compile(r"^(?:\d+-)?\d+(?::\d{1,2}){0,2}$")
-_FIELDS = frozenset(
+#: the keys of a profile's table
+FIELDS = frozenset(
     {
         "host",
         "port",
@@ -139,7 +140,7 @@ class ClusterProfile:
         prefix = f"{where}: " if where else ""
         values: dict[str, Any] = {}
         for key, raw in table.items():
-            if key not in _FIELDS:
+            if key not in FIELDS:
                 log.warning("%signoring unknown cluster key '%s'.", prefix, key)
                 continue
             values[key] = _parse(key, raw, prefix)
@@ -177,6 +178,7 @@ def _parse(key: str, raw: Any, prefix: str) -> Any:
 __all__ = [
     "DEFAULT_RUNTIME_ROOT",
     "DEFAULT_WORKROOT",
+    "FIELDS",
     "SCRATCH_WORKROOT",
     "ClusterProfile",
     "default_workroot",

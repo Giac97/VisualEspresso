@@ -1032,12 +1032,14 @@ def build_parser() -> argparse.ArgumentParser:
     from pwgui.cli import compare as compare_cli
     from pwgui.cli import flow as flow_cli
     from pwgui.cli import md as md_cli
+    from pwgui.cli import report as report_cli
     from pwgui.cli import thermo as thermo_cli
 
     thermo_cli.add_parser(sub)
     flow_cli.add_parser(sub)
     compare_cli.add_parser(sub)
     md_cli.add_parser(sub)
+    report_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -3110,6 +3112,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             from pwgui.cli import compare as compare_cli
 
             return compare_cli.run(args)
+        if args.command == "report":
+            from pwgui.cli import report as report_cli
+
+            return report_cli.run(args)
         if args.command == "qe-version":
             return _cmd_qe_version(args)
         if args.command == "input":

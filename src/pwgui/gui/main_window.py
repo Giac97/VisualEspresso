@@ -74,6 +74,7 @@ from pwgui.core.qe.pw_read import read_pw_input
 from pwgui.core.qe.pw_setup import continue_relaxation
 from pwgui.core.qe.version import QEVersion, detect_qe_version
 from pwgui.core.remote.profiles import ClusterProfile
+from pwgui.core.report import default_log_dir, problem_report
 from pwgui.core.run.export import load_deck
 from pwgui.core.run.local import (
     KILL_GRACE_S,
@@ -131,6 +132,7 @@ from pwgui.core.workflow.vibration_data import VibrationData, load_vibrations
 from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.core.workflow.wannier_data import WannierData, load_wannier
 from pwgui.errors import ConfigError, PwguiError, StructureError
+from pwgui.gui.crash import ReportDialog, gui_info
 from pwgui.gui.dialogs.about import show_about
 from pwgui.gui.dialogs.batch import BatchDialog
 from pwgui.gui.dialogs.builders import (
@@ -237,7 +239,6 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: GuiSettings | None = None) -> None:
         super().__init__()
         self.settings = settings or GuiSettings()
-        self.config = self._load_config()
         self._pseudo_library: PseudoLibrary | None = None
         self._ids = itertools.count(1)
         self.setWindowTitle("PWGui")
@@ -272,6 +273,9 @@ class MainWindow(QMainWindow):
         self.properties = PropertiesPanel(self)
         self.log_panel = LogPanel(self)
         self.log_panel.install()
+        for note in self.settings.notes:
+            log.warning("%s", note)
+        self.config = self._load_config()  # its warnings show in the log panel
         self.job_manager = JobManager(self.config, self)
         self._resuming: set[Path] = set()  # workflows being started again
         self.job_manager.job_changed.connect(self._record_job)
@@ -478,6 +482,11 @@ class MainWindow(QMainWindow):
             "&Reset Layout", self.reset_layout, tip="Restore the default pane layout"
         )
         self.act_welcome = self._action("&Welcome Page", self.show_welcome)
+        self.act_report = self._action(
+            "Problem &Report…",
+            self.open_problem_report,
+            tip="Versions of PWGui and its parts, and the last crash: to copy or save, never sent",
+        )
         self.act_about = self._action("&About PWGui", lambda: show_about(self))
         self.act_about_qt = self._action("About &Qt", QApplication.aboutQt)
         self.act_pseudo_library = self._action(
@@ -794,6 +803,7 @@ class MainWindow(QMainWindow):
         help_.addSeparator()
         help_.addActions([self.act_welcome, self.act_qe_docs])
         help_.addSeparator()
+        help_.addAction(self.act_report)
         help_.addActions([self.act_about, self.act_about_qt])
 
     def _create_toolbar(self) -> None:
@@ -856,12 +866,13 @@ class MainWindow(QMainWindow):
 
     # ================================================================== layout persistence
     def _restore_layout(self) -> None:
-        geometry = self.settings.q.value("window/geometry")
-        state = self.settings.q.value("window/state")
+        geometry = self.settings.value("window/geometry")
+        state = self.settings.value("window/state")
         if isinstance(geometry, QByteArray):
             self.restoreGeometry(geometry)
-        if isinstance(state, QByteArray):
-            self.restoreState(state, STATE_VERSION)
+        if isinstance(state, QByteArray) and not self.restoreState(state, STATE_VERSION):
+            log.info("The window layout of another version was not used.")
+            self.restoreState(self._default_state, STATE_VERSION)
 
     def reset_layout(self) -> None:
         self.restoreState(self._default_state, STATE_VERSION)
@@ -3631,6 +3642,14 @@ class MainWindow(QMainWindow):
             return
         dialog.set_library(self.pseudo_library(refresh=False))
 
+    def open_problem_report(self) -> None:
+        text = problem_report(default_log_dir(), self.config, self._qe_version_text(), gui_info())
+        dialog = ReportDialog(
+            "Problem report", "Add this to a question or a bug report about PWGui.", text, self
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
+
     def _qe_version_text(self) -> str | None:
         return self.qe_version.version if self.qe_version is not None else None
 
@@ -3772,8 +3791,8 @@ class MainWindow(QMainWindow):
         self.close_project()
         if self.help_window is not None:
             self.help_window.close()  # else the application goes on without this window
-        self.settings.q.setValue("window/geometry", self.saveGeometry())
-        self.settings.q.setValue("window/state", self.saveState(STATE_VERSION))
+        self.settings.set_value("window/geometry", self.saveGeometry())
+        self.settings.set_value("window/state", self.saveState(STATE_VERSION))
         for doc in self.structure_documents():
             doc.dispose()
         for monitor in self.monitor_documents():

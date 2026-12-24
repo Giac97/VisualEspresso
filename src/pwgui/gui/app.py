@@ -7,8 +7,13 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pwgui import __version__
+
+if TYPE_CHECKING:
+    from pwgui.core.report import CrashReport, Privacy, SessionTrace
 
 _MUTTER_COOKIE = ".mutter-Xwaylandauth."
 #: connects to the X server named by DISPLAY/XAUTHORITY through libX11, in a child process (a
@@ -99,12 +104,37 @@ def _prepare_environment(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from pwgui.core import report
+
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    log_dir = report.default_log_dir()
+    privacy = report.Privacy.of_this_computer(report.config_or_none())
+    crash = report.take_hard_crash(log_dir, privacy)  # before this session's lines join the log
+    log_file = report.open_log_file(log_dir)
+    if log_file is not None:
+        logging.getLogger().addHandler(log_file)
+    trace = report.SessionTrace.start(log_dir, report.system_info())
+    try:
+        return _run(argv, log_dir, privacy, crash, trace)
+    finally:
+        if trace is not None:
+            trace.close()
+
+
+def _run(
+    argv: Sequence[str] | None,
+    log_dir: Path,
+    privacy: Privacy,
+    crash: CrashReport | None,
+    trace: SessionTrace | None,
+) -> int:
     for note in _prepare_environment():
         logging.getLogger("pwgui.gui").warning("%s", note)
 
     from PySide6.QtWidgets import QApplication
 
+    from pwgui.core import report
+    from pwgui.gui.crash import CrashHandler
     from pwgui.gui.main_window import MainWindow
     from pwgui.gui.settings import GuiSettings
     from pwgui.gui.theme import apply_theme
@@ -115,12 +145,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     app.setApplicationVersion(__version__)
     app.setDesktopFileName("pwgui")
 
-    settings = GuiSettings()
-    apply_theme(app, settings.theme)
-    window = MainWindow(settings)
+    handler = CrashHandler(log_dir, lambda: privacy)
+    handler.install()
+    try:
+        settings = GuiSettings()
+        apply_theme(app, settings.theme)
+        window = MainWindow(settings)
+    except Exception as exc:
+        handler.startup_failed(exc)
+        return 1
+    handler.window = window
+    handler.qe = lambda: window.qe_version.version if window.qe_version else None
+    handler.privacy = lambda: report.Privacy.of_this_computer(window.config)
     window.show()
+    if crash is not None:
+        handler.offer(crash)
     window.reopen_last_project()
-    return app.exec()
+    code = app.exec()
+    handler.uninstall()
+    if trace is not None:  # a fault while Python takes the closed window apart concerns nobody
+        trace.close()
+    return code
 
 
 if __name__ == "__main__":

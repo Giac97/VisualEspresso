@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+
+from pwgui.errors import PwguiError
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +55,8 @@ def run_in_background(
     """Call ``fn()`` in the global thread pool; ``on_done``/``on_error`` run in the GUI thread.
 
     If ``owner`` (typically the widget whose state the callbacks update) is destroyed before the
-    task finishes, the callbacks are skipped.
+    task finishes, the callbacks are skipped. Without ``on_error``, an error PWGui did not raise on
+    purpose goes to ``sys.excepthook``, as from a slot: the crash dialog shows it.
     """
     task = _Task(fn)
     signals = task.signals
@@ -68,12 +72,18 @@ def run_in_background(
 
     def failed(exc: object) -> None:
         _alive.discard(signals)
+        assert isinstance(exc, Exception)
+        expected = isinstance(exc, PwguiError | OSError)
         if not owner_alive[0]:
             return
-        if on_error is not None and isinstance(exc, BaseException):
+        if on_error is not None:
+            if not expected:  # the callback shows the message; a report needs the traceback
+                log.error("Background task failed: %s", exc, exc_info=exc)
             on_error(exc)
-        else:
+        elif expected:
             log.error("Background task failed: %s", exc)
+        else:
+            sys.excepthook(type(exc), exc, exc.__traceback__)
 
     signals.finished.connect(done)
     signals.failed.connect(failed)
