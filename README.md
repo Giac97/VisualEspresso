@@ -19,6 +19,7 @@ ready-to-run input decks for use on other machines.
 > - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges, BoltzTraP2 transport and
 >   Yambo G₀W₀ gaps and absorption with excitons (BSE), phonon-limited mobilities and
 >   superconductivity (EPW), molecules and slabs in an implicit solvent (Environ);
+> - batches: one setup over many structures;
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -96,6 +97,10 @@ pwgui cluster add lab --host login.example.org   # a Slurm cluster over SSH; `cl
                                      # then Run on it from the GUI; `jobs sync|fetch|cancel` from the CLI
 pwgui thermo Study.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --temperature 300:900   # phase diagram
 ```
+
+`pwgui batch run *.cif --project Study.pwgui` runs one setup over many structures (the options of
+`pwgui run`), all with the same pseudopotentials and cutoffs. In the GUI: Calculation → Run for Several
+Structures.
 
 Properties are `bands`, `dos`, `pdos`, `charge_density`, `spin_density`, `elf` and
 `work_function`. They run after the calculation as one workflow (after a relaxation, on its final

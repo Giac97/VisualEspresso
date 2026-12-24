@@ -23,8 +23,9 @@ from pwgui.core.qe.version import detect_qe_version
 from pwgui.errors import PwguiError
 
 if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
-    from pwgui.core.project.store import Project
-    from pwgui.core.qe.options import CalcOptions, ScanOptions
+    from pwgui.core.project.store import CalculationRecord, Project, WorkflowRecord
+    from pwgui.core.qe.options import CalcOptions, PostOptions, ScanOptions
+    from pwgui.core.qe.pseudos import PseudoLibrary
     from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
     from pwgui.core.run.local import LocalJob, RunSpec
     from pwgui.core.run.workflow import WorkflowJob
@@ -69,10 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--vacuum", type=float, help="box cell-less molecules with this vacuum (Å)")
 
-    calc_options = argparse.ArgumentParser(add_help=False)
-    calc_options.add_argument(
+    one_structure = argparse.ArgumentParser(add_help=False)
+    one_structure.add_argument(
         "structure", type=Path, help="structure file (CIF, POSCAR, xyz, pw.in, …)"
     )
+    calc_options = argparse.ArgumentParser(add_help=False)
     calc_options.add_argument("--format", help="file format if it cannot be guessed (ASE name)")
     calc_options.add_argument(
         "--vacuum", type=float, help="box molecules without a cell with this vacuum (Å)"
@@ -558,14 +560,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     inp = sub.add_parser(
-        "input", parents=[calc_options], help="build and validate a pw.x input for a structure"
+        "input",
+        parents=[one_structure, calc_options],
+        help="build and validate a pw.x input for a structure",
     )
     inp.add_argument("-o", "--output", type=Path, help="write here instead of standard output")
     inp.add_argument("--force", action="store_true", help="write even if there are errors")
 
     export = sub.add_parser(
         "export",
-        parents=[calc_options, properties],
+        parents=[one_structure, calc_options, properties],
         help="write a portable input deck (pw.in, pseudos, run.sh); with --properties, every "
         "step of the workflow",
     )
@@ -582,7 +586,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser(
         "run",
-        parents=[calc_options, properties],
+        parents=[one_structure, calc_options, properties],
         help="run pw.x locally for a structure and summarize; with --properties, a workflow",
     )
     run.add_argument(
@@ -607,6 +611,37 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="start the run and return; it goes on after the shell exits (see `pwgui jobs`)",
     )
+
+    batch = sub.add_parser("batch", help="run one setup over many structures, in a project")
+    bsub_ = batch.add_subparsers(dest="action", metavar="ACTION", required=True)
+    brun = bsub_.add_parser(
+        "run",
+        parents=[calc_options, properties],
+        help="queue the structures and run them, at most run.max_parallel at once. All use the "
+        "same pseudopotentials and cutoffs, so that their energies can be compared",
+    )
+    brun.add_argument("structures", nargs="+", type=Path, help="structure files")
+    brun.add_argument(
+        "--project", type=Path, required=True, help="record them here (created if needed)"
+    )
+    brun.add_argument("--name", default="", help="name of the batch (default: its first structure)")
+    brun.add_argument(
+        "--own-cutoffs",
+        action="store_true",
+        help="each structure gets the cutoffs of its own elements (energies not comparable)",
+    )
+    brun.add_argument("--np", dest="nprocs", type=int, help="MPI processes of each run")
+    brun.add_argument("--nk", dest="npool", type=int, help="k-point pools (-nk)")
+    brun.add_argument("--threads", type=int, default=1, help="OpenMP threads per process (1)")
+    brun.add_argument("--timeout", type=float, help="stop each run after this many seconds")
+    brun.add_argument("--dry-run", action="store_true", help="print the plan and stop")
+    for action, text in (
+        ("continue", "run what still waits, e.g. after Ctrl+C"),
+        ("show", "list the batches, or the runs of one"),
+    ):
+        bcmd = bsub_.add_parser(action, help=text)
+        bcmd.add_argument("batch", nargs="?", default="", help="id or name, or its beginning")
+        bcmd.add_argument("--project", type=Path, required=True, help="the batch's project")
 
     jobs = sub.add_parser(
         "jobs", help="list or cancel detached runs (GUI runs, `run --detach`, project runs)"
@@ -1323,31 +1358,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_calculation(args: argparse.Namespace) -> Any:
-    """Structure + chosen pseudos + defaults + ``--set`` → PwCalculation (shared by input/run)."""
-    from pwgui.core.qe.options import (
-        CalcOptions,
-        RelaxOptions,
-        build_pw,
-        prefer_norm_conserving,
-        pseudo_functional,
-    )
-    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
-    from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
-    from pwgui.core.structure.io import read_structure
+def _options(args: argparse.Namespace) -> CalcOptions:
+    """The calculation options of the command line (without those of later steps)."""
+    from pwgui.core.qe.options import CalcOptions, RelaxOptions
     from pwgui.core.workflow.recipes import parse_properties
 
     props = getattr(args, "properties", None)  # `input` has no --properties
-    s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
-    library = PseudoLibrary(Config.load().effective_pseudo_dirs(), cache=default_cache_path())
-    library.refresh()
-    explicit: dict[str, str] = {}
-    for item in args.pseudo:
-        element, sep, ref = item.partition("=")
-        if not sep or not element or not ref:
-            raise PwguiError(f"--pseudo {item!r}: expected ELEMENT=FILE, e.g. Si=Si.pbe.UPF.")
-        explicit[element] = ref
-    options = CalcOptions(
+    return CalcOptions(
         calculation=args.calculation,
         precision=args.precision,
         kspacing=args.kspacing,
@@ -1361,6 +1378,34 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
         hubbard=_hubbard(args.hubbard, args.hubbard_projector),
     )
+
+
+def _explicit_pseudos(args: argparse.Namespace) -> dict[str, str]:
+    explicit: dict[str, str] = {}
+    for item in args.pseudo:
+        element, sep, ref = item.partition("=")
+        if not sep or not element or not ref:
+            raise PwguiError(f"--pseudo {item!r}: expected ELEMENT=FILE, e.g. Si=Si.pbe.UPF.")
+        explicit[element] = ref
+    return explicit
+
+
+def _build_calculation(args: argparse.Namespace) -> Any:
+    """Structure + chosen pseudos + defaults + ``--set`` → PwCalculation (shared by input/run)."""
+    from pwgui.core.qe.options import (
+        build_pw,
+        prefer_norm_conserving,
+        pseudo_functional,
+    )
+    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+    from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
+    from pwgui.core.structure.io import read_structure
+
+    s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
+    library = PseudoLibrary(Config.load().effective_pseudo_dirs(), cache=default_cache_path())
+    library.refresh()
+    explicit = _explicit_pseudos(args)
+    options = _options(args)
     from pwgui.core.qe.families import (
         default_family,
         load_family,
@@ -1506,6 +1551,112 @@ def _cmd_run(args: argparse.Namespace) -> int:
             project.close()
 
 
+def _cmd_batch(args: argparse.Namespace) -> int:
+    from pwgui.core.batch import add_batch, item_summary, plan_batch
+    from pwgui.core.project.store import Project
+    from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
+    from pwgui.core.run.local import RunSpec
+    from pwgui.core.structure.io import read_structure
+
+    cfg = Config.load()
+    library = PseudoLibrary(cfg.effective_pseudo_dirs(), cache=default_cache_path())
+    if args.action != "run":
+        with Project.open(args.project) as project:
+            if args.action == "continue":
+                library.refresh()
+                return _run_batch(project, project.find_batch(args.batch).id, cfg, library)
+            project.sync_jobs()
+            if args.batch:
+                return _show_batch(project, project.find_batch(args.batch).id)
+            for b in project.list_batches():
+                states = [m.status for m in project.batch_members(b.id)]
+                counts = ", ".join(f"{states.count(s)} {s}" for s in dict.fromkeys(states))
+                print(f"{b.id[:8]}  {b.name:<24} {counts}")
+            return 0
+    library.refresh()
+    options = _options(args)
+    if args.study:
+        if args.properties:
+            raise PwguiError("--study runs a scan of its own: leave out --properties.")
+        options = dataclasses.replace(options, scan=_calc_options_for_study(args).scan)
+    else:
+        options = dataclasses.replace(options, post=_post_options(args))
+    if args.family and args.family.lower() != "none":
+        options = dataclasses.replace(options, pseudo_family=args.family)
+    structures = [
+        read_structure(p, format=args.format, vacuum=args.vacuum) for p in args.structures
+    ]
+    plan = plan_batch(
+        structures,
+        options,
+        library,
+        pseudos=_explicit_pseudos(args),
+        functional=args.functional,
+        use_family=(args.family or "").lower() != "none",
+        settings=args.settings,
+        own_cutoffs=args.own_cutoffs,
+    )
+    for item in plan.items:
+        about = item_summary(item)
+        state = "ready" if item.ok else "left out"
+        print(
+            f"{item.label:<24} {about['atoms']:>4} atoms  {about['cutoffs']:<14} "
+            f"{about['kpoints']:<10} {about['steps']}  {state}"
+        )
+        for step, issue in item.issues:
+            print(f"  {step + ': ' if step else ''}{issue}  ({issue.code})", file=sys.stderr)
+    if not plan.runnable:
+        print("error: no structure of the batch can run.", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        return 0
+    spec = RunSpec(
+        nprocs=args.nprocs or cfg.default_nprocs,
+        npool=args.npool,
+        omp_threads=args.threads,
+        timeout_s=args.timeout,
+    )
+    with Project.open_or_create(args.project) as project:
+        name = args.name or f"{plan.runnable[0].label} and others"
+        batch_id = add_batch(project, name, plan, spec, md5=library.md5)
+        print(f"project {project.name}: batch {batch_id[:8]} ({len(plan.runnable)} runs)")
+        code = _run_batch(project, batch_id, cfg, library)
+    return code or (0 if len(plan.runnable) == len(plan.items) else 1)
+
+
+def _run_batch(project: Project, batch_id: str, cfg: Config, library: PseudoLibrary) -> int:
+    from pwgui.core.batch import run_batch
+
+    def changed(record: CalculationRecord | WorkflowRecord, error: str) -> None:
+        print(f"{record.label}: {record.status}{': ' + error if error else ''}", file=sys.stderr)
+
+    try:
+        run_batch(project, batch_id, cfg, library, on_change=changed)
+    except KeyboardInterrupt:
+        print(
+            "interrupted: the runs already started go on; start the others with\n"
+            f"  pwgui batch continue {batch_id[:8]} --project {project.root}",
+            file=sys.stderr,
+        )
+        return 130
+    return _show_batch(project, batch_id)
+
+
+def _show_batch(project: Project, batch_id: str) -> int:
+    """Print the batch's runs; 1 if one failed or was cancelled."""
+    from pwgui.core.project.store import WorkflowRecord
+
+    failed = False
+    for record in project.batch_members(batch_id):
+        first = (
+            project.workflow_steps(record.id)[0] if isinstance(record, WorkflowRecord) else record
+        )
+        energy = f"E = {first.energy_ev:.6f} eV" if first.energy_ev is not None else ""
+        print(f"{record.id[:8]}  {record.label:<24} {record.status:<10} {energy}".rstrip())
+        failed = failed or record.status in ("failed", "cancelled")
+    return 1 if failed else 0
+
+
 def _run_and_report(
     args: argparse.Namespace,
     calc: PwCalculation,
@@ -1578,11 +1729,16 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         if args.properties:
             raise PwguiError("--study runs a scan of its own: leave out --properties.")
         return plan_study(calc, _calc_options_for_study(args), name)
+    return plan_workflow(calc, parse_properties(args.properties), _post_options(args), name=name)
+
+
+def _post_options(args: argparse.Namespace) -> PostOptions:
+    """The settings of the steps after the SCF."""
     from pwgui.core.qe.options import PostOptions
 
     projections = tuple(s.strip() for s in (args.wannier_projections or "").split(";") if s.strip())
     defaults = PostOptions()
-    post = PostOptions(
+    return PostOptions(
         hp_q_spacing=args.q_spacing,
         hp_conv_thr_chi=args.conv_thr_chi,
         optics_kspacing=args.optics_kspacing,
@@ -1638,7 +1794,6 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         wannier_fit=not args.wannier_no_fit,
         wannier_projections=projections,
     )
-    return plan_workflow(calc, parse_properties(args.properties), post, name=name)
 
 
 def _hubbard(text: str | None, projector: str) -> HubbardSpec | None:
@@ -2810,6 +2965,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_export(args)
         if args.command == "run":
             return _cmd_run(args)
+        if args.command == "batch":
+            return _cmd_batch(args)
         if args.command == "project":
             return _cmd_project(args)
         if args.command == "jobs":

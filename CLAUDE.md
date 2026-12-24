@@ -7,7 +7,9 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
+- Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch) done, WP2 (comparison
+  table) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
+  **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -47,6 +49,7 @@ pwgui run S W --properties superconductivity   # λ, Tc and gap of a metal (EPW)
 pwgui run S W --properties solvation   # energy and work function in an implicit solvent (Environ's pw.x); --solvent-permittivity --solvent-model
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
+pwgui batch run A.cif B.cif --project P   # one setup over many structures (options of `run`); --dry-run; `batch show|continue`
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -388,6 +391,17 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - SCCS can oscillate without end for molecules: "auto" uses soft spheres there. No stress in the solvent.
 - These runs are no candidates for phase diagrams. GUI document `gui/documents/solvation.py` (no 3D
   view): tests read `table`, `summary`, `notes`.
+
+## Batches (`core/batch.py`, M7 WP1)
+- `plan_batch` gives one item per structure with its own issues; errors leave that structure out only.
+  One pseudopotential per element and the highest cutoffs any element needs, for all runs: never
+  give items their own unless `own_cutoffs` is set.
+- Settings made in the setup dialog belong to its structure: always pass them through
+  `batch_options` (k-mesh → spacing, automatic cutoffs stay automatic, U and per-kind values also by
+  element). A new structure-specific option needs a rule there.
+- A batch is no job: a `batches` row and `batch_id` on independent runs. The GUI queues them in the
+  `JobManager`; the CLI's `run_batch` keeps to `run.max_parallel` and can be called again.
+- GUI dialog `gui/dialogs/batch.py`: tests patch `CalculationSetupDialog.exec` and `ask_files`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

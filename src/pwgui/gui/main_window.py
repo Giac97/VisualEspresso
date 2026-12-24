@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.config import Config, default_config_path
+from pwgui.core.batch import BatchPlan
 from pwgui.core.project.store import (
     ACTIVE,
     CalculationRecord,
@@ -117,6 +118,7 @@ from pwgui.core.workflow.volumetric import VolumeStep, volume_steps
 from pwgui.core.workflow.wannier_data import WannierData, load_wannier
 from pwgui.errors import ConfigError, PwguiError, StructureError
 from pwgui.gui.dialogs.about import show_about
+from pwgui.gui.dialogs.batch import BatchDialog
 from pwgui.gui.dialogs.builders import (
     AdsorbateDialog,
     BuilderDialog,
@@ -441,6 +443,11 @@ class MainWindow(QMainWindow):
             partial(self.new_calculation, run_page=True),
             tip="Set up and run a pw.x calculation for the active structure (results in Jobs)",
         )
+        self.act_batch = self._action(
+            "Run for &Several Structures…",
+            self.new_batch,
+            tip="Set up one calculation and queue it for many structures",
+        )
         self.act_run.setShortcut("F5")
         self.act_run.setIcon(self._icon("media-playback-start", SP.SP_MediaPlay))
         self.act_reset_layout = self._action(
@@ -649,6 +656,7 @@ class MainWindow(QMainWindow):
         calc = menu("&Calculation")
         calc.addAction(self.act_new_calc)
         calc.addAction(self.act_run)
+        calc.addAction(self.act_batch)
         workflows = calc.addMenu("&Workflows")
         workflows.setToolTipsVisible(True)
         self.workflow_actions: dict[str, QAction] = {}
@@ -2188,6 +2196,50 @@ class MainWindow(QMainWindow):
                 self.submit_workflow(dialog.workflow_request, spec, name, cluster, nodes)
             else:
                 self.submit_job(calc, spec, name, cluster, nodes)
+
+    def new_batch(self) -> None:
+        """Queue one setup for several structures: those open and those of the project."""
+        found = {d.structure.id: d.structure for d in self.structure_documents()}
+        if self.project is not None:
+            stored = self._project_call(
+                lambda p: [p.get_structure(r.id) for r in p.list_structures()]
+            )
+            found = {**{s.id: s for s in stored or []}, **found}
+        doc = self.current_structure()
+        dialog = BatchDialog(
+            list(found.values()),
+            [doc.structure.id] if doc is not None else [],
+            self.config,
+            self.pseudo_library(),
+            self,
+            qe_version=self._qe_version_text(),
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.plan is not None:
+            self.queue_batch(
+                dialog.plan, dialog.run_spec, dialog.batch_name(), dialog.cluster, dialog.nodes
+            )
+
+    def queue_batch(
+        self,
+        plan: BatchPlan,
+        spec: RunSpec,
+        name: str,
+        cluster: ClusterProfile | None = None,
+        nodes: int | None = None,
+    ) -> list[Job]:
+        """Queue the plan's runs as independent jobs, recorded as a batch in the project."""
+        jobs = []
+        for item in plan.runnable:
+            if item.workflow is not None:
+                jobs.append(self.submit_workflow(item.workflow, spec, item.label, cluster, nodes))
+            elif item.calculation is not None:
+                jobs.append(self.submit_job(item.calculation, spec, item.label, cluster, nodes))
+        calcs = [j.project_calc[1] for j in jobs if j.project_calc is not None]
+        workflows = [j.project_workflow[1] for j in jobs if j.project_workflow is not None]
+        if calcs or workflows:
+            self._project_call(lambda p: p.add_batch(name, calcs, workflows))
+        self.statusBar().showMessage(f"{name}: {len(jobs)} runs queued", 8000)
+        return jobs
 
     def _final_candidates(self, doc: StructureDocument) -> list[tuple[str, Structure]]:
         """Structures that can be the other end of a path from ``doc``: the same atoms and cell

@@ -127,6 +127,12 @@ MIGRATIONS: list[str] = [
         created_at TEXT
     )
     """,
+    # 4 → 5: batches (M7 WP1): calculations and workflows set up together
+    """
+    CREATE TABLE batches (id TEXT PRIMARY KEY, name TEXT, created_at TEXT);
+    ALTER TABLE calculations ADD COLUMN batch_id TEXT REFERENCES batches(id);
+    ALTER TABLE workflows ADD COLUMN batch_id TEXT REFERENCES batches(id);
+    """,
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

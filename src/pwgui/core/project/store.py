@@ -114,6 +114,7 @@ class CalculationRecord:
     job: dict[str, Any] | None = None  # {"spec": RunSpec as JSON} for queued/submitted runs
     workflow_id: str | None = None  # set for the steps of a workflow
     step: str | None = None  # the step's name in its workflow
+    batch_id: str | None = None  # set up together with others (workflow steps: see theirs)
 
     @property
     def energy_ev(self) -> float | None:
@@ -136,10 +137,21 @@ class WorkflowRecord:
     finished_at: str | None
     recipe: dict[str, Any]
     job: dict[str, Any] | None = None  # {"spec": RunSpec as JSON} once submitted
+    batch_id: str | None = None
 
     @property
     def step_names(self) -> list[str]:
         return [str(s["name"]) for s in self.recipe.get("steps", [])]
+
+
+@dataclass(frozen=True)
+class BatchRecord:
+    """Calculations and workflows set up together (:mod:`pwgui.core.batch`); they are
+    independent runs (:meth:`Project.batch_members`)."""
+
+    id: str
+    name: str
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -550,6 +562,15 @@ class Project:
                 self._conn.execute("DELETE FROM workflows WHERE id = ?", (w.id,))
             for r in plan.structures:
                 self._conn.execute("DELETE FROM structures WHERE id = ?", (r.id,))
+            batches = {c.batch_id for c in plan.calculations}
+            batches |= {w.batch_id for w in plan.workflows}
+            for batch_id in batches - {None}:
+                self._conn.execute(  # the last member takes its batch with it
+                    "DELETE FROM batches WHERE id = ?1 AND NOT EXISTS "
+                    "(SELECT 1 FROM calculations WHERE batch_id = ?1) AND NOT EXISTS "
+                    "(SELECT 1 FROM workflows WHERE batch_id = ?1)",
+                    (batch_id,),
+                )
         calcs_root = (self.root / "calcs").resolve()
         owners: list[tuple[str, Path]] = [
             (c.id, c.workdir) for c in plan.calculations if c.workflow_id is None
@@ -724,6 +745,7 @@ class Project:
             job=json.loads(row["job_json"]) if row["job_json"] else None,
             workflow_id=row["workflow_id"],
             step=row["step"],
+            batch_id=row["batch_id"],
         )
 
     def get_calculation(self, calc_id: str) -> CalculationRecord:
@@ -872,6 +894,7 @@ class Project:
             finished_at=row["finished_at"],
             recipe=json.loads(row["recipe_json"]),
             job=json.loads(row["job_json"]) if row["job_json"] else None,
+            batch_id=row["batch_id"],
         )
 
     def get_workflow(self, workflow_id: str) -> WorkflowRecord:
@@ -1114,6 +1137,56 @@ class Project:
             )
 
     # ------------------------------------------------------------------ phase diagrams (M5 WP6a)
+    # ------------------------------------------------------------------ batches
+    def add_batch(self, name: str, calc_ids: Sequence[str], workflow_ids: Sequence[str]) -> str:
+        """Record that these calculations and workflows belong together; returns the id."""
+        batch_id = str(_uuid.uuid4())
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO batches (id, name, created_at) VALUES (?, ?, ?)",
+                (batch_id, _checked_label(name), _now()),
+            )
+            for table, ids in (("calculations", calc_ids), ("workflows", workflow_ids)):
+                for ident in ids:
+                    cur = self._conn.execute(
+                        f"UPDATE {table} SET batch_id = ? WHERE id = ?", (batch_id, ident)
+                    )
+                    if cur.rowcount == 0:
+                        raise ProjectError(f"No run {ident} in project {self.name}.")
+        return batch_id
+
+    def list_batches(self) -> list[BatchRecord]:
+        rows = self._conn.execute(
+            "SELECT id, name, created_at FROM batches ORDER BY created_at, rowid"
+        )
+        return [BatchRecord(r["id"], r["name"] or "", r["created_at"]) for r in rows]
+
+    def find_batch(self, prefix: str = "") -> BatchRecord:
+        """The batch whose id or name starts with ``prefix`` (default: the latest)."""
+        batches = self.list_batches()
+        if not prefix and batches:
+            return batches[-1]
+        matches = [b for b in batches if prefix and b.id.startswith(prefix)]
+        matches = matches or [b for b in batches if prefix and b.name.startswith(prefix)]
+        if len(matches) != 1:
+            what = "More than one" if matches else "No"
+            named = f" starts with {prefix!r}" if prefix else ""
+            raise ProjectError(
+                f"{what} batch in project {self.name}{named}; `pwgui batch show` lists them."
+            )
+        return matches[0]
+
+    def batch_members(self, batch_id: str) -> list[CalculationRecord | WorkflowRecord]:
+        """The batch's calculations and workflows, in the order they were added."""
+        calcs = self._conn.execute(
+            "SELECT * FROM calculations WHERE batch_id = ? ORDER BY created_at, rowid", (batch_id,)
+        )
+        flows = self._conn.execute(
+            "SELECT * FROM workflows WHERE batch_id = ? ORDER BY created_at, rowid", (batch_id,)
+        )
+        return [*(self._record(r) for r in calcs), *(self._workflow(r) for r in flows)]
+
+    # ------------------------------------------------------------------ phase diagrams
     def add_diagram(self, spec: Mapping[str, Any]) -> str:
         """Store a diagram's spec (``PhaseDiagramSpec.to_dict()``); returns its id."""
         diagram_id = _uuid.uuid4().hex
@@ -1160,6 +1233,7 @@ def _step_label(workflow: str, step: str) -> str:
 __all__ = [
     "ACTIVE",
     "PROJECT_SUFFIX",
+    "BatchRecord",
     "CalculationRecord",
     "DeletionPlan",
     "JobSync",

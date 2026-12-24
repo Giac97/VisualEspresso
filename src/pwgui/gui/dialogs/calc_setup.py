@@ -461,6 +461,7 @@ class CalculationSetupDialog(QDialog):
         self.run_button = QPushButton("Run", self)
         self.run_button.setEnabled(False)
         self.run_button.clicked.connect(self._request_run)
+        self._for_batch = False
         #: set when the user presses Run: what the main window should queue
         self.run_request: tuple[PwCalculation, RunSpec] | None = None
         #: the cluster (with the Slurm settings shown) and node count when Run targets one
@@ -3195,6 +3196,9 @@ class CalculationSetupDialog(QDialog):
         blocker = self._run_blocker()
         self.run_button.setEnabled(blocker is None)
         steps = len(self.rendered)
+        if self._for_batch:
+            self.run_button.setToolTip(blocker or "Go back to the list of structures")
+            return
         what = f"the {steps} steps" if steps else "pw.x"
         if self.retry_plan is not None:
             what = ", ".join(self.retry_plan.again)
@@ -3235,6 +3239,16 @@ class CalculationSetupDialog(QDialog):
         for row in range(self.nav.count()):
             if self.nav.item(row).text() == title:
                 self.nav.setCurrentRow(row)
+
+    def set_batch(self) -> None:
+        """The settings are for several structures, this one being an example: Run hands them
+        back (``gui/dialogs/batch.py``) and no deck is written."""
+        self._for_batch = True
+        self.setWindowTitle(f"Settings for the batch, shown for {self.structure.label or 'one'}")
+        self.run_button.setText("Use These Settings")
+        self.export_button.hide()
+        self.title_edit.setEnabled(False)  # each run is named after its structure
+        self._update_run_button()
 
     def show_run_page(self) -> None:
         """Select the Resources section and focus Run (or the reason it is unavailable)."""
