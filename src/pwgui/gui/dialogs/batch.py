@@ -9,6 +9,7 @@ shown one row per structure; ``plan`` and ``run_spec`` are what the main window 
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.core.run.local import RunSpec
 from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.flow import Flow, outline_options
 from pwgui.errors import PwguiError
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.workers import run_in_background
@@ -57,17 +59,23 @@ class BatchDialog(QDialog):
         library: PseudoLibrary,
         parent: QWidget | None = None,
         qe_version: str | None = None,
+        flow: Flow | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Run for Several Structures")
+        self.flow = flow  # a custom workflow: it has the settings, the setup only the resources
+        self.setWindowTitle(
+            "Run for Several Structures" if flow is None else f"Run Workflow: {flow.name}"
+        )
         self.config = config
         self.library = library
         self.qe_version = qe_version
         self.structures: list[Structure] = []
-        self.options: CalcOptions | None = None  # for any structure (core batch_options)
+        #: for any structure (core batch_options)
+        self.options: CalcOptions | None = None if flow is None else CalcOptions()
         self._shown: CalcOptions | None = None  # the same, to open the setup again
         self.pseudos: dict[str, str] = {}  # element → file, as chosen in the setup
-        self.run_spec = RunSpec()
+        cpus = os.cpu_count() or 1
+        self.run_spec = RunSpec(nprocs=1 if flow is None else min(config.default_nprocs, cpus))
         self.cluster: ClusterProfile | None = None
         self.nodes: int | None = None
         self.plan: BatchPlan | None = None
@@ -79,6 +87,9 @@ class BatchDialog(QDialog):
             "Tick the structures and set up the calculation once. Every run uses the same "
             "pseudopotentials and the cutoffs of the most demanding element, so the energies can "
             "be compared; the k-mesh follows each cell."
+            if flow is None
+            else "Tick the structures to run the workflow for. All use the same pseudopotentials, "
+            "and each step the same cutoffs; the k-mesh follows each cell."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -113,7 +124,9 @@ class BatchDialog(QDialog):
         layout.addWidget(self.issues)
 
         row = QHBoxLayout()
-        self.setup_button = QPushButton("Set Up Calculation…")
+        self.setup_button = QPushButton(
+            "Set Up Calculation…" if flow is None else "Resources and Pseudopotentials…"
+        )
         self.setup_button.clicked.connect(self.set_up)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -205,11 +218,32 @@ class BatchDialog(QDialog):
         dialog = CalculationSetupDialog(
             ticked[0], self.config, self, qe_version=self.qe_version, library=self.library
         )
+        if self.flow is not None:
+            self._set_resources(dialog, self.flow)
+            return
         if self._shown is not None:
             dialog.set_options(self._shown)
         dialog.set_batch()
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.run_request is not None:
             self.use_settings(dialog)
+
+    def _set_resources(self, dialog: CalculationSetupDialog, flow: Flow) -> None:
+        """How to run the workflow, and the pseudopotentials that the user changes."""
+        first = dataclasses.replace(outline_options(flow), properties=())
+        dialog.set_options(first)
+        dialog.set_resources_only()
+        if self.plan is not None:
+            dialog.choose_pseudos({e: p.path for e, p in self.plan.pseudos.items()})
+        dialog.set_run_spec(self.run_spec)
+        before = dialog.selected_pseudos()
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.run_request is None:
+            return
+        for element, info in dialog.selected_pseudos().items():
+            if info is not None and info != before[element]:
+                self.pseudos[element] = str(info.path)
+        self.run_spec = dialog.run_request[1]
+        self.cluster, self.nodes = dialog.run_cluster, dialog.run_nodes
+        self._update()
 
     def use_settings(self, dialog: CalculationSetupDialog) -> None:
         """The settings of ``dialog`` (its Run was pressed) for every structure."""
@@ -259,8 +293,9 @@ class BatchDialog(QDialog):
                 options,
                 self.library,
                 pseudos=pseudos,
-                use_family=options.pseudo_family is not None,
+                use_family=self.flow is not None or options.pseudo_family is not None,
                 qe_version=self.qe_version,
+                flow=self.flow,
             )
 
         def done(plan: BatchPlan) -> None:
@@ -270,7 +305,9 @@ class BatchDialog(QDialog):
             self._show_plan({i.structure.id: i for i in plan.items})
             ready, left = len(plan.runnable), len(plan.items) - len(plan.runnable)
             self.status.setText(
-                f"{ready} ready" + (f", {left} left out because of errors" if left else "")
+                f"{ready} ready"
+                + (f", {left} left out because of errors" if left else "")
+                + (f". {self._where()}" if self.flow is not None else "")
             )
             self.queue_button.setText(f"Queue {ready} Run{'s' if ready != 1 else ''}")
             self.queue_button.setEnabled(ready > 0)
@@ -280,6 +317,11 @@ class BatchDialog(QDialog):
                 self.status.setText(f"Error: {exc}")
 
         run_in_background(work, done, failed, owner=self)
+
+    def _where(self) -> str:
+        n = self.run_spec.nprocs
+        where = f"on {self.cluster.name}" if self.cluster is not None else "on this computer"
+        return f"Each runs {where} with {n} process{'es' if n != 1 else ''}."
 
     def _show_plan(self, items: dict[str, BatchItem]) -> None:
         self._filling = True
@@ -314,7 +356,8 @@ class BatchDialog(QDialog):
 
     def batch_name(self) -> str:
         first = self.plan.runnable[0].label if self.plan and self.plan.runnable else "Batch"
-        return self.name_edit.text().strip() or f"{first} and others"
+        given = self.name_edit.text().strip()
+        return given or (self.flow.name if self.flow is not None else f"{first} and others")
 
 
 __all__ = ["BatchDialog"]

@@ -21,7 +21,7 @@ ready-to-run input decks for use on other machines.
 >   superconductivity (EPW), molecules and slabs in an implicit solvent (Environ);
 > - batches (one setup over many structures) and a table that compares runs;
 > - analysis of molecular dynamics: temperature, g(r), diffusion, a player;
-> - custom workflows (command line; the graphical editor comes next);
+> - custom workflows, drawn in an editor or written as a file;
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -106,7 +106,8 @@ Structures. `pwgui compare Study.pwgui` (Analysis → Compare Calculations) puts
 relative and formation energies.
 
 **Custom workflows** chain calculations, each on the final structure of the one before, with properties
-below them: `pwgui flow list` names the saved ones and the examples, and
+below them. In the GUI: Calculation → Custom Workflows, where you draw one and run it for any number of
+structures. On the command line: `pwgui flow list` names the saved ones and the examples, and
 `pwgui flow show relax-twice --json > mine.json` gives a file to change. `pwgui flow settings scf` lists what a
 step can set. Run one with `pwgui run S W --flow mine.json`, or over many structures with
 `pwgui batch run … --flow mine.json`.

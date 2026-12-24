@@ -358,7 +358,7 @@ def _hubbard_for(spec: HubbardSpec | None, structure: Structure) -> HubbardSpec 
     return HubbardSpec(spec.projector, u) if u else None
 
 
-def _variable(name: str) -> tuple[str, str] | None:
+def variable_of(name: str) -> tuple[str, str] | None:
     """(namelist, variable) of a pw.x variable, else None."""
     namelist, dot, variable = name.partition(".")
     if dot and namelist.lower() in _NAMELISTS and variable:
@@ -376,7 +376,7 @@ def _checked(kind: str, settings: Mapping[str, Any]) -> tuple[dict[str, Any], li
         issues.append(Issue("error", "flow.setting", f"{name}: {text}", name))
 
     for name, value in settings.items():
-        variable = _variable(name) if kind in CALCULATIONS else None
+        variable = variable_of(name) if kind in CALCULATIONS else None
         if variable is not None:
             namelist, var = variable
             base = var.partition("(")[0]
@@ -408,7 +408,7 @@ def _checked(kind: str, settings: Mapping[str, Any]) -> tuple[dict[str, Any], li
 def _common(flow: Flow, kind: str) -> dict[str, Any]:
     """The flow's common settings that a calculation of ``kind`` can have."""
     known = step_settings(kind)
-    return {k: v for k, v in flow.settings.items() if k in known or _variable(k) is not None}
+    return {k: v for k, v in flow.settings.items() if k in known or variable_of(k) is not None}
 
 
 def _with_settings(options: CalcOptions, values: Mapping[str, Any]) -> CalcOptions:
@@ -416,7 +416,7 @@ def _with_settings(options: CalcOptions, values: Mapping[str, Any]) -> CalcOptio
     groups: dict[str, dict[str, Any]] = {}
     overrides = {nl: dict(v) for nl, v in options.overrides.items()}
     for name, value in values.items():
-        variable = _variable(name)
+        variable = variable_of(name)
         group, dot, inner = name.partition(".")
         if variable is not None:
             overrides.setdefault(variable[0], {})[variable[1]] = value
@@ -536,7 +536,7 @@ def check_flow(flow: Flow) -> list[tuple[str, Issue]]:
         seen.setdefault(name, step)
     kinds = {s.kind for s in flow.calculations}
     for name, value in flow.settings.items():
-        takers = [k for k in kinds if name in step_settings(k) or _variable(name) is not None]
+        takers = [k for k in kinds if name in step_settings(k) or variable_of(name) is not None]
         found = _checked(takers[0] if takers else "scf", {name: value})[1]
         if found:
             out += [("", i) for i in found]
@@ -815,5 +815,6 @@ __all__ = [
     "save_flow",
     "saved_flows",
     "step_settings",
+    "variable_of",
     "write_flow",
 ]

@@ -27,7 +27,7 @@ import dataclasses
 import logging
 import os
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -3269,6 +3269,26 @@ class CalculationSetupDialog(QDialog):
         self.export_button.hide()
         self.title_edit.setEnabled(False)  # each run is named after its structure
         self._update_run_button()
+
+    def set_resources_only(self) -> None:
+        """Offer only the pseudopotentials and how to run: the rest is a custom workflow's."""
+        self.set_batch()
+        self.setWindowTitle(
+            f"Resources and pseudopotentials, shown for {self.structure.label or 'one structure'}"
+        )
+        for row in range(self.nav.count()):
+            item = self.nav.item(row)
+            item.setHidden(item.text() not in ("Pseudopotentials", "Resources"))
+        self._show_section("Resources")
+
+    def choose_pseudos(self, files: Mapping[str, Path]) -> None:
+        """Select these files (by element) where the library has them."""
+        for element, path in files.items():
+            combo = self.pseudo_combos.get(element)
+            for i in range(combo.count() if combo is not None else 0):
+                info = combo.itemData(i) if combo is not None else None
+                if combo is not None and isinstance(info, PseudoInfo) and info.path == path:
+                    combo.setCurrentIndex(i)
 
     def show_run_page(self) -> None:
         """Select the Resources section and focus Run (or the reason it is unavailable)."""

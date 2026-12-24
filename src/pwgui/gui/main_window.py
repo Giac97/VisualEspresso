@@ -97,6 +97,16 @@ from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.bse_data import BseData, load_bse
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.exciton import ExcitonRun, load_exciton_run
+from pwgui.core.workflow.flow import EXAMPLES as FLOW_EXAMPLES
+from pwgui.core.workflow.flow import (
+    Flow,
+    flows_dir,
+    read_flow,
+    require,
+    save_flow,
+    saved_flows,
+    write_flow,
+)
 from pwgui.core.workflow.gw_data import GwData, load_gw
 from pwgui.core.workflow.hubbard import HubbardData, computed_u_options, load_hubbard
 from pwgui.core.workflow.mobility_data import MobilityData, load_mobility
@@ -141,6 +151,7 @@ from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.compare import CompareDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.exciton import ExcitonDocument
+from pwgui.gui.documents.flow import FlowDocument
 from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
 from pwgui.gui.documents.mobility import MobilityDocument
@@ -673,6 +684,9 @@ class MainWindow(QMainWindow):
         calc.addAction(self.act_new_calc)
         calc.addAction(self.act_run)
         calc.addAction(self.act_batch)
+        self.flow_menu = calc.addMenu("C&ustom Workflows")
+        self.flow_menu.setToolTipsVisible(True)
+        self.flow_menu.aboutToShow.connect(self._fill_flow_menu)
         workflows = calc.addMenu("&Workflows")
         workflows.setToolTipsVisible(True)
         self.workflow_actions: dict[str, QAction] = {}
@@ -2043,6 +2057,8 @@ class MainWindow(QMainWindow):
         widget = self.documents.widget(index)
         if ask and isinstance(widget, StructureDocument) and not self._keep_edits([widget]):
             return False
+        if ask and isinstance(widget, FlowDocument) and not self._keep_flows([widget]):
+            return False
         self.documents.removeTab(index)
         if isinstance(widget, StructureDocument) and self.project is None:
             self.explorer.remove_structure(widget.doc_id)
@@ -2062,7 +2078,7 @@ class MainWindow(QMainWindow):
             ),
         ):
             widget.dispose()
-        if isinstance(widget, StructureDocument):
+        if isinstance(widget, StructureDocument | FlowDocument):
             self.undo_group.removeStack(widget.undo_stack)
         if widget is not None:
             widget.deleteLater()
@@ -2159,7 +2175,9 @@ class MainWindow(QMainWindow):
     def _on_current_document_changed(self, _index: int) -> None:
         doc = self.current_structure()
         self.properties.show_structure(doc.structure if doc else None)
-        self.undo_group.setActiveStack(doc.undo_stack if doc else None)  # type: ignore[arg-type]
+        shown = self.documents.currentWidget()
+        stack = shown.undo_stack if isinstance(shown, StructureDocument | FlowDocument) else None
+        self.undo_group.setActiveStack(stack)  # type: ignore[arg-type]
         self._update_save_action()
         self.act_new_calc.setEnabled(doc is not None)
         self.act_run.setEnabled(doc is not None)
@@ -2324,6 +2342,9 @@ class MainWindow(QMainWindow):
 
     def new_batch(self) -> None:
         """Queue one setup for several structures: those open and those of the project."""
+        self._choose_batch(None)
+
+    def _choose_batch(self, flow: Flow | None) -> None:
         found = {d.structure.id: d.structure for d in self.structure_documents()}
         if self.project is not None:
             stored = self._project_call(
@@ -2331,6 +2352,8 @@ class MainWindow(QMainWindow):
             )
             found = {**{s.id: s for s in stored or []}, **found}
         doc = self.current_structure()
+        if doc is None and len(self.structure_documents()) == 1:
+            doc = self.structure_documents()[0]
         dialog = BatchDialog(
             list(found.values()),
             [doc.structure.id] if doc is not None else [],
@@ -2338,6 +2361,7 @@ class MainWindow(QMainWindow):
             self.pseudo_library(),
             self,
             qe_version=self._qe_version_text(),
+            flow=flow,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.plan is not None:
             self.queue_batch(
@@ -2361,10 +2385,135 @@ class MainWindow(QMainWindow):
                 jobs.append(self.submit_job(item.calculation, spec, item.label, cluster, nodes))
         calcs = [j.project_calc[1] for j in jobs if j.project_calc is not None]
         workflows = [j.project_workflow[1] for j in jobs if j.project_workflow is not None]
-        if calcs or workflows:
+        if len(jobs) > 1 and (calcs or workflows):  # one run is no batch
             self._project_call(lambda p: p.add_batch(name, calcs, workflows))
         self.statusBar().showMessage(f"{name}: {len(jobs)} runs queued", 8000)
         return jobs
+
+    # ------------------------------------------------------------------ custom workflows
+    def flow_documents(self) -> list[FlowDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), FlowDocument)
+        ]
+
+    def _fill_flow_menu(self) -> None:
+        menu = self.flow_menu
+        menu.clear()
+        menu.addAction("&New Workflow", self.new_flow)
+        menu.addAction("&Open File…", self.open_flow_file)
+        saved, problems = saved_flows()
+        for title, flows in (("Saved", saved), ("Examples", list(FLOW_EXAMPLES))):
+            if flows:
+                menu.addSection(title)
+            for flow in flows:
+                path = flows_dir() / f"{flow.name}.json" if title == "Saved" else None
+                action = menu.addAction(
+                    flow.name.replace("&", "&&"), partial(self.open_flow, flow, path)
+                )
+                action.setToolTip(flow.description)
+        for problem in problems:
+            log.warning("Saved workflow left out: %s", problem)
+
+    def new_flow(self) -> FlowDocument:
+        return self.open_flow(Flow("my-workflow", ()))
+
+    def open_flow_file(self) -> FlowDocument | None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Open Workflow", "", "Workflows (*.json)")
+        if not chosen:
+            return None
+        try:
+            return self.open_flow(read_flow(Path(chosen)))
+        except PwguiError as exc:
+            QMessageBox.warning(self, "Cannot open the workflow", str(exc))
+            return None
+
+    def open_flow(self, flow: Flow, path: Path | None = None) -> FlowDocument:
+        """Edit a flow; one that is kept in ``path`` has one document."""
+        for doc in self.flow_documents():
+            if path is not None and doc.path == path:
+                self.documents.setCurrentWidget(doc)
+                return doc
+        doc = FlowDocument(flow, path, self)
+        self.undo_group.addStack(doc.undo_stack)
+        doc.changed.connect(lambda: self._on_flow_changed(doc))
+        doc.save_requested.connect(lambda: self.save_flow_document(doc))
+        doc.export_requested.connect(lambda: self.export_flow(doc))
+        doc.run_requested.connect(lambda: self._choose_batch(doc.flow))
+        self.documents.addTab(doc, "")
+        self._on_flow_changed(doc)
+        self.documents.setCurrentWidget(doc)
+        return doc
+
+    def _on_flow_changed(self, doc: FlowDocument) -> None:
+        index = self.documents.indexOf(doc)
+        if index >= 0:
+            mark = " *" if doc.modified else ""
+            self.documents.setTabText(index, tab_label(f"Workflow: {doc.flow.name}{mark}"))
+
+    def ask_overwrite_flow(self, name: str) -> bool:
+        """Confirm replacing another saved workflow (tests patch this)."""
+        answer = QMessageBox.question(
+            self,
+            "Save Workflow",
+            f"There is already a workflow named {name!r}. Replace it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def save_flow_document(self, doc: FlowDocument) -> bool:
+        """Keep the document's flow under its name; False if it was not saved."""
+        path = flows_dir() / f"{doc.flow.name}.json"
+        try:
+            require(doc.flow)
+            if path != doc.path and path.exists() and not self.ask_overwrite_flow(doc.flow.name):
+                return False
+            doc.mark_saved(save_flow(doc.flow, overwrite=True))
+        except (PwguiError, OSError) as exc:
+            QMessageBox.warning(self, "Workflow not saved", str(exc))
+            return False
+        self.statusBar().showMessage(f"Saved {path}", 8000)
+        return True
+
+    def export_flow(self, doc: FlowDocument) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Workflow", f"{doc.flow.name}.json", "Workflows (*.json)"
+        )
+        if not chosen:
+            return
+        try:
+            write_flow(doc.flow, Path(chosen))
+        except OSError as exc:
+            QMessageBox.warning(self, "Workflow not written", str(exc))
+            return
+        self.statusBar().showMessage(f"Wrote {chosen}", 8000)
+
+    def ask_save_flows(self, docs: Sequence[FlowDocument]) -> Literal["save", "discard", "cancel"]:
+        names = ", ".join(d.flow.name for d in docs)
+        answer = QMessageBox.question(
+            self,
+            "Unsaved workflows",
+            f"These workflows have changes that are not saved: {names}.\n\nSave them?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            return "save"
+        return "discard" if answer == QMessageBox.StandardButton.Discard else "cancel"
+
+    def _keep_flows(self, docs: Sequence[FlowDocument]) -> bool:
+        """Before changed workflows go away: save them, discard them, or cancel (False)."""
+        docs = [d for d in docs if d.modified]
+        if not docs:
+            return True
+        choice = self.ask_save_flows(docs)
+        if choice == "save":
+            return all(self.save_flow_document(d) for d in docs)
+        return choice == "discard"
 
     def _final_candidates(self, doc: StructureDocument) -> list[tuple[str, Structure]]:
         """Structures that can be the other end of a path from ``doc``: the same atoms and cell
@@ -3482,6 +3631,8 @@ class MainWindow(QMainWindow):
             comparison.restyle()
         for trajectory in self.trajectory_documents():
             trajectory.restyle()
+        for flow in self.flow_documents():
+            flow.restyle()
         for study in self.study_documents():
             if isinstance(study, NebDocument):
                 study.restyle()
@@ -3532,7 +3683,9 @@ class MainWindow(QMainWindow):
         return "leave" if clicked is leave else "stop" if clicked is stop else "cancel"
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._keep_edits(self._project_documents()):
+        if not self._keep_edits(self._project_documents()) or not self._keep_flows(
+            self.flow_documents()
+        ):
             event.ignore()
             return
         active = self.job_manager.active()

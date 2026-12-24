@@ -8,7 +8,7 @@ MedeA-VASP-like functionality: structure builders, calculation setup with smart 
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
 - Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
-  (comparison table), WP3 (MD analysis) and WP4 (custom flows) done, WP5 (workflow editor) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
+  (comparison table), WP3 (MD analysis), WP4 (custom flows) and WP5 (workflow editor) done, WP6 (interfaces) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
@@ -423,6 +423,10 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - A new `PostOptions` field needs its property in `_PROPERTY_FIELDS` (a test fails otherwise). A property
   whose steps are found by fixed names is not `REPEATABLE`.
 - `workflow_options` refuses flows: they can be resumed, not retried with other settings.
+- **Editor** (WP5): every change is a function of `core/workflow/flow_edit.py` pushed on the `FlowDocument`'s
+  undo stack; `gui/widgets/flow_canvas.py` only draws and emits. It clears its scene on every change, so mouse
+  events are handled by the view, never by items. Tests read `flow`, `canvas.rects()`, `settings_table`,
+  `issues`, and patch `ask_save_flows`, `ask_overwrite_flow`. Run is `BatchDialog(flow=…)`.
 
 ## Molecular dynamics (`core/md.py`, M7 WP3)
 - pw.x's defaults spoil MD without a word: `nraise = 1` (thermostat at every step), `cell_dynamics =

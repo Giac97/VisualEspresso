@@ -732,7 +732,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 
 58. **Custom flows are trees of calculations and properties** (2026-12-24, M7 WP4): a JSON file without a
     structure, planned into a normal workflow. A calculation does not inherit settings from the one
-    above it. The editor (WP5) edits this file.
+    above it. The editor (WP5, the same day) edits this file; its drawing follows from the tree.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
