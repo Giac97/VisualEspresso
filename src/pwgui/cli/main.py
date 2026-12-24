@@ -145,7 +145,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="vc-relax: cell degrees of freedom (all)",
     )
     calc_options.add_argument(
-        "--press", type=float, default=0.0, help="vc-relax: target pressure in GPa (0)"
+        "--press", type=float, default=0.0, help="vc-relax, vc-md: target pressure in GPa (0)"
+    )
+    calc_options.add_argument(
+        "--md-steps", type=int, default=100, metavar="N", help="md, vc-md: time steps (100)"
+    )
+    calc_options.add_argument(
+        "--md-dt", type=float, default=1.0, metavar="FS", help="md, vc-md: time step in fs (1)"
+    )
+    calc_options.add_argument(
+        "--md-temperature", type=float, default=300.0, metavar="K", help="md, vc-md: in K (300)"
+    )
+    calc_options.add_argument(
+        "--md-thermostat",
+        choices=["initial", "svr", "berendsen", "andersen", "rescaling", "not_controlled"],
+        help="initial: velocities at the temperature, then constant energy (the default); svr: "
+        "canonical sampling (md only); rescaling: for vc-md; not_controlled: from rest",
+    )
+    calc_options.add_argument(
+        "--md-coupling",
+        type=float,
+        default=100.0,
+        metavar="FS",
+        help="the thermostat's time in fs (100)",
     )
     calc_options.add_argument(
         "--hubbard",
@@ -978,10 +1000,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="download wheels on this computer and upload them (no PyPI on the cluster)",
     )
     from pwgui.cli import compare as compare_cli
+    from pwgui.cli import md as md_cli
     from pwgui.cli import thermo as thermo_cli
 
     thermo_cli.add_parser(sub)
     compare_cli.add_parser(sub)
+    md_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
     qe.add_argument("--exe", type=Path, help="explicit executable path instead of the config")
@@ -1362,7 +1386,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _options(args: argparse.Namespace) -> CalcOptions:
     """The calculation options of the command line (without those of later steps)."""
-    from pwgui.core.qe.options import CalcOptions, RelaxOptions
+    from pwgui.core.qe.options import CalcOptions, MdOptions, RelaxOptions
     from pwgui.core.workflow.recipes import parse_properties
 
     props = getattr(args, "properties", None)  # `input` has no --properties
@@ -1378,6 +1402,13 @@ def _options(args: argparse.Namespace) -> CalcOptions:
         study=getattr(args, "study", None),
         scan=_scan_options(getattr(args, "scan", None)),
         relax=RelaxOptions(fmax_ev_ang=args.fmax, cell=args.cell, press_gpa=args.press),
+        md=MdOptions(
+            dt_fs=args.md_dt,
+            steps=args.md_steps,
+            thermostat=args.md_thermostat or MdOptions().thermostat,
+            temperature_k=args.md_temperature,
+            coupling_fs=args.md_coupling,
+        ),
         hubbard=_hubbard(args.hubbard, args.hubbard_projector),
     )
 
@@ -2959,6 +2990,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             from pwgui.cli import thermo as thermo_cli
 
             return thermo_cli.run(args)
+        if args.command == "md":
+            from pwgui.cli import md as md_cli
+
+            return md_cli.run(args)
         if args.command == "compare":
             from pwgui.cli import compare as compare_cli
 

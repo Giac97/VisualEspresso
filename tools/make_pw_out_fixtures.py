@@ -30,16 +30,17 @@ from pathlib import Path
 
 from ase.build import bulk
 
-from pwgui.core.qe.options import CalcOptions, RelaxOptions, ScfOptions, build_pw
+from pwgui.core.qe.options import CalcOptions, MdOptions, RelaxOptions, ScfOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.run.local import xml_path_for
 from pwgui.core.structure.model import Structure
 
 SI = "Si.pbe-n-kjpaw_psl.1.0.0.UPF"
+SI_NC = "Si.pz-vbc.UPF"
 FE = "Fe.pbe-spn-kjpaw_psl.0.2.1.UPF"
 ROOT = Path(__file__).resolve().parents[1]
-XML_CASES = ("si-vcrelax",)
+XML_CASES = ("si-vcrelax", "si-vcmd")
 
 
 def _si(displace: tuple[float, float, float] = (0.0, 0.0, 0.0), a: float = 5.431) -> Structure:
@@ -71,7 +72,20 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], PwCalculation]]:
         info = dataclasses.replace(calc.pseudos["Si"], path=Path("Si.missing.UPF"))
         return dataclasses.replace(calc, pseudos={"Si": info})
 
+    def dynamics(calculation: str, thermostat: str) -> PwCalculation:
+        options = CalcOptions(
+            calculation=calculation,
+            precision="low",
+            ecutwfc_ry=12,
+            ecutrho_ry=48,
+            kspacing=0.9,
+            md=MdOptions(steps=12, thermostat=thermostat, temperature_k=600, coupling_fs=5),
+        )
+        return _build(lib, _si((0.05, 0.0, -0.03)), "Si", SI_NC, options)
+
     return {
+        "si-md": lambda: dynamics("md", "svr"),
+        "si-vcmd": lambda: dynamics("vc-md", "rescaling"),
         "si-relax": lambda: si_pp(
             _si((0.05, 0.0, -0.03)), CalcOptions(calculation="relax", precision="low")
         ),

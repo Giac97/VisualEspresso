@@ -20,6 +20,7 @@ ready-to-run input decks for use on other machines.
 >   Yambo G₀W₀ gaps and absorption with excitons (BSE), phonon-limited mobilities and
 >   superconductivity (EPW), molecules and slabs in an implicit solvent (Environ);
 > - batches (one setup over many structures) and a table that compares runs;
+> - analysis of molecular dynamics: temperature, g(r), diffusion, a player;
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,

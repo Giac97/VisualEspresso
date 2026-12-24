@@ -15,13 +15,14 @@ and ignores lines it does not know, so other QE versions degrade gracefully.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from pwgui.units import BOHR_ANG, KBAR_TO_GPA, RY_BOHR_TO_EV_ANG, RY_EV
+from pwgui.units import BOHR_ANG, K_BOLTZMANN_EV, KBAR_TO_GPA, RY_BOHR_TO_EV_ANG, RY_EV
 
 if TYPE_CHECKING:
     from pwgui.core.run.local import RunResult
@@ -61,6 +62,21 @@ class IonicStep:
     species: tuple[str, ...]
     positions_ang: tuple[Vector, ...] | None
     final_scf: bool = False  # vc-relax: the closing SCF with the G-vectors of the final cell
+    # molecular dynamics: the velocities at this geometry
+    time_ps: float | None = None
+    kinetic_ev: float | None = None
+    temperature_k: float | None = None  # of this step (vc-md prints a running average instead)
+    conserved_ev: float | None = None  # kinetic + potential (vc-md: with the cell's terms)
+
+
+@dataclass(frozen=True)
+class MdSettings:
+    """What pw.x prints about a molecular-dynamics run (md only; vc-md prints none of it)."""
+
+    dt_fs: float | None = None
+    thermostat: str | None = None  # pw.x's ion_temperature; None: not controlled
+    target_k: float | None = None
+    coupling_steps: float | None = None  # the thermostat's time in steps
 
 
 @dataclass(frozen=True)
@@ -152,6 +168,7 @@ class PwProgress:
     cpu_time_s: float | None = None  # "total cpu time spent up to now"
     wall_time_s: float | None = None  # PWSCF's total, at the end
     job_done: bool = False
+    md: MdSettings | None = None  # None: no molecular dynamics
 
     @property
     def last_step(self) -> IonicStep | None:
@@ -160,6 +177,13 @@ class PwProgress:
 
 # ====================================================================== parser
 _F = r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[EeDd][-+]?\d+)?)"
+#: how pw.x names its thermostats (dynamics_module.f90, md_init)
+_THERMOSTATS = {
+    "Andersen thermostat": "andersen",
+    "soft (Berendsen)": "berendsen",
+    "stochastic velocity rescaling": "svr",
+    "Nose Hoover": "nose",
+}
 _RE = {
     "banner": re.compile(r"Program PWSCF v\.(\S+) starts"),
     "nat": re.compile(r"number of atoms/cell\s*=\s*(\d+)"),
@@ -187,6 +211,16 @@ _RE = {
     "pwscf_wall": re.compile(r"^\s*PWSCF\s*:.*CPU\s+(.+?)\s*WALL"),
     "error": re.compile(r"Error in routine\s+(.+?)\s*\(\s*-?\d+\s*\):"),
     "card": re.compile(r"^(ATOMIC_POSITIONS|CELL_PARAMETERS)\s*[({]?\s*([^)}]*)[)}]?"),
+    "md_iteration": re.compile(r"Entering Dynamics:\s+iteration\s*=\s*(\d+)"),
+    "vcmd_iteration": re.compile(r"Entering Dynamics;\s+it =\s*\d+\s+time =\s*" + _F),
+    "md_dt": re.compile(r"Time step\s+=\s*" + _F + r" a\.u\.,\s*" + _F + r" femto-seconds"),
+    "md_target": re.compile(r"Starting temperature\s+=\s*" + _F + r"\s*K"),
+    "md_coupling": re.compile(r"Characteristic time\s*=\s*(\d+)\*timestep"),
+    "md_collisions": re.compile(r"Collision frequency\s*=\s*" + _F + r"/timestep"),
+    "md_kinetic": re.compile(r"kinetic energy \(Ekin\) =\s*" + _F + r"\s*Ry"),
+    "md_temperature": re.compile(r"^\s*temperature\s+=\s*" + _F + r"\s*K"),
+    "md_conserved": re.compile(r"Ekin \+ Etot \(const\)\s*=\s*" + _F + r"\s*Ry"),
+    "vcmd_energies": re.compile(r"^\s*Ekin =\s*" + _F + r"\s*Ry\s+T =\s*\S+\s*K\s+Etot =\s*" + _F),
     "message": re.compile(r"Message from routine\s+(\S+?):?\s*$"),
 }
 
@@ -235,6 +269,7 @@ class _Pending:
     total_force: float | None = None
     pressure: float | None = None
     magnetization: float | None = None
+    md: dict[str, Any] = field(default_factory=dict)
 
 
 class PwOutParser:
@@ -275,6 +310,7 @@ class PwOutParser:
         self._error_routine: str | None = None
         self._message_routine: str | None = None
         self._next_is_final = False
+        self._md: MdSettings | None = None
 
     # ------------------------------------------------------------------ public
     def feed(self, text: str) -> list[PwEvent]:
@@ -320,6 +356,7 @@ class PwOutParser:
             cpu_time_s=p.cpu,
             wall_time_s=p.wall,
             job_done=p.job_done,
+            md=self._md,
         )
 
     # ------------------------------------------------------------------ lines
@@ -401,7 +438,8 @@ class PwOutParser:
             self._next_is_final = True
             self._phase = "final"
         elif m := R["card"].match(line):
-            self._finalize_step(events)
+            if self._md is None:  # md prints the step's kinetic energy after the new positions
+                self._finalize_step(events)
             self._begin_block(m.group(1), m.group(2).strip())
         elif "positions (alat units)" in line:
             self._begin_block("tau", "")
@@ -440,6 +478,57 @@ class PwOutParser:
             events.append(JobDone())
         elif m := R["pwscf_wall"].match(line):
             p.wall = _seconds(m.group(1))
+        else:
+            self._md_line(line, events)
+
+    def _md_line(self, line: str, events: list[PwEvent]) -> None:
+        """Molecular dynamics. pw.x prints the time of the *next* geometry with "Entering
+        Dynamics:", and the kinetic energy of the one the SCF was done for."""
+        R = _RE
+        if m := R["md_iteration"].search(line):
+            self._md = self._md or MdSettings()
+            if self._md.dt_fs is not None:  # the printed time has 0.1 fs digits only
+                self._pending.md["time_ps"] = (int(m.group(1)) - 1) * self._md.dt_fs / 1000.0
+        elif m := R["vcmd_iteration"].search(line):
+            self._md = self._md or MdSettings()
+            self._pending.md["time_ps"] = _num(m.group(1))
+        elif m := R["md_kinetic"].search(line):
+            self._pending.md["kinetic_ev"] = _num(m.group(1)) * RY_EV
+        elif m := R["md_temperature"].match(line):
+            self._pending.md["temperature_k"] = _num(m.group(1))
+        elif m := R["md_conserved"].search(line):
+            self._pending.md["conserved_ev"] = _num(m.group(1)) * RY_EV
+            self._finalize_step(events)
+        elif m := R["vcmd_energies"].match(line):
+            kinetic = _num(m.group(1)) * RY_EV
+            freedom = 3 * (self._p.nat or 0) - 3
+            self._pending.md |= {
+                "kinetic_ev": kinetic,
+                "conserved_ev": _num(m.group(2)) * RY_EV,
+                "temperature_k": 2 * kinetic / (freedom * K_BOLTZMANN_EV) if freedom > 0 else None,
+            }
+            self._finalize_step(events)
+        elif "Molecular Dynamics Calculation" in line:
+            self._md = MdSettings()
+        elif self._md is not None:
+            if m := R["md_dt"].search(line):
+                self._md = dataclasses.replace(self._md, dt_fs=_num(m.group(2)))
+            elif m := R["md_target"].search(line):
+                self._md = dataclasses.replace(self._md, target_k=_num(m.group(1)))
+            elif m := R["md_coupling"].search(line):
+                self._md = dataclasses.replace(self._md, coupling_steps=float(m.group(1)))
+            elif m := R["md_collisions"].search(line):
+                if (rate := _num(m.group(1))) > 0:
+                    self._md = dataclasses.replace(self._md, coupling_steps=1 / rate)
+            elif "temperature is controlled by" in line:
+                rest = line.split("controlled by", 1)[1]
+                name = next((n for k, n in _THERMOSTATS.items() if k in rest), None)
+                if name is None:  # "velocity rescaling (<ion_temperature>)"
+                    inside = re.search(r"\((.+?)\)", rest)
+                    name = inside.group(1) if inside else rest.strip()
+                self._md = dataclasses.replace(self._md, thermostat=name)
+            elif "temperature is set once at start" in line:
+                self._md = dataclasses.replace(self._md, thermostat="initial")
 
     def _warn(self, text: str, events: list[PwEvent]) -> None:
         key = re.sub(_F, "#", text)
@@ -588,6 +677,7 @@ class PwOutParser:
             species=species,
             positions_ang=positions,
             final_scf=self._next_is_final,
+            **pending.md,
         )
         self._steps.append(step)
         self._reset_pending()

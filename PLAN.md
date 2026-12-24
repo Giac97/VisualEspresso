@@ -26,7 +26,7 @@ locally or on a cluster → analyze the results**, with every step recorded and 
 | Crystal/surface/interface/supercell builders | — | ASE + pymatgen builders behind dialogs (§3.1) |
 | Single point | `pw.x` `scf` | Core recipe |
 | Geometry optimization (ions / cell) | `pw.x` `relax` / `vc-relax` (BFGS, FIRE) | Core recipe |
-| Molecular dynamics | `pw.x` `md` / `vc-md` | Recipe and trajectory viewer |
+| Molecular dynamics | `pw.x` `md` / `vc-md` | Recipe, trajectory viewer, g(r), diffusion |
 | Band structure | `scf` → `bands` → `bands.x` | k-path from seekpath |
 | DOS / PDOS | `scf` → `nscf` → `dos.x`, `projwfc.x` | Recipe and plots |
 | Charge/spin density, potentials, ELF, STM | `pp.x` (`plot_num`) → cube | 3D isosurfaces and slices |

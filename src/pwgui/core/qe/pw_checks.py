@@ -57,6 +57,7 @@ def validate_pw(calc: PwCalculation) -> list[Issue]:
     issues += _geometry_checks(calc)
     issues += _kind_checks(calc)
     issues += _constraint_checks(calc)
+    issues += _dynamics_checks(calc)
     issues += _magnetism_checks(calc)
     issues += _occupation_checks(calc)
     issues += _kpoint_checks(calc)
@@ -617,6 +618,55 @@ def _constraint_checks(calc: PwCalculation) -> Iterator[Issue]:
             f"Every atom is fixed in all directions, so calculation='{calculation}' has nothing "
             "to move. Free some atoms, or run an SCF (vc-relax would still relax the cell).",
             "control.calculation",
+        )
+
+
+#: thermostats of fixed-cell MD that pw.x's vc-md (vcsmd) ignores without a word
+_MD_ONLY_THERMOSTATS = frozenset({"svr", "berendsen", "andersen"})
+#: a thermostat faster than this many steps replaces the dynamics
+MIN_COUPLING_STEPS = 10
+
+
+def _dynamics_checks(calc: PwCalculation) -> Iterator[Issue]:
+    calculation = str(calc.get("control", "calculation") or "scf").lower()
+    if calculation not in ("md", "vc-md"):
+        return
+    thermostat = str(calc.get("ions", "ion_temperature") or "not_controlled").lower()
+    if calculation == "vc-md":
+        if thermostat in _MD_ONLY_THERMOSTATS:
+            yield Issue(
+                "error",
+                "md.thermostat_ignored",
+                f"pw.x ignores the {thermostat} thermostat when the cell moves: the temperature "
+                "would run free. Use velocity rescaling, or a fixed cell.",
+                "ions.ion_temperature",
+            )
+        if str(calc.get("cell", "cell_dynamics") or "none").lower() == "none":
+            yield Issue(
+                "warning",
+                "md.cell_fixed",
+                "cell_dynamics = 'none' keeps the cell fixed in a vc-md run. Use 'w' "
+                "(Wentzcovitch) or 'pr' (Parrinello-Rahman).",
+                "cell.cell_dynamics",
+            )
+    elif thermostat in _MD_ONLY_THERMOSTATS:
+        steps = int(calc.get("ions", "nraise") or 1)
+        if steps < MIN_COUPLING_STEPS:
+            yield Issue(
+                "warning",
+                "md.thermostat_strong",
+                f"The thermostat acts within {steps} step{'s' if steps != 1 else ''} (nraise), "
+                "which changes the velocities more than the forces do. Give it about 100 fs.",
+                "ions.nraise",
+            )
+    velocities = str(calc.get("ions", "ion_velocities") or "default").lower()
+    if thermostat == "not_controlled" and velocities == "default":
+        yield Issue(
+            "warning",
+            "md.from_rest",
+            "The atoms start at rest, so an ideal crystal does not move at all. Give a starting "
+            "temperature (ion_temperature = 'initial').",
+            "ions.ion_temperature",
         )
 
 

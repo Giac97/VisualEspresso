@@ -278,6 +278,10 @@ class ResultsDocument(QWidget):
             if any(p is not None for p in pressures):
                 self.plots["pressure"] = SeriesPlot("Pressure", "Ionic step", "Pressure (GPa)")
                 self.plots["pressure"].set_series(xs, pressures)
+            temperatures = [s.get("temperature_k") for s in steps]
+            if any(t is not None for t in temperatures):
+                self.plots["temperature"] = SeriesPlot("Temperature", "Ionic step", "T (K)")
+                self.plots["temperature"].set_series(xs, temperatures)
             for plot in self.plots.values():
                 plots_layout.addWidget(plot)
         self.view = StructureView((final or source.input_structure).to_ase(), self)

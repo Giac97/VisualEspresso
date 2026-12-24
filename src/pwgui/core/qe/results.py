@@ -104,6 +104,8 @@ class PwResults:
                     "max_force_ev_ang": s.max_force_ev_ang,
                     "pressure_gpa": s.pressure_gpa,
                     "scf_iterations": s.scf_iterations,
+                    **({} if s.time_ps is None else {"time_ps": s.time_ps}),
+                    **({} if s.temperature_k is None else {"temperature_k": s.temperature_k}),
                 }
                 for s in self.steps
             ],
@@ -191,6 +193,9 @@ def read_pw_xml(
     nat = structure.nat
     forces = _matrix(output.find("forces"), nat)
     stress = _matrix(output.find("stress"), 3)
+    steps = read_pw_out(pw_out).steps if pw_out is not None else ()
+    if (root.findtext("input/control_variables/calculation") or "").strip() == "vc-md":
+        stress = _vcmd_stress(stress, steps)
 
     mag = output.find("magnetization")
     lsda = mag is not None and (mag.findtext("lsda") or "").strip() == "true"
@@ -228,8 +233,20 @@ def read_pw_xml(
         site_magnetizations=sites,
         wall_time_s=float(total_wall.text) if total_wall is not None and total_wall.text else None,
         structure=structure,
-        steps=read_pw_out(pw_out).steps if pw_out is not None else (),
+        steps=steps,
     )
+
+
+def _vcmd_stress(
+    stress: NDArray[np.float64] | None, steps: Sequence[IonicStep]
+) -> NDArray[np.float64] | None:
+    """The stress of a vc-md run (Ha/bohr³). pw.x's vcsmd multiplies it by the cell's volume
+    before the XML is written, so it is scaled to the pressure in pw.out; None without that."""
+    printed = steps[-1].pressure_gpa if steps else None
+    if stress is None or printed is None:
+        return None
+    wrong = float(np.trace(stress)) / 3 * HA_BOHR3_TO_GPA
+    return stress * (printed / wrong) if abs(wrong) > 1e-6 else None
 
 
 def _structure(output: ET.Element, path: Path, pbc: Sequence[bool] | None) -> Structure:

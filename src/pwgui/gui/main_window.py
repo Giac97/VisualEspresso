@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 from pwgui.config import Config, default_config_path
 from pwgui.core.batch import BatchPlan
 from pwgui.core.compare import Run, load_runs
+from pwgui.core.md import Trajectory, load_trajectory
 from pwgui.core.project.store import (
     ACTIVE,
     BatchRecord,
@@ -159,6 +160,7 @@ from pwgui.gui.documents.study import (
 )
 from pwgui.gui.documents.superconductivity import SupercondDocument
 from pwgui.gui.documents.tddfpt import TddfptDocument
+from pwgui.gui.documents.trajectory import TrajectoryDocument
 from pwgui.gui.documents.transport import TransportDocument
 from pwgui.gui.documents.vibrations import VibrationDocument
 from pwgui.gui.documents.volume import VolumeDocument
@@ -592,6 +594,12 @@ class MainWindow(QMainWindow):
             tip="Which phase of several finished runs is stable at given T, p or Δμ "
             "(ab initio atomistic thermodynamics)",
         )
+        self.act_trajectory = self._action(
+            "&Trajectory (MD)",
+            self.show_trajectory,
+            tip="Temperature, g(r), diffusion and a player for the molecular-dynamics run "
+            "selected in the project tree or monitored",
+        )
         self.act_compare = self._action(
             "&Compare Calculations",
             self.open_comparison,
@@ -742,7 +750,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_solvation_results)
         analysis.addAction(self.act_phase_diagram)
         analysis.addAction(self.act_compare)
-        analysis.addAction(self._planned("&Trajectory", "M7"))
+        analysis.addAction(self.act_trajectory)
 
         tools = menu("&Tools")
         tools.addAction(self.act_pseudo_library)
@@ -1564,6 +1572,62 @@ class MainWindow(QMainWindow):
         self.documents.setCurrentIndex(index)
         return doc
 
+    def trajectory_documents(self) -> list[TrajectoryDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), TrajectoryDocument)
+        ]
+
+    def _run_target(self) -> tuple[Path, str, tuple[bool, bool, bool]] | None:
+        """(workdir, name, periodicity) of the single run whose monitor or results are shown,
+        else of the calculation selected in the project tree."""
+        current = self.documents.currentWidget()
+        if isinstance(current, MonitorDocument) and not current.job.is_workflow:
+            return current.job.workdir, current.job.name, current.job.pbc
+        if isinstance(current, ResultsDocument):
+            source = current.source
+            return source.workdir, source.name, source.input_structure.pbc
+        if self.project is None:
+            return None
+        kind, ident = self.explorer.current()
+        if kind != "calculation":
+            return None
+        found = self._project_call(
+            lambda p: (c := p.get_calculation(ident), p.get_structure(c.structure_id).pbc)
+        )
+        return None if found is None else (found[0].workdir, found[0].label, found[1])
+
+    def show_trajectory(self) -> None:
+        """Analysis → Trajectory: of the run shown or selected."""
+        target = self._run_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a molecular-dynamics run in the project tree, or show its monitor.", 10000
+            )
+            return
+        self.open_trajectory(*target)
+
+    def open_trajectory(
+        self, workdir: Path, name: str, pbc: tuple[bool, bool, bool] = (True, True, True)
+    ) -> None:
+        """The trajectory of the run in ``workdir`` (read in the background; also of a run that
+        goes on, as far as it is)."""
+        for doc in self.trajectory_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(trajectory: Trajectory) -> None:
+            doc = TrajectoryDocument(trajectory, workdir, name, self)
+            index = self.documents.addTab(doc, tab_label(f"Trajectory: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_trajectory(workdir, pbc), shown, failed, self)
+
     def comparison_documents(self) -> list[CompareDocument]:
         return [
             w
@@ -1985,6 +2049,7 @@ class MainWindow(QMainWindow):
                 PhononDocument,
                 VibrationDocument,
                 NebDocument,
+                TrajectoryDocument,
             ),
         ):
             widget.dispose()
@@ -3401,6 +3466,8 @@ class MainWindow(QMainWindow):
             vibrations.restyle()
         for comparison in self.comparison_documents():
             comparison.restyle()
+        for trajectory in self.trajectory_documents():
+            trajectory.restyle()
         for study in self.study_documents():
             if isinstance(study, NebDocument):
                 study.restyle()

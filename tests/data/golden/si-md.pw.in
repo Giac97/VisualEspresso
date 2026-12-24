@@ -25,6 +25,7 @@
 &IONS
   ion_temperature = 'svr'
   tempw = 500.0
+  nraise = 50
 /
 ATOMIC_SPECIES
   Si     28.085000  Si.pbe-n-kjpaw_psl.1.0.0.UPF

@@ -109,6 +109,8 @@ def visible_plots(targets: RunTargets | None, progress: PwProgress | None) -> li
     cell = targets.variable_cell if targets is not None else False
     if ionic and (cell or any(s.pressure_gpa is not None for s in steps)):
         names.append("pressure")
+    if any(s.temperature_k is not None for s in steps):
+        names.append("temperature")
     return names
 
 
@@ -308,6 +310,7 @@ class MonitorDocument(QWidget):
             "energy": SeriesPlot("Total energy", "Ionic step", "E − E₀ (meV)"),
             "force": SeriesPlot("Max force", "Ionic step", "Max |F| per atom (eV/Å)", True),
             "pressure": SeriesPlot("Pressure", "Ionic step", "Pressure (GPa)"),
+            "temperature": SeriesPlot("Temperature", "Ionic step", "T (K)"),
         }
         self.plots["scf"].setToolTip(
             "pw.x's estimated SCF accuracy in the current SCF. The line is conv_thr; during a "
@@ -323,7 +326,7 @@ class MonitorDocument(QWidget):
         grid_widget = QWidget(self)
         grid = QGridLayout(grid_widget)
         grid.setContentsMargins(0, 0, 0, 0)
-        for i, name in enumerate(("scf", "energy", "force", "pressure")):
+        for i, name in enumerate(("scf", "energy", "force", "pressure", "temperature")):
             grid.addWidget(self.plots[name], i // 2, i % 2)
         #: the shown step's own plots, by series name (made when first needed)
         self.step_plots: dict[str, SeriesPlot] = {}
@@ -645,6 +648,7 @@ class MonitorDocument(QWidget):
         self.plots["energy"].setToolTip(f"E₀ = {e0:.6f} eV, the first ionic step" if steps else "")
         self.plots["force"].set_series(xs, [s.max_force_ev_ang for s in steps])
         self.plots["pressure"].set_series(xs, [s.pressure_gpa for s in steps])
+        self.plots["temperature"].set_series(xs, [s.temperature_k for s in steps])
         if targets is not None:
             thr = targets.conv_thr_ev
             self.plots["scf"].set_threshold("conv_thr", thr, f"conv_thr {thr:.1e} eV")

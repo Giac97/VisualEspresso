@@ -7,8 +7,8 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch) and WP2
-  (comparison table) done, WP3 (MD analysis) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
+- Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
+  (comparison table) and WP3 (MD analysis) done, WP4 (custom flows) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
@@ -51,6 +51,7 @@ pwgui run A W --study neb --final B --images 7   # transition state (neb.x) betw
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui batch run A.cif B.cif --project P   # one setup over many structures (options of `run`); --dry-run; `batch show|continue`
 pwgui compare P [--batch B] [--sort KEY] [--reference ID] [--csv F]   # runs side by side: ΔE, formation energies, gaps; --list
+pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
@@ -411,6 +412,19 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `thermo.phases.method_settings`, shared with the phase diagrams) and only for converged ones: leave
   the value out and add a note, never show a number across methods.
 - GUI document `gui/documents/compare.py`: tests read `table`, `notes`, `status`, `plot.points()`.
+
+## Molecular dynamics (`core/md.py`, M7 WP3)
+- pw.x's defaults spoil MD without a word: `nraise = 1` (thermostat at every step), `cell_dynamics =
+  'none'` (vc-md with a fixed cell), a start from rest. `build_pw` always writes them; `_dynamics_checks` tests.
+- **vc-md:** ignores svr, berendsen and andersen; prints T as a running average (take it from `Ekin`);
+  the XML's stress is multiplied by the volume (`_vcmd_stress`). `.mdtrj` holds the target temperature.
+- pw.x prints Ekin after the *next* positions, but it belongs to the SCF's geometry: the parser closes an
+  MD step at the energies, not at the card.
+- Cold smearing (`mv`, the default) can make the conserved energy jump by tens of meV on a coarse mesh:
+  use fixed occupations for insulators before suspecting the time step or the parser.
+- `displacements` gives D only for diffusive motion; keep that and the notes.
+- GUI document `gui/documents/trajectory.py` (owns a 3D view: dispose it): tests wait for `analysis`, read
+  the plots, `table`, `notes`, and call `advance()`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

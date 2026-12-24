@@ -266,6 +266,46 @@ def test_md_turns_symmetry_off(lib) -> None:
         assert build(lib, CalcOptions(calculation=calc)).get("system", "nosym") is None
 
 
+def md_codes(calc) -> set[str]:
+    return {i.code for i in calc.validate() if i.code.startswith("md.")}
+
+
+def test_md_thermostats(lib) -> None:
+    """pw.x's nraise is 1 by default: the thermostat would act at every step."""
+    svr = build(lib, CalcOptions(calculation="md", md=MdOptions(dt_fs=2.0, thermostat="svr")))
+    assert svr.get("ions", "nraise") == 50  # 100 fs
+    assert md_codes(svr) == set()
+    fast = MdOptions(thermostat="svr", coupling_fs=2.0)
+    assert md_codes(build(lib, CalcOptions(calculation="md", md=fast))) == {"md.thermostat_strong"}
+    start = build(lib, CalcOptions(calculation="md"))  # the temperature shown is used
+    assert start.get("ions", "ion_temperature") == "initial"
+    assert start.get("ions", "tempw") == 300.0
+    assert start.get("ions", "nraise") is None
+    assert md_codes(start) == set()
+    rest = build(lib, CalcOptions(calculation="md", md=MdOptions(thermostat="not_controlled")))
+    assert md_codes(rest) == {"md.from_rest"}
+
+
+def test_variable_cell_md_moves_the_cell(lib) -> None:
+    """pw.x's cell_dynamics is 'none' by default, and vc-md ignores most thermostats."""
+    options = CalcOptions(calculation="vc-md", relax=RelaxOptions(press_gpa=2.0))
+    vc = build(lib, options)
+    assert vc.get("cell", "cell_dynamics") == "w"
+    assert vc.get("cell", "press") == 20.0
+    assert md_codes(vc) == set()
+    back, _ = options_from(vc)
+    assert back.relax.press_gpa == 2.0
+    assert back.overrides == {}
+    fixed = dataclasses.replace(options, overrides={"cell": {"cell_dynamics": None}})
+    assert md_codes(build(lib, fixed)) == {"md.cell_fixed"}
+    for name in ("svr", "berendsen", "andersen"):
+        ignored = dataclasses.replace(options, md=MdOptions(thermostat=name))
+        assert "md.thermostat_ignored" in md_codes(build(lib, ignored))
+    rescaled = dataclasses.replace(options, md=MdOptions(thermostat="rescaling", coupling_fs=20))
+    assert md_codes(build(lib, rescaled)) == set()
+    assert options_from(build(lib, rescaled))[0].md.coupling_fs == 20
+
+
 # ---------------------------------------------------------------- options_from (M1 WP6)
 def rebuild(calc: PwCalculation, options: CalcOptions) -> PwCalculation:
     rebuilt = build_pw(calc.structure, calc.pseudos, options, qe_version=calc.qe_version)

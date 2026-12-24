@@ -85,6 +85,7 @@ from pwgui.core.qe.kpath import KPathError, kpath, pretty_label
 from pwgui.core.qe.kpoints import KGamma, KList, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.neb import MIN_DISPLACEMENT_ANG, MIN_IMAGES
 from pwgui.core.qe.options import (
+    COUPLED_THERMOSTATS,
     DEFAULT_DEGAUSS_EV,
     DEFAULT_DOS_STEP_EV,
     PRECISION_LEVELS,
@@ -999,19 +1000,34 @@ class CalculationSetupDialog(QDialog):
         self._field(md, "Number of steps", self.nstep)
         self.thermostat = _combo(
             [
-                ("not_controlled", "None (NVE)"),
-                ("svr", "Stochastic velocity rescaling"),
+                ("initial", "None: start at the temperature (NVE)"),
+                ("not_controlled", "None: start from rest"),
+                ("svr", "Stochastic velocity rescaling (NVT)"),
                 ("berendsen", "Berendsen"),
                 ("andersen", "Andersen"),
+                ("rescaling", "Velocity rescaling (variable cell)"),
             ],
             self,
         )
-        self._field(md, "Thermostat", self.thermostat)
+        self._field(md, "Thermostat", self.thermostat, "ions.ion_temperature")
         self.tempw = _dspin(0, 10000, md_defaults.temperature_k, 10, 1, self)
         self._field(md, "Temperature (K)", self.tempw)
+        self.coupling = _dspin(0.01, 1e5, md_defaults.coupling_fs, 10, 1, self)
+        self.coupling.setToolTip(
+            "How fast the thermostat acts. Shorter than about ten steps, it replaces the "
+            "dynamics; 100 fs suits most runs."
+        )
+        self._field(md, "Thermostat time (fs)", self.coupling, "ions.nraise")
+        self.thermostat.currentIndexChanged.connect(self._sync_thermostat)
+        self._sync_thermostat()
         self.md_box = QGroupBox("Molecular dynamics")
         self.md_box.setLayout(md)
         return self._page(self.relax_box, self.md_box)
+
+    def _sync_thermostat(self) -> None:
+        thermostat = self.thermostat.currentData()
+        self.tempw.setEnabled(thermostat != "not_controlled")
+        self.coupling.setEnabled(thermostat in COUPLED_THERMOSTATS)
 
     def _property_check(self, column: QVBoxLayout, prop: Property) -> QCheckBox:
         """A property's checkbox, with the reason it is unavailable and its inline issue
@@ -1977,7 +1993,9 @@ class CalculationSetupDialog(QDialog):
             calc = self.study_start.currentData()  # its settings: relaxation, cell
         elif study == "neb":
             calc = self.neb_ends.currentData()
-        self.relax_box.setEnabled(calc in RELAX_TYPES)
+        self.relax_box.setEnabled(calc in RELAX_TYPES or calc in CELL_TYPES)
+        for field in (self.fmax, self.energy_thr, self.ion_dynamics, self.relax_steps):
+            field.setEnabled(calc in RELAX_TYPES)  # vc-md uses the cell's fields only
         self.md_box.setEnabled(calc in MD_TYPES)
         self.cell_dofree.setEnabled(calc in CELL_TYPES)
         self.press.setEnabled(calc in CELL_TYPES)
@@ -2306,6 +2324,7 @@ class CalculationSetupDialog(QDialog):
                 steps=self.nstep.value(),
                 thermostat=self.thermostat.currentData(),
                 temperature_k=self.tempw.value(),
+                coupling_fs=self.coupling.value(),
             ),
             post=self.post_options(),
             properties=self.properties(),
@@ -2404,6 +2423,7 @@ class CalculationSetupDialog(QDialog):
         self.nstep.setValue(md.steps)
         self._select(self.thermostat, md.thermostat)
         self.tempw.setValue(md.temperature_k)
+        self.coupling.setValue(md.coupling_fs)
         self._set_hubbard(options.hubbard)
         post = options.post
         self._post = post

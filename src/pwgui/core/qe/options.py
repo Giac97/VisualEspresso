@@ -156,14 +156,23 @@ class RelaxOptions:
     max_steps: int = 50
 
 
+Thermostat = Literal["not_controlled", "initial", "svr", "berendsen", "andersen", "rescaling"]
+#: thermostats with a time constant (``nraise``)
+COUPLED_THERMOSTATS = frozenset({"svr", "berendsen", "andersen", "rescaling"})
+
+
 @dataclass(frozen=True)
 class MdOptions:
     """Molecular dynamics (md, vc-md)."""
 
     dt_fs: float = 1.0
     steps: int = 100
-    thermostat: Literal["not_controlled", "svr", "berendsen", "andersen"] = "not_controlled"
+    #: "initial": velocities at ``temperature_k``, then constant energy; "not_controlled": from
+    #: rest. pw.x's vc-md knows "rescaling" only and ignores svr, berendsen and andersen.
+    thermostat: Thermostat = "initial"
     temperature_k: float = 300.0
+    #: the thermostat's time (pw.x ``nraise``, whose default of one step would drown the dynamics)
+    coupling_fs: float = 100.0
 
 
 #: dos.x/projwfc.x energy step (eV). Their own default, 0.01 eV, made dos.x's tetrahedron DOS
@@ -559,9 +568,14 @@ def build_pw(
         ions: dict[str, Any] = {"ion_temperature": md.thermostat}
         if md.thermostat != "not_controlled":
             ions["tempw"] = md.temperature_k
+        if md.thermostat in COUPLED_THERMOSTATS:
+            ions["nraise"] = max(1, round(md.coupling_fs / md.dt_fs))
         params["ions"] = ions
         if calc in CELL_CALCULATIONS:
-            params["cell"] = {"cell_dofree": options.relax.cell}
+            # pw.x's default for vc-md, 'none', keeps the cell fixed
+            params["cell"] = {"cell_dynamics": "w", "cell_dofree": options.relax.cell}
+            if options.relax.press_gpa:
+                params["cell"]["press"] = _sig3(options.relax.press_gpa * 10.0)
 
     for namelist, values in _dipole_parameters(structure, options).items():
         params.setdefault(namelist, {}).update(values)
@@ -964,7 +978,7 @@ def _guess(calc: PwCalculation, precision: PrecisionName) -> CalcOptions:
             steps=int(control.get("nstep", MdOptions().steps)),
             thermostat=_literal(
                 ions.get("ion_temperature", "not_controlled"),
-                Literal["not_controlled", "svr", "berendsen", "andersen"],
+                Thermostat,
                 "not_controlled",
             ),
             temperature_k=float(ions.get("tempw", MdOptions().temperature_k)),
@@ -972,10 +986,17 @@ def _guess(calc: PwCalculation, precision: PrecisionName) -> CalcOptions:
         dt = _from_qe(control.get("dt"), RY_TIME_FS)
         if dt is not None:
             md = dataclasses.replace(md, dt_fs=dt)
+        if md.thermostat in COUPLED_THERMOSTATS:
+            steps = int(ions.get("nraise", 1))
+            if steps != max(1, round(md.coupling_fs / md.dt_fs)):
+                md = dataclasses.replace(md, coupling_fs=steps * md.dt_fs)
         options = dataclasses.replace(options, md=md)
         if calculation in CELL_CALCULATIONS:
             cell_free = _literal(cell.get("cell_dofree", "all"), CellFreedom, "all")
-            options = dataclasses.replace(options, relax=RelaxOptions(cell=cell_free))
+            press = _from_qe(cell.get("press"), 0.1)
+            options = dataclasses.replace(
+                options, relax=RelaxOptions(cell=cell_free, press_gpa=press or 0.0)
+            )
     return options
 
 
