@@ -10,6 +10,7 @@ from ase.build import bulk
 
 from pwgui.config import Config
 from pwgui.core.batch import add_batch, plan_batch, run_batch
+from pwgui.core.compare import compare, load_runs
 from pwgui.core.project.store import Project
 from pwgui.core.qe.options import CalcOptions
 from pwgui.core.qe.pseudos import PseudoLibrary
@@ -41,6 +42,9 @@ def test_aluminium_prefers_fcc(tmp_path) -> None:
     with Project.create(tmp_path / "al.pwgui") as project:
         batch = add_batch(project, "Al", plan, RunSpec(nprocs=1), md5=library.md5)
         run_batch(project, batch, cfg, library)
-        energy = {m.label: m.energy_ev for m in project.batch_members(batch)}
+        table = compare(load_runs(project))
+    energy = {r.label: r.values["relative_ev"] for r in table.runs}
+    assert table.notes == ()
+    assert energy["fcc"] == 0
     assert energy["fcc"] < energy["bcc"] < energy["sc"]
-    assert energy["bcc"] - energy["fcc"] == pytest.approx(0.096, abs=0.01)  # 0.05 at 0.3 Å⁻¹
+    assert energy["bcc"] == pytest.approx(0.096, abs=0.01)  # 0.05 at 0.3 Å⁻¹

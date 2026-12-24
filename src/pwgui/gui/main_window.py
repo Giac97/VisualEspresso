@@ -54,8 +54,10 @@ from PySide6.QtWidgets import (
 
 from pwgui.config import Config, default_config_path
 from pwgui.core.batch import BatchPlan
+from pwgui.core.compare import Run, load_runs
 from pwgui.core.project.store import (
     ACTIVE,
+    BatchRecord,
     CalculationRecord,
     DeletionPlan,
     Project,
@@ -135,6 +137,7 @@ from pwgui.gui.dialogs.pseudo_library import PseudoLibraryDialog
 from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.bse import BseDocument
+from pwgui.gui.documents.compare import CompareDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.exciton import ExcitonDocument
 from pwgui.gui.documents.gw import GwDocument
@@ -589,6 +592,11 @@ class MainWindow(QMainWindow):
             tip="Which phase of several finished runs is stable at given T, p or Δμ "
             "(ab initio atomistic thermodynamics)",
         )
+        self.act_compare = self._action(
+            "&Compare Calculations",
+            self.open_comparison,
+            tip="The runs of the project in one table: energies, gaps, volumes, properties",
+        )
         self.act_qe_docs = self._action(
             "Quantum ESPRESSO &Documentation",
             lambda: QDesktopServices.openUrl(
@@ -733,11 +741,8 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_supercond_results)
         analysis.addAction(self.act_solvation_results)
         analysis.addAction(self.act_phase_diagram)
-        for text, ms in [
-            ("&Trajectory", "M7"),
-            ("&Compare Calculations", "M7"),
-        ]:
-            analysis.addAction(self._planned(text, ms))
+        analysis.addAction(self.act_compare)
+        analysis.addAction(self._planned("&Trajectory", "M7"))
 
         tools = menu("&Tools")
         tools.addAction(self.act_pseudo_library)
@@ -1558,6 +1563,52 @@ class MainWindow(QMainWindow):
         index = self.documents.addTab(doc, tab_label(f"Phase diagram: {doc.name.text()}"))
         self.documents.setCurrentIndex(index)
         return doc
+
+    def comparison_documents(self) -> list[CompareDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), CompareDocument)
+        ]
+
+    def open_comparison(self, batch_id: str = "") -> CompareDocument | None:
+        """The runs of the project side by side (one document per project), or those of a
+        batch."""
+        project = self.project
+        if project is None:
+            self.statusBar().showMessage("Open a project to compare its calculations.", 10000)
+            return None
+
+        def read() -> tuple[list[Run], list[BatchRecord]] | None:
+            if self.project is not project:
+                return None
+            return self._project_call(lambda p: (load_runs(p), p.list_batches()))
+
+        doc = next(
+            (
+                d
+                for d in self.comparison_documents()
+                if d.folder == project.root.parent and d.objectName() == str(project.root)
+            ),
+            None,
+        )
+        if doc is None:
+            doc = CompareDocument(read, project.name, project.root.parent, self)
+            doc.setObjectName(str(project.root))
+            doc.run_activated.connect(self._open_run)
+            self.documents.addTab(doc, tab_label(f"Comparison: {project.name}"))
+        else:
+            doc.refresh()
+        if batch_id:
+            doc.show_batch(batch_id)
+        self.documents.setCurrentWidget(doc)
+        return doc
+
+    def _open_run(self, kind: str, ident: str) -> None:
+        if kind == "workflow":
+            self.open_project_workflow(ident)
+        else:
+            self.open_project_calculation(ident)
 
     def ask_run_references(self, labels: list[str]) -> bool:
         """Confirm queueing the reference runs (tests patch this)."""
@@ -3348,6 +3399,8 @@ class MainWindow(QMainWindow):
             exciton.restyle()
         for vibrations in self.vibration_documents():
             vibrations.restyle()
+        for comparison in self.comparison_documents():
+            comparison.restyle()
         for study in self.study_documents():
             if isinstance(study, NebDocument):
                 study.restyle()

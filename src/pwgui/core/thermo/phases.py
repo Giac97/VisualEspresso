@@ -213,6 +213,24 @@ def _hubbard_by_element(
     return {element: ", ".join(sorted(texts)) for element, texts in sorted(found.items())}
 
 
+def method_settings(data: Mapping[str, Any], results: Mapping[str, Any]) -> dict[str, Any]:
+    """What decides whether total energies can be compared, from a stored input and its results.
+    Pseudopotentials (md5) and Hubbard U are by element."""
+    parameters = data.get("parameters") or {}
+    groups = {k.lower(): {n.lower(): v for n, v in d.items()} for k, d in parameters.items()}
+    system = groups.get("system", {})
+    pseudos = data.get("pseudos") or {}
+    return {
+        "functional": results.get("functional") or system.get("input_dft"),
+        "pseudos": {ref["element"]: ref["md5"] for ref in pseudos.values()},
+        "ecutwfc": system.get("ecutwfc"),
+        "ecutrho": system.get("ecutrho"),
+        "nspin": system.get("nspin", 1),
+        "vdw_corr": system.get("vdw_corr"),
+        "hubbard": _hubbard_by_element(data.get("hubbard"), pseudos),
+    }
+
+
 def _composition(project: Project, rec: Any) -> dict[str, int]:
     results = rec.results or {}
     structure = project.get_structure(results.get("final_structure_id") or rec.structure_id)
@@ -313,16 +331,8 @@ def load_phase(
     params: dict[str, dict[str, Any]] = {
         k.lower(): {n.lower(): v for n, v in d.items()} for k, d in data["parameters"].items()
     }
-    system, control = params.get("system", {}), params.get("control", {})
-    settings: dict[str, Any] = {
-        "functional": results.get("functional") or system.get("input_dft"),
-        "pseudos": {ref["element"]: ref["md5"] for ref in data["pseudos"].values()},
-        "ecutwfc": system.get("ecutwfc"),
-        "ecutrho": system.get("ecutrho"),
-        "nspin": system.get("nspin", 1),
-        "vdw_corr": system.get("vdw_corr"),
-        "hubbard": _hubbard_by_element(data.get("hubbard"), data["pseudos"]),
-    }
+    control = params.get("control", {})
+    settings = method_settings(data, results)
     slab = spec.surfaces > 0
     return Phase(
         id=spec.id,
