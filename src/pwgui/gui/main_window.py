@@ -86,6 +86,7 @@ from pwgui.core.run.local import (
 from pwgui.core.run.retry import failures
 from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob, attach_workflow, check_workflow
 from pwgui.core.structure.examples import EXAMPLES, example
+from pwgui.core.structure.interface import is_slab
 from pwgui.core.structure.io import DEFAULT_VACUUM, MissingCellError, read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.path import match_final
@@ -137,6 +138,7 @@ from pwgui.gui.dialogs.builders import (
     BuilderDialog,
     CrystalDialog,
     DefectDialog,
+    InterfaceDialog,
     MoleculeDialog,
     SlabDialog,
     SupercellDialog,
@@ -414,6 +416,11 @@ class MainWindow(QMainWindow):
                 ),
                 ("slab", "Surface S&lab…", "A slab cut along Miller indices, with vacuum"),
                 ("adsorbate", "&Adsorbate…", "An atom or molecule on a slab's surface"),
+                (
+                    "interface",
+                    "&Interface…",
+                    "Another slab or layer on top of this one, in a cell that fits both",
+                ),
                 ("defect", "&Defect…", "A vacancy or substitution, in a supercell"),
             ]
         }
@@ -676,7 +683,6 @@ class MainWindow(QMainWindow):
 
         build = menu("&Build")
         build.addActions(list(self.build_actions.values()))
-        build.addAction(self._planned("&Interface…", "M7", "strain-matched heterostructures"))
         build.addSeparator()
         build.addAction(self.act_search_databases)
 
@@ -3102,6 +3108,19 @@ class MainWindow(QMainWindow):
         self.open_structure(structure, source)
         self.statusBar().showMessage(f"Imported {structure.label or structure.formula}", 5000)
 
+    def _film_candidates(self, doc: StructureDocument) -> list[tuple[str, Structure]]:
+        """Slabs and layers that can go on top of ``doc``: those open (the others first, then
+        itself) and those of the project."""
+        others = [d.structure for d in self.structure_documents() if d is not doc]
+        found = {s.id: s for s in [*others, doc.structure]}
+        if self.project is not None:
+            for record in self._project_call(lambda p: p.list_structures()) or []:
+                if record.id not in found:
+                    s = self._project_call(partial(Project.get_structure, structure_id=record.id))
+                    if s is not None:
+                        found[s.id] = s
+        return [(s.label or s.formula, s) for s in found.values() if is_slab(s)]
+
     def open_builder(self, kind: str) -> Structure | None:
         """Run a Build menu dialog on the current structure (Crystal: on nothing) and open its
         result as a new document. In a project the result joins it as a child of the current
@@ -3113,6 +3132,8 @@ class MainWindow(QMainWindow):
             dialog = MoleculeDialog(self)
         elif doc is None:
             return None
+        elif kind == "interface":
+            dialog = InterfaceDialog(doc.structure, self._film_candidates(doc), self)
         else:
             dialog = {
                 "supercell": SupercellDialog,
@@ -3130,6 +3151,10 @@ class MainWindow(QMainWindow):
             and doc.modified
         ):
             self.save_structure(doc)
+        if isinstance(dialog, InterfaceDialog):
+            film = dialog.film_structure()
+            if film is not None and self.project is not None:  # the result names it
+                self._project_call(lambda p: p.add_structure(film))
         parent = (
             ""
             if doc is None or kind in NO_PARENT_BUILDERS

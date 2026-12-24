@@ -8,7 +8,7 @@ MedeA-VASP-like functionality: structure builders, calculation setup with smart 
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
 - Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
-  (comparison table), WP3 (MD analysis), WP4 (custom flows) and WP5 (workflow editor) done, WP6 (interfaces) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
+  (comparison table), WP3 (MD analysis), WP4 (custom flows), WP5 (workflow editor) and WP6 (interfaces) done ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
@@ -51,6 +51,7 @@ pwgui run A W --study neb --final B --images 7   # transition state (neb.x) betw
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui batch run A.cif B.cif --project P   # one setup over many structures (options of `run`); --dry-run; `batch show|continue`
 pwgui compare P [--batch B] [--sort KEY] [--reference ID] [--csv F]   # runs side by side: ΔE, formation energies, gaps; --list
+pwgui build interface SUB OUT --film F [--list] [--match N] [--max-strain %]   # two slabs in a common cell
 pwgui flow list|show|save|settings   # custom workflows (JSON); `run S W --flow NAME|FILE`, also `export`, `batch run`
 pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
@@ -440,6 +441,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `displacements` gives D only for diffusive motion; keep that and the notes.
 - GUI document `gui/documents/trajectory.py` (owns a 3D view: dispose it): tests wait for `analysis`, read
   the plots, `table`, `notes`, and call `advance()`.
+
+## Interfaces (`core/structure/interface.py`, M7 WP6)
+- Inputs are slabs or layers (`is_slab`), never bulk crystals; numpy, scipy and spglib only, no pymatgen.
+- `find_matches` keeps one of each set of equivalent cells (`_fold`: twists modulo the slabs' symmetry). Tests compare
+  it with a plain search: keep that test when changing it.
+- pymatgen's `StructureMatcher` cannot tell fcc from faulted stackings: compare distances instead.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

@@ -162,7 +162,8 @@ pwgui-gui            # or: python -m pwgui.gui
   ships family metadata only.
 - **Build** makes structures: a crystal from its space group and asymmetric unit, supercells
   and standard cells, surface slabs with every termination, adsorbates on top, bridge and hollow
-  sites, and vacancies or substitutions. Each dialog previews the result in 3D, and the result
+  sites, vacancies or substitutions, and interfaces of two slabs or layers in a common cell with little
+  strain. Each dialog previews the result in 3D, and the result
   opens as a new structure (in a project, as a child of the one it came from).
 - **Build → Search Structure Databases** asks Materials Project, Alexandria, COD and OQMD
   (OPTIMADE) by elements, formula, number of sites or space group, with a periodic-table picker.

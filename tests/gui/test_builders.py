@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
-from ase.build import bulk
+from ase.build import bulk, graphene
 from PySide6.QtWidgets import QDialog
 
+from pwgui.core.project.store import Project
+from pwgui.core.structure.io import write_structure
 from pwgui.core.structure.model import Structure
 from pwgui.gui.dialogs.builders import (
     AdsorbateDialog,
     CrystalDialog,
     DefectDialog,
+    InterfaceDialog,
     SlabDialog,
     SupercellDialog,
 )
@@ -257,12 +260,75 @@ def test_cancelled_builder_opens_nothing(window, monkeypatch) -> None:
     assert window.documents.count() == count
 
 
-def test_interface_is_planned_for_m7(window) -> None:
-    [interface] = [
-        a for a in window.findChildren(type(window.act_import)) if a.text() == "&Interface…"
-    ]
-    assert not interface.isEnabled()
-    assert interface.toolTip().startswith("Planned for M7")
+def sheet(a: float, label: str) -> Structure:
+    return Structure.from_ase(graphene(a=a, vacuum=8.0), label=label)
+
+
+def test_interface_dialog(make, tmp_path, monkeypatch) -> None:
+    low, high = sheet(2.50, "BN"), sheet(2.46, "C")
+    d = make(InterfaceDialog, low, [("C", high), ("BN", low)])
+    assert d.film_structure() is high
+    assert codes(d) == ["interface.contact"]
+    assert d.structure().nat == 4
+    count = len(d.matches())
+    assert d.match_list.count() == count > 1
+    d.select_match(1)
+    assert d.structure().nat == d.matches()[1].nat
+    d.distance.setValue(3.3)
+    d.shift[0].setValue(0.5)
+    d.refresh()
+    assert codes(d) == []
+    assert d.match_list.currentRow() == 1  # the choice stays while the search is the same
+    d.max_strain.setValue(0.1)
+    d.max_area.setValue(20)
+    d.refresh()
+    assert codes(d) == ["interface.no_match"]
+    assert visible_issue(d, "match").startswith("Error: No common cell")
+    assert not d.build_button.isEnabled()
+    d.max_strain.setValue(3)
+    d.superlattice.setChecked(True)
+    d.refresh()
+    assert not d.vacuum.isEnabled()
+    assert d.structure().cell[2, 2] == pytest.approx(6.6)
+    path = tmp_path / "film.cif"
+    write_structure(sheet(2.47, "strained C"), path)
+    monkeypatch.setattr(d, "ask_file", lambda: str(path))
+    d.file_button.click()
+    assert d.film_structure().cell[0, 0] == pytest.approx(2.47, abs=1e-4)
+    assert d.structure() is not None
+
+
+def test_interface_dialog_without_a_film(make) -> None:
+    d = make(InterfaceDialog, sheet(2.46, "C"))
+    assert codes(d) == ["interface.film"]
+    d = make(InterfaceDialog, PT, [("C", sheet(2.46, "C"))])
+    assert codes(d) == ["interface.not_slab"]
+    assert visible_issue(d, "substrate").startswith("Error:")
+
+
+def test_interface_from_the_menu(window, monkeypatch, tmp_path) -> None:
+    project = Project.create(tmp_path / "i.pwgui")
+    low, high = sheet(2.50, "BN"), sheet(2.46, "C")
+    project.add_structure(high)  # known to the project only
+    window.project = project
+    window.open_structure(PT, "test")
+    window.open_structure(low, "test")
+    offered = []
+
+    def run(dialog) -> int:
+        offered.extend(dialog.film.itemText(i) for i in range(dialog.film.count()))
+        dialog.film.setCurrentIndex(dialog.film.findText("C"))
+        dialog._accept()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(InterfaceDialog, "exec", run)
+    window.build_actions["interface"].trigger()
+    assert offered == ["BN", "C"]  # not the bulk crystal
+    built = window.current_structure().structure
+    assert built.label == "C on BN"
+    records = {r.id: r for r in project.list_structures()}
+    assert records[built.id].parent_id == low.id
+    assert built.provenance["params"]["film"] == high.id
 
 
 def test_build_is_the_default_button(make) -> None:

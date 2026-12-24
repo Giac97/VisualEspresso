@@ -11,6 +11,7 @@ errors; after ``exec()`` the result is :attr:`BuilderDialog.built`.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -40,7 +43,8 @@ from PySide6.QtWidgets import (
 )
 
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue
-from pwgui.core.structure import build, sites, surface
+from pwgui.core.structure import build, interface, sites, surface
+from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
 from pwgui.gui.viewer3d.structure_view import StructureView
@@ -644,6 +648,154 @@ class SlabDialog(BuilderDialog):
         return text
 
 
+# =========================================================================== interfaces
+class InterfaceDialog(BuilderDialog):
+    """Another slab or layer on top of this one, in a cell that fits both."""
+
+    def __init__(
+        self,
+        structure: Structure,
+        films: Sequence[tuple[str, Structure]] = (),
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("Interface", parent)
+        self.substrate = structure
+        self._matches: list[interface.Match] = []
+        self._key: tuple[Any, ...] | None = None
+        name = QLabel(structure.label or structure.formula)
+        name.setWordWrap(True)
+        self.field("Substrate", name, "substrate", "The structure the dialog was opened for.")
+        chooser = QWidget()
+        row = QHBoxLayout(chooser)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.film = QComboBox()
+        self.film.setAccessibleName("Film")
+        self.film.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        for label, film in films:
+            self.film.addItem(label, film)
+        self.file_button = QPushButton("File…")
+        self.file_button.setAutoDefault(False)
+        self.file_button.clicked.connect(self._open_film)
+        row.addWidget(self.film, 1)
+        row.addWidget(self.file_button)
+        self.field("Film", chooser, "film", "The slab or layer that goes on top.")
+        self.flip = QCheckBox("Turn the film upside down")
+        self.field("", self.flip)
+        self.max_area = _dspin(1.0, 600.0, interface.DEFAULT_MAX_AREA, 0, " Å²")
+        self.field("Largest area", self.max_area, "max_area", "Of the common surface cell.")
+        self.max_strain = _dspin(0.01, 15.0, 100 * interface.DEFAULT_MAX_STRAIN, 2, " %")
+        self.field("Largest strain", self.max_strain, "max_strain", "In any direction.")
+        self.match_list = QListWidget()
+        self.match_list.setAccessibleName("Common cells")
+        self.match_list.setMinimumHeight(130)
+        self.match_list.currentRowChanged.connect(self.changed)
+        self.field("Common cell", self.match_list, "match")
+        self.strained = QComboBox()
+        for label, value in (("Film", "film"), ("Substrate", "substrate"), ("Both, half", "both")):
+            self.strained.addItem(label, value)
+        self.field("Strained", self.strained, None, "Which lattice adapts to the common cell.")
+        self.distance = _dspin(0.0, 10.0, 0.0, 2, " Å")
+        self.distance.setSpecialValueText("Automatic (covalent contact)")
+        self.field("Distance", self.distance, "distance", "Between the facing layers.")
+        shift = QWidget()
+        row = QHBoxLayout(shift)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.shift = [_dspin(-1.0, 1.0, 0.0, 3), _dspin(-1.0, 1.0, 0.0, 3)]
+        for box, axis in zip(self.shift, "ab", strict=True):
+            box.setSingleStep(0.05)
+            box.setAccessibleName(f"Shift along {axis}")
+            row.addWidget(box)
+        self.field("Shift film", shift, None, "In fractions of the substrate's a and b.")
+        self.vacuum = _dspin(0.0, 100.0, surface.DEFAULT_VACUUM, 2, " Å")
+        self.field("Vacuum", self.vacuum, "vacuum")
+        self.superlattice = QCheckBox("Superlattice: no vacuum, the slabs alternate")
+        self.superlattice.toggled.connect(self.vacuum.setDisabled)
+        self.field("", self.superlattice)
+        self.watch(
+            self.film, self.flip, self.max_area, self.max_strain, self.strained, self.distance,
+            *self.shift, self.vacuum, self.superlattice,
+        )  # fmt: skip
+        self.resize(1050, 760)
+        self.refresh()
+
+    def film_structure(self) -> Structure | None:
+        film = self.film.currentData()
+        return film if isinstance(film, Structure) else None
+
+    def ask_file(self) -> str:
+        """A structure file for the film (tests patch this)."""
+        path, _ = QFileDialog.getOpenFileName(self, "Film")
+        return path
+
+    def _open_film(self) -> None:
+        path = self.ask_file()
+        if not path:
+            return
+        try:
+            film = read_structure(path)
+        except (PwguiError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot read the film", str(exc))
+            return
+        self.film.addItem(film.label or film.formula, film)
+        self.film.setCurrentIndex(self.film.count() - 1)
+        self.refresh()
+
+    def matches(self) -> list[interface.Match]:
+        return list(self._matches)
+
+    def select_match(self, index: int) -> None:
+        self.match_list.setCurrentRow(index)
+        self.refresh()
+
+    def spec(self) -> interface.InterfaceSpec:
+        return interface.InterfaceSpec(
+            match=max(self.match_list.currentRow(), 0),
+            max_area=self.max_area.value(),
+            max_strain=self.max_strain.value() / 100,
+            strained=self.strained.currentData(),
+            distance=self.distance.value() or None,
+            shift=(self.shift[0].value(), self.shift[1].value()),
+            flip=self.flip.isChecked(),
+            vacuum=self.vacuum.value(),
+            superlattice=self.superlattice.isChecked(),
+        )
+
+    def _fill_matches(self) -> None:
+        self.match_list.blockSignals(True)
+        self.match_list.clear()
+        self.match_list.addItems([f"{m.index + 1}. {m.description}" for m in self._matches])
+        for row, match in enumerate(self._matches):
+            self.match_list.item(row).setToolTip(match.description)
+        self.match_list.setCurrentRow(0 if self._matches else -1)
+        self.match_list.blockSignals(False)
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        film = self.film_structure()
+        if film is None:
+            text = "Open the slab that goes on top, or choose its file."
+            return [Issue("error", "interface.film", text, "film")], None
+        spec = self.spec()
+        issues = interface.spec_issues(self.substrate, film, spec)
+        if any(i.level == "error" for i in issues):
+            self._key, self._matches = None, []
+            self._fill_matches()
+            return issues, None
+        key = (film.id, spec.max_area, spec.max_strain, spec.flip)
+        if key != self._key:
+            self._key = key
+            self._matches = interface.find_matches(
+                self.substrate, film, spec.max_area, spec.max_strain, spec.flip
+            )
+            self._fill_matches()
+            spec = self.spec()
+        issues = interface.interface_issues(self.substrate, film, spec, self._matches)
+        if any(i.level == "error" for i in issues):
+            return issues, None
+        return issues, interface.build_interface(self.substrate, film, spec, self._matches)
+
+
 # =========================================================================== adsorbates
 class AdsorbateDialog(BuilderDialog):
     """An atom or molecule on a site of a slab's top or bottom surface."""
@@ -859,6 +1011,7 @@ __all__ = [
     "BuilderDialog",
     "CrystalDialog",
     "DefectDialog",
+    "InterfaceDialog",
     "MoleculeDialog",
     "SlabDialog",
     "SupercellDialog",

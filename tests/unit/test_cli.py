@@ -880,6 +880,32 @@ def test_build_slab(capsys, tmp_path) -> None:
     assert "terminations" in err
 
 
+def test_build_interface(capsys, tmp_path) -> None:
+    from ase.build import graphene
+
+    from pwgui.core.structure.io import read_structure, write_structure
+    from pwgui.core.structure.model import Structure
+
+    low, high, out_path = (tmp_path / n for n in ("bn.xyz", "c.xyz", "out.cif"))
+    write_structure(Structure.from_ase(graphene(a=2.50, vacuum=8)), low)
+    write_structure(Structure.from_ase(graphene(a=2.46, vacuum=8)), high)
+    base = ("build", "interface", str(low), str(out_path), "--film", str(high))
+    code, out, _ = run(capsys, *base, "--list")
+    assert code == 0
+    assert out.splitlines()[0].startswith("1  4 atoms, twist 0.0°, strain +1.63/+1.63 %, 5.4 Å²")
+    assert not out_path.exists()
+    code, out, err = run(capsys, *base, "--match", "2", "--distance", "3.3", "--shift", "1/3,0")
+    assert (code, err) == (0, "")
+    assert " on " in out
+    assert read_structure(out_path).nat > 4
+    code, _, err = run(capsys, *base, "--max-strain", "0.01", "--max-area", "20", "--list")
+    assert code == 1
+    assert "No common cell" in err
+    code, _, err = run(capsys, *base, "--shift", "1")
+    assert code != 0
+    assert "two numbers" in err
+
+
 def test_build_adsorbate_and_defects(capsys, tmp_path) -> None:
     pytest.importorskip("pymatgen")
     from ase.build import bulk

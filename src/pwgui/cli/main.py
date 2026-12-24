@@ -933,6 +933,28 @@ def build_parser() -> argparse.ArgumentParser:
     bads.add_argument("--height", type=float, help="Å above the surface (default: bond length)")
     bads.add_argument("--rotation", type=float, default=0.0, help="degrees about the normal")
     bads.add_argument("--list", action="store_true", help="list the adsorption sites")
+    bint = bsub.add_parser(
+        "interface",
+        parents=[from_file, built],
+        help="stack a slab or layer (--film) on another one in a cell that fits both",
+    )
+    bint.add_argument("--film", type=Path, required=True, help="the slab that goes on top")
+    bint.add_argument("--match", type=int, default=1, help="which cell, from 1 (see --list)")
+    bint.add_argument("--list", action="store_true", help="list the common cells, write nothing")
+    bint.add_argument("--max-area", type=float, default=150.0, help="of the cell, Å² (150)")
+    bint.add_argument("--max-strain", type=float, default=3.0, help="of the film, %% (3)")
+    bint.add_argument(
+        "--strained", choices=["film", "substrate", "both"], default="film", help="what adapts"
+    )
+    bint.add_argument(
+        "--distance", type=float, help="Å between the slabs (default: atoms in covalent contact)"
+    )
+    bint.add_argument(
+        "--shift", default="0,0", help="move the film, in fractions of the substrate's vectors"
+    )
+    bint.add_argument("--flip", action="store_true", help="turn the film upside down")
+    bint.add_argument("--vacuum", type=float, default=15.0, help="vacuum in Å (default 15)")
+    bint.add_argument("--superlattice", action="store_true", help="no vacuum: the slabs alternate")
     for name, text in [
         ("primitive", "the standardized primitive cell"),
         ("conventional", "the standardized conventional cell"),
@@ -1121,6 +1143,39 @@ def _cmd_build(args: argparse.Namespace) -> int:
             result = surface.build_slab(parent, slab_spec) if ok else None
         elif args.action in ("vacancy", "substitute", "adsorbate"):
             return _build_site(args, parent)
+        elif args.action == "interface":
+            from pwgui.core.structure import interface
+
+            film = read_structure(args.film)
+            shift = _numbers(args.shift, "--shift")
+            if len(shift) != 2:
+                raise PwguiError(f"--shift {args.shift!r}: give two numbers, e.g. 1/3,2/3.")
+            join = interface.InterfaceSpec(
+                args.match - 1,
+                args.max_area,
+                args.max_strain / 100,
+                args.strained,
+                args.distance,
+                (shift[0], shift[1]),
+                args.flip,
+                args.vacuum,
+                args.superlattice,
+            )
+            issues = interface.spec_issues(parent, film, join)
+            ok = not any(i.level == "error" for i in issues)
+            matches = (
+                interface.find_matches(parent, film, join.max_area, join.max_strain, join.flip)
+                if ok
+                else []
+            )
+            if ok and args.list and matches:
+                for m in matches:
+                    print(f"{m.index + 1}  {m.description}")
+                return 0
+            if ok:
+                issues = interface.interface_issues(parent, film, join, matches)
+                ok = not any(i.level == "error" for i in issues)
+            result = interface.build_interface(parent, film, join, matches) if ok else None
         elif args.action == "supercell":
             matrix = _numbers(args.matrix, "--matrix")
             issues = b.supercell_issues(parent, matrix)
@@ -1137,7 +1192,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         return 1
     if args.label:
         result = dataclasses.replace(result, label=args.label)
-    elif parent is not None and parent.label and args.action != "slab":
+    elif parent is not None and parent.label and args.action not in ("slab", "interface"):
         result = dataclasses.replace(result, label=parent.label)
     write_structure(result, args.output)
     print(

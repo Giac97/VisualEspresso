@@ -112,6 +112,7 @@ def test_shortcuts_are_unique(window) -> None:
 
 
 def test_planned_actions_say_when(window) -> None:
+    window._planned("Something", "M9")
     planned = [
         a
         for a in window.findChildren(type(window.act_import))
