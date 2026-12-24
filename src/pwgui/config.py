@@ -37,12 +37,13 @@ import shutil
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import platformdirs
 
-from pwgui.core.codes.registry import CODES, Code, CodeError, code_of
+from pwgui.core.codes.registry import CODES, PROGRAMS, Code, CodeError, code_of, file_name
 from pwgui.core.remote.profiles import ClusterProfile
 from pwgui.errors import ConfigError
 
@@ -184,7 +185,7 @@ def _code_keys(c: Code) -> list[_Key]:
     """``[codes.<name>]``: together, since a TOML table can appear only once."""
     keys = [
         _Key(f"codes.{c.name}", "bin_dir", c.config_attr,
-             f"Directory with {c.title} ({', '.join(c.executables)}). Empty: QE's "
+             f"Directory with {c.title} ({', '.join(map(file_name, c.executables))}). Empty: QE's "
              "directory, then PATH.",
              _opt_path, lambda v: str(v or ""), _t_opt_path, lambda v: str(v or "")),
     ]  # fmt: skip
@@ -247,6 +248,7 @@ class Config:
     bader_bin_dir: Path | None = None
     boltztrap2_bin_dir: Path | None = None
     yambo_bin_dir: Path | None = None
+    environ_bin_dir: Path | None = None  # its pw.x is built with Environ
     #: launchers of codes with an MPI library of their own (Code.own_mpi)
     yambo_mpirun: str | None = None
     #: remote clusters, by name (M4); stored as ``[clusters.<name>]`` tables
@@ -402,20 +404,22 @@ class Config:
     def find_executable(self, name: str = "pw.x") -> Path | None:
         """Where ``name`` is. A QE program: ``qe.bin_dir/name`` when it is set (authoritative,
         no PATH fallback), else PATH. Another code's program: ``codes.<code>.bin_dir`` when it
-        is set (authoritative), else QE's directory, then PATH."""
+        is set (authoritative), else QE's directory, then PATH. A program that is another build
+        of a file found there (``Program.build_mark``) counts only if it is that build."""
+        file, mark = file_name(name), PROGRAMS[name].build_mark if name in PROGRAMS else b""
         try:
             code = code_of(name).name
         except CodeError:
             code = "qe"
         own = self.bin_dir(code)
         if own is not None:
-            return _executable(own / name)
+            return _executable(own / file)
         if code != "qe" and self.qe_bin_dir is not None:
-            found_in_qe = _executable(self.qe_bin_dir / name)
-            if found_in_qe is not None:
+            found_in_qe = _executable(self.qe_bin_dir / file)
+            if found_in_qe is not None and _is_build(found_in_qe, mark):
                 return found_in_qe
-        found = shutil.which(name)
-        return Path(found) if found else None
+        found = shutil.which(file)
+        return Path(found) if found and _is_build(Path(found), mark) else None
 
     def launcher_for(self, executable: str) -> tuple[str, ...] | None:
         """``(mpirun, *args)`` for a step's program; None: run it serially. A code with an MPI
@@ -443,6 +447,21 @@ class Config:
                 "mpirun matching your QE build, or leave it empty to run serially."
             )
         return [resolved, *self.mpirun_args]
+
+
+@lru_cache(maxsize=32)
+def _contains(path: Path, mark: bytes, _mtime: int, _size: int) -> bool:
+    return mark in path.read_bytes()
+
+
+def _is_build(path: Path, mark: bytes) -> bool:
+    if not mark:
+        return True
+    try:
+        stat = path.stat()
+        return _contains(path, mark, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return False
 
 
 def _executable(path: Path) -> Path | None:

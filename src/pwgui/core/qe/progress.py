@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from pwgui.core.codes.registry import PW_PROGRAMS
 from pwgui.core.qe.neb import NebOutParser
 from pwgui.core.qe.phonon import PhOutParser
 
@@ -462,7 +463,7 @@ class LanczosParser(StepParser):
 def step_parser(program: str, step_dir: Path | None = None) -> StepParser | None:
     """The parser for a program's output; None for programs that finish in seconds.
     ``step_dir`` holds the step's input, which names totals that the output leaves out."""
-    if program == "pw.x":
+    if program in PW_PROGRAMS:
         return KPointParser()
     if program == "ph.x":
         return PhononParser(_input_value(step_dir, "ph.in", "tr2_ph"))

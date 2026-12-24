@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from pwgui.core.workflow.model import PROGRAMS
 from pwgui.errors import PwguiError
 
 if TYPE_CHECKING:
@@ -228,6 +229,8 @@ def candidates(project: Project) -> list[Candidate]:
     out = []
     for rec in project.list_calculations():
         if rec.status != "finished" or rec.energy_ev is None:
+            continue
+        if rec.program == PROGRAMS["environ"]:  # an energy in a solvent, or with its corrections
             continue
         comp = _composition(project, rec)
         formula = "".join(f"{el}{n if n > 1 else ''}" for el, n in sorted(comp.items()))

@@ -32,6 +32,7 @@ from typing import Literal
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from pwgui.config import Config, default_runs_dir
+from pwgui.core.codes.registry import PW_PROGRAMS
 from pwgui.core.qe.progress import (
     StepParser,
     StepProgress,
@@ -287,7 +288,7 @@ def _tail_steps(job: Job, local: WorkflowJob, steps: Sequence[StepInfo], final: 
     for step in steps:
         if step.name in job.tail_done or step.started is None:
             continue
-        pw = step.program == "pw.x"
+        pw = step.program in PW_PROGRAMS
         if job.tail_step != step.name:
             job.tail_step = step.name
             tail.lines.append(step_header(step.name, step.program))

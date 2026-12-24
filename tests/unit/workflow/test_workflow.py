@@ -292,6 +292,7 @@ def test_unavailable_properties(lib) -> None:
         "gw",
         "bse",
         "mobility",
+        "solvation",  # a bulk crystal
     }
     assert set(unavailable_properties(calc_for(lib, spin="collinear"))) == {
         "hubbard_u",
@@ -303,6 +304,7 @@ def test_unavailable_properties(lib) -> None:
         "bse",
         "mobility",
         "superconductivity",  # spin
+        "solvation",
     }
     noncollinear = unavailable_properties(calc_for(lib, spin="noncollinear"))
     assert set(noncollinear) == {
@@ -316,6 +318,7 @@ def test_unavailable_properties(lib) -> None:
         "gw",
         "bse",
         "mobility",  # smearing
+        "solvation",
     }
     moments = {"starting_magnetization": {"Si": 0.3}}
     magnet = unavailable_properties(calc_for(lib, spin="noncollinear", per_kind=moments))
@@ -334,6 +337,7 @@ def test_unavailable_properties(lib) -> None:
         "bse",
         "mobility",
         "superconductivity",
+        "solvation",
     }
     md = unavailable_properties(calc_for(lib, calculation="md"))
     assert set(md) == set(PROPERTIES)
@@ -407,7 +411,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
     from pwgui.config import Config
     from pwgui.core.workflow.recipes import properties_missing_programs
 
-    assert properties_missing_programs(Config(qe_bin_dir=fake_qe)) == {}
+    assert properties_missing_programs(Config(qe_bin_dir=fake_qe, environ_bin_dir=fake_qe)) == {}
     partial = tmp_path / "bin"
     partial.mkdir()
     monkeypatch.setenv("PATH", str(partial))  # btp2 or bader may be installed here
@@ -421,6 +425,7 @@ def test_properties_missing_programs(fake_qe, tmp_path, monkeypatch) -> None:
         "bse",
         "mobility",
         "superconductivity",
+        "solvation",
     }  # fmt: skip
     assert missing["hubbard_u"].startswith("hp.x not found in")
     assert "Quantum ESPRESSO" in missing["hubbard_u"]

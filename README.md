@@ -18,7 +18,7 @@ ready-to-run input decks for use on other machines.
 >   diagrams;
 > - Hubbard U, Wannier90, optical spectra, TDDFT, Bader charges, BoltzTraP2 transport and
 >   Yambo G₀W₀ gaps and absorption with excitons (BSE), phonon-limited mobilities and
->   superconductivity (EPW);
+>   superconductivity (EPW), molecules and slabs in an implicit solvent (Environ);
 > - Slurm clusters over SSH (code written and tested against fakes).
 >
 > The GUI covers import, database search, builders, measuring and editing in 3D, calculation setup,
@@ -114,6 +114,7 @@ structure), each step in its own directory. More properties use other programs:
 | `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
 | `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |
 | `superconductivity` | coupling λ, α²F, T<sub>c</sub>, isotropic or anisotropic gap | `ph.x`, `epw.x` | nonmagnetic metals; μ* is a setting; PAW and ultrasoft files need `ecutrho` = 4 × `ecutwfc`; compare meshes |
+| `solvation` | solvation energy, work function in the solvent, potential of zero charge | a second `pw.x` built with [Environ](https://environ.readthedocs.io) (`codes.environ.bin_dir`) | molecules in a cubic box, neutral slabs |
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
 Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or

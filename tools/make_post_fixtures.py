@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from ase import Atoms
-from ase.build import bulk, diamond111
+from ase.build import bulk, diamond111, fcc111
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_pw_out_fixtures import FE, SI, check_private
@@ -63,6 +63,7 @@ SI_LDA = "Si.pz-vbc.UPF"
 ALUMINIUM = "Al.pbe-n-kjpaw_psl.1.0.0.UPF"
 OXYGEN_NC = "O.pbe-dojo04-standard.upf"
 HYDROGEN = "H.pbe-dojo04-standard.upf"
+HYDROGEN_PAW = "H.pbe-kjpaw_psl.1.0.0.UPF"
 CARBON = "C_ONCV_PBE-1.2.upf"
 SODIUM = "Na.pbe-spn-kjpaw_psl.1.0.0.UPF"
 #: files kept from each step directory (glob patterns)
@@ -120,7 +121,10 @@ KEEP = (
     "pwgui.imag_aniso_gap0_*",
 )
 #: steps whose XML is kept
-KEEP_XML = ("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands")
+KEEP_XML = (
+    *("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands"),
+    *("solvvac", "solvent"),
+)
 
 
 def with_parameters(workflow: Workflow, step: str, namelist: str, values: Mapping[str, Any]):
@@ -447,6 +451,34 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         pseudos = {"O": lib.get(OXYGEN_NC), "H": lib.get(HYDROGEN)}
         return plan_workflow(build_pw(s, pseudos, options), ["vibrations"], name="H2O")
 
+    def h2o_solvation() -> Workflow:
+        # water in a dielectric, soft spheres (needs --environ); far from converged
+        d, z = 0.7618589582, 0.6068657984
+        atoms = Atoms("OHH", [[0, 0, 0], [0, d, z], [0, -d, z]], cell=[8.0, 8.0, 8.0])
+        atoms.center()
+        s = Structure.from_ase(atoms, label="H2O")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kpoints=KGamma(),
+            overrides={"system": {"ecutwfc": 30.0, "ecutrho": 240.0}},
+        )
+        pseudos = {"O": lib.get(OXYGEN), "H": lib.get(HYDROGEN_PAW)}
+        return plan_workflow(build_pw(s, pseudos, options), ["solvation"], name="H2O in water")
+
+    def al_solvation() -> Workflow:
+        # Al(111) in water, cavity from the density: the work function and the zero-charge potential
+        atoms = fcc111("Al", (1, 1, 3), a=4.05, vacuum=7.5)
+        atoms.pbc = (True, True, False)
+        options = CalcOptions(
+            precision="low",
+            kspacing=0.45,
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 160.0}},
+        )
+        s = Structure.from_ase(atoms, label="Al(111)")
+        calc = build_pw(s, {"Al": lib.get(ALUMINIUM)}, options)
+        return plan_workflow(calc, ["solvation"], name="Al(111) in water")
+
     def h3_neb() -> Workflow:
         # H + H2 -> H2 + H on a line; the ends are relaxed (at these settings), so the deck can
         # hold neb.x's input. The far atom sits between the molecule and its periodic image.
@@ -477,6 +509,8 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
     return {
         "h3-neb": h3_neb,
         "h2o-vibrations": h2o_vibrations,
+        "h2o-solvation": h2o_solvation,
+        "al-solvation": al_solvation,
         "si-phonons": si_phonons,
         "si-mobility": si_mobility,
         "al-supercond": al_supercond,
@@ -590,6 +624,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pseudo_dir", type=Path)
     parser.add_argument("--mpirun", help="MPI launcher; default: serial")
+    parser.add_argument(
+        "--environ", type=Path, help="directory of a pw.x built with Environ (*-solvation)"
+    )
     parser.add_argument("--yambo", type=Path, help="Yambo's bin directory (si-gw)")
     parser.add_argument("--np", type=int, default=2)
     parser.add_argument("--out", type=Path, default=ROOT / "tests" / "data" / "qe" / "post")
@@ -601,7 +638,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     lib = PseudoLibrary([args.pseudo_dir])
     lib.refresh()
-    cfg = Config(qe_bin_dir=Path(pw).parent, mpirun=args.mpirun, yambo_bin_dir=args.yambo)
+    cfg = Config(
+        qe_bin_dir=Path(pw).parent,
+        mpirun=args.mpirun,
+        yambo_bin_dir=args.yambo,
+        environ_bin_dir=args.environ,
+    )
     spec = RunSpec(nprocs=args.np if args.mpirun else 1)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, make in cases(lib).items():

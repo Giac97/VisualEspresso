@@ -79,6 +79,7 @@ Property = Literal[
     "bse",
     "mobility",
     "superconductivity",
+    "solvation",
 ]
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
@@ -275,6 +276,15 @@ class PostOptions:
     supercond_fine_qspacing: float = 0.3
     supercond_smearing_ev: float = 0.1  # of the electrons at the Fermi level
     supercond_window_ev: float = 0.4  # states this close to the Fermi level couple
+    #: implicit solvent (core.qe.environ, Environ): the cavity from the density (SCCS) or from soft
+    #: spheres on the atoms (SSCS); "auto" takes them for molecules, the density for slabs
+    solvent_model: str = "auto"  # or "sccs", "sscs"
+    solvent_permittivity: float = 78.3  # static; water
+    #: cavity terms (dyn/cm and GPa); None: fitted to molecules in water, and none for slabs and
+    #: other solvents
+    solvent_surface_tension: float | None = None
+    solvent_pressure: float | None = None
+    solvent_relax: bool = False  # relax the atoms, in vacuum and in the solvent
     #: Expert: Wannier90 keywords that replace PWGui's (``{"num_iter": 500}``)
     wannier_win: Mapping[str, Any] = field(default_factory=dict)
 

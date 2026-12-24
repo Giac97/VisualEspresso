@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pwgui.config import Config
+from pwgui.core.codes.registry import code_of
 from pwgui.core.codes.registry import program as program_rules
 from pwgui.core.qe.progress import StepProgress, TimeLeft, read_progress, time_left_text
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
@@ -45,6 +46,7 @@ from pwgui.core.run.jobfile import (
     host_name,
     now,
     process_alive,
+    tail_text,
     write_job,
 )
 from pwgui.core.run.local import (
@@ -451,7 +453,7 @@ class WorkflowJob(LocalJob):
 STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
 #: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF, relaxation and variant
 #: runs; a bands or nscf XML has no total energy and says it did not converge)
-_RESULT_KINDS = frozenset({"pw", "scf", "variant", "final"})
+_RESULT_KINDS = frozenset({"pw", "scf", "variant", "final", "environ"})
 
 
 @dataclass(frozen=True)
@@ -669,6 +671,8 @@ def supervise_workflow(
             if rendered.recovers is not None:
                 phonon.clear_restart_files(stepdir / rendered.recovers)
             (stepdir / step.input_name).write_text(rendered.text)
+            for filename, content in rendered.files:
+                (stepdir / filename).write_text(content)
             if rendered.kpath is not None:
                 (stepdir / KPATH_FILE).write_text(json.dumps(rendered.kpath.to_dict()) + "\n")
         except (OSError, PwguiError) as exc:
@@ -718,6 +722,13 @@ def supervise_workflow(
             ):
                 state = "failed"
                 entry["error"] = "The SCF did not converge."
+            rules = program_rules(step.program)
+            printed = tail_text(stepdir / step.output_name)
+            if rules.build_mark and "JOB DONE" in printed and str(rules.done_marker) not in printed:
+                entry["error"] = (
+                    f"This {rules.file_name} was built without {code_of(step.program).title} and "
+                    "ignored its input."
+                )
         entry.update(state=state, returncode=returncode, finished=now())
         if stopped is not None:
             stop = stopped

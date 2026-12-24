@@ -101,6 +101,7 @@ from pwgui.core.workflow.neb_data import NebData
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
 from pwgui.core.workflow.phonon_data import PhononData, load_phonons
 from pwgui.core.workflow.revise import RetryPlan
+from pwgui.core.workflow.solvation_data import SolvationData, load_solvation
 from pwgui.core.workflow.studies import (
     ConvergenceData,
     ElasticData,
@@ -143,6 +144,7 @@ from pwgui.gui.documents.optics import OpticsDocument
 from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
 from pwgui.gui.documents.phonons import PhononDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
+from pwgui.gui.documents.solvation import SolvationDocument
 from pwgui.gui.documents.structure import StructureDocument
 from pwgui.gui.documents.study import (
     STUDY_DOCUMENTS,
@@ -562,6 +564,12 @@ class MainWindow(QMainWindow):
             tip="Absorption spectrum, excitons and binding energy (Yambo) of the workflow "
             "selected in the project tree or monitored",
         )
+        self.act_solvation_results = self._action(
+            "Implicit S&olvation (Environ)",
+            self.show_solvation,
+            tip="Solvation energy and work function in the solvent of the workflow selected in "
+            "the project tree or monitored",
+        )
         self.act_vibration_results = self._action(
             "Molecular &Vibrations",
             self.show_vibrations,
@@ -662,6 +670,7 @@ class MainWindow(QMainWindow):
             ("Absorption with E&xcitons (BSE)…", ("bse",)),
             ("Carrier &Mobility (EPW)…", ("mobility",)),
             ("&Superconductivity (EPW)…", ("superconductivity",)),
+            ("Implicit Sol&vation (Environ)…", ("solvation",)),
         ]:
             action = workflows.addAction(text)
             action.setToolTip("Set up an SCF with this property ticked under Properties")
@@ -695,10 +704,6 @@ class MainWindow(QMainWindow):
             "The minimum-energy path between this structure and another one, and its barrier"
         )
         self.act_neb.triggered.connect(partial(self.new_calculation, calculation_type="neb"))
-        for text, ms in [
-            ("Implicit Solvation (Environ)", "M6"),
-        ]:
-            workflows.addAction(self._planned(text, ms))
 
         analysis = menu("&Analysis")
         analysis.addActions([self.act_band_structure, self.act_dos, self.act_volumetric])
@@ -718,6 +723,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_bse_results)
         analysis.addAction(self.act_mobility_results)
         analysis.addAction(self.act_supercond_results)
+        analysis.addAction(self.act_solvation_results)
         analysis.addAction(self.act_phase_diagram)
         for text, ms in [
             ("&Trajectory", "M7"),
@@ -1464,6 +1470,46 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_vibrations(workdir), shown, failed, self)
+
+    def solvation_documents(self) -> list[SolvationDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), SolvationDocument)
+        ]
+
+    def show_solvation(self) -> None:
+        """Analysis → Implicit Solvation: of the workflow selected in the project tree (or a step
+        of it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with solvation (Environ) steps in the project tree, or show "
+                "its monitor.",
+                10000,
+            )
+            return
+        self.open_solvation(*target)
+
+    def open_solvation(self, workdir: Path, name: str) -> None:
+        """The solvation results of the workflow in ``workdir`` (read in the background)."""
+        for doc in self.solvation_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+
+        def shown(data: SolvationData) -> None:
+            if data.solvation_ev is None:
+                self.statusBar().showMessage(f"{name}: no solvation yet ({data.error})", 15000)
+                return
+            doc = SolvationDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Solvation: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_solvation(workdir), shown, failed, self)
 
     def phase_diagram_documents(self) -> list[PhaseDiagramDocument]:
         return [
@@ -3045,6 +3091,9 @@ class MainWindow(QMainWindow):
             return
         if info is not None and info.kind == "matdyn" and info.state == "done":
             self.open_phonons(job.workdir, job.name)
+            return
+        if info is not None and info.kind == "environ" and info.state == "done":
+            self.open_solvation(job.workdir, job.name)
             return
         if info is not None and info.name == "vib" and info.state == "done":
             self.open_vibrations(job.workdir, job.name)

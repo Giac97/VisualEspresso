@@ -25,6 +25,8 @@ share it: DOS and PDOS read one ``nscf``, and every property reads one SCF. Afte
 - ``phonons``: SCF → ``ph.x`` on a q-mesh → ``q2r.x`` → ``matdyn.x`` twice, for the dispersion
   and the DOS (M6 WP1, core.qe.phonon). The root converges tightly (``phonon_root``).
 - ``vibrations`` (molecules): SCF → ``ph.x`` at Γ (M6 WP3, core.qe.vibrations).
+- ``solvation`` (molecules, slabs): SCF → ``solvvac`` and ``solvent``, both with Environ's pw.x (M6
+  WP6, core.qe.environ).
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from pwgui.core.qe import bse, epw, gw, supercond, wannier
+from pwgui.core.qe import bse, environ, epw, gw, supercond, wannier
 from pwgui.core.qe.bader import bader_arguments, uses_all_electron, valence_electrons
 from pwgui.core.qe.hp import default_manifolds, hp_root
 from pwgui.core.qe.kpath import kpath_issues
@@ -242,6 +244,10 @@ def plan_workflow(
     if "vibrations" in wanted:
         scf_options = _pick(post_options, "phonon_tr2", "phonon_mixing")
         steps.append(Step("vib", "ph", scf, {**scf_options, "vibrations": True}))
+    if "solvation" in wanted:
+        options = _prefixed(post, "solvent_")
+        steps.append(Step("solvvac", "environ", scf, {**options, "vacuum": True}))
+        steps.append(Step("solvent", "environ", scf, options))
     return Workflow(label, calc, tuple(steps))
 
 
@@ -257,6 +263,8 @@ def plan_from_options(calc: PwCalculation, options: CalcOptions, name: str = "")
 
 def step_properties(step: Step) -> tuple[Property, ...]:
     """The properties a step serves: the nscf run serves DOS and PDOS, the root none."""
+    if step.kind == "environ":
+        return ("solvation",)
     if step.kind in ("bse", "excitons"):
         return ("bse",)
     if step.kind in ("a2f", "eliashberg") or step.options.get("superconductivity"):
@@ -352,6 +360,8 @@ def unavailable_properties(calc: PwCalculation) -> dict[Property, str]:
         out["superconductivity"] = blocked.message
     if (blocked := phonons_unsupported(calc, molecule=True)) is not None:
         out["vibrations"] = blocked.message
+    if (blocked := environ.unsupported(calc)) is not None:
+        out["solvation"] = blocked.message
     noncollinear = calc.get("system", "noncolin", False) is True
     if int(calc.get("system", "nspin", 1) or 1) != 2:
         out["spin_density"] = (
@@ -389,6 +399,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "bse": ("pw.x", "p2y", "yambo", "ypp"),
     "mobility": ("pw.x", "projwfc.x", "ph.x", "q2r.x", "matdyn.x", "epw.x"),
     "superconductivity": ("pw.x", "projwfc.x", "ph.x", "q2r.x", "matdyn.x", "epw.x"),
+    "solvation": ("pw.x", "pw-environ.x"),
 }
 
 
@@ -446,6 +457,10 @@ ALIASES: Mapping[str, Property] = {
     "vib": "vibrations",
     "ir": "vibrations",
     "infrared": "vibrations",
+    "environ": "solvation",
+    "solvent": "solvation",
+    "sccs": "solvation",
+    "sscs": "solvation",
 }
 
 

@@ -181,7 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
         "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only), "
         "bse (Yambo: absorption with excitons, after the same GW run), "
         "mobility (EPW: phonon-limited electron and hole mobilities of a semiconductor), "
-        "superconductivity (EPW: coupling, Tc and gap of a metal)",
+        "superconductivity (EPW: coupling, Tc and gap of a metal), "
+        "solvation (Environ: energy of a molecule or slab in an implicit solvent, work function)",
     )
     properties.add_argument(
         "--gw-kspacing",
@@ -416,6 +417,38 @@ def build_parser() -> argparse.ArgumentParser:
         default=30.0,
         metavar="EV",
         help="tddfpt, eels: top energy (30)",
+    )
+    properties.add_argument(
+        "--solvent-model",
+        choices=["auto", "sccs", "sscs"],
+        default="auto",
+        help="solvation: cavity from the density (sccs) or from soft spheres on the atoms (sscs, "
+        "automatic for molecules)",
+    )
+    properties.add_argument(
+        "--solvent-permittivity",
+        type=float,
+        default=78.3,
+        metavar="EPS",
+        help="solvation: static permittivity of the solvent (78.3, water)",
+    )
+    properties.add_argument(
+        "--solvent-surface-tension",
+        type=float,
+        metavar="G",
+        help="solvation: effective surface tension in dyn/cm (fitted to molecules in water; 0 for "
+        "slabs and other solvents)",
+    )
+    properties.add_argument(
+        "--solvent-pressure",
+        type=float,
+        metavar="GPA",
+        help="solvation: effective pressure in GPa (as the surface tension)",
+    )
+    properties.add_argument(
+        "--solvent-relax",
+        action="store_true",
+        help="solvation: relax the atoms in vacuum and in the solvent",
     )
     properties.add_argument(
         "--wannier-mode",
@@ -1590,6 +1623,11 @@ def _plan_workflow(args: argparse.Namespace, calc: PwCalculation) -> Workflow:
         eels_q=(args.eels_q[0], args.eels_q[1], args.eels_q[2]),
         tddfpt_itermax=args.tddfpt_iterations,
         tddfpt_wmax_ev=args.tddfpt_wmax,
+        solvent_model=args.solvent_model,
+        solvent_permittivity=args.solvent_permittivity,
+        solvent_surface_tension=args.solvent_surface_tension,
+        solvent_pressure=args.solvent_pressure,
+        solvent_relax=args.solvent_relax,
         optics_wmax_ev=args.optics_wmax,
         optics_smear_ev=args.optics_smear,
         wannier_mode="projections"
@@ -1738,6 +1776,8 @@ def _run_workflow(
         _print_phonons(job.workdir)
     if any(s.options.get("vibrations") for s in workflow.steps):
         _print_vibrations(job.workdir)
+    if any(s.kind == "environ" for s in workflow.steps):
+        _print_solvation(job.workdir)
     if any(s.kind == "gw" for s in workflow.steps):
         _print_gw(job.workdir)
     if any(s.kind == "mob" for s in workflow.steps):
@@ -1974,6 +2014,24 @@ def _print_vibrations(workdir: Path) -> None:
         print("  imaginary modes (negative): the structure is not at a minimum")
 
 
+def _print_solvation(workdir: Path) -> None:
+    from pwgui.core.workflow.solvation_data import (
+        load_solvation,
+        solvation_rows,
+        solvation_summary,
+    )
+
+    data = load_solvation(workdir)
+    if data.error:
+        print(f"Solvation: {data.error}", file=sys.stderr)
+        return
+    print(f"Solvation (Environ): {solvation_summary(data)}")
+    for what, value in solvation_rows(data):
+        print(f"  {what:<30} {value}")
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+
+
 def _print_convergence(workdir: Path) -> None:
     from pwgui.core.workflow.studies import load_convergence
 
@@ -2093,6 +2151,7 @@ def _follow_workflow(job: WorkflowJob, quiet: bool = False, poll_s: float = 0.2)
 
 
 def _print_steps(job: WorkflowJob) -> None:
+    from pwgui.core.codes.registry import PW_PROGRAMS
     from pwgui.core.qe.post_diagnose import diagnose_post
     from pwgui.core.run.retry import retry_lines
 
@@ -2109,7 +2168,7 @@ def _print_steps(job: WorkflowJob) -> None:
         if state == "running" and progress:
             detail = progress
         print(f"  {name:<10} {entry.get('program', ''):<10} {state:<11} {detail}".rstrip())
-        if result is not None and entry.get("program") != "pw.x":
+        if result is not None and entry.get("program") not in PW_PROGRAMS:
             for d in diagnose_post(result):
                 print(f"    {d.message} {d.suggestion}")
 

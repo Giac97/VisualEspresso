@@ -295,6 +295,11 @@ def suggested_fix(
                     options, post=dataclasses.replace(post, phonon_mixing=mixing)
                 )
                 notes.append(f"ph.x did not converge: mixing {mixing:g}.")
+        elif code == "environ.not_converged" and post.solvent_model != "sscs":
+            options = dataclasses.replace(
+                options, post=dataclasses.replace(post, solvent_model="sscs")
+            )
+            notes.append("The SCF in the solvent did not converge: a cavity of soft spheres.")
         elif code == "mobility.no_states":
             fine = round(post.mobility_fine_kspacing * 0.6, 4)
             options = dataclasses.replace(
@@ -449,6 +454,8 @@ def _same_input(a: RenderedStep, b: RenderedStep, resumable: bool = False) -> bo
     """Whether two rendered steps run alike. ``resumable``: apart from what a stopped run can take
     a new value for."""
     if a.step.kind != b.step.kind or a.step.arguments != b.step.arguments:
+        return False
+    if a.files != b.files:
         return False
     if a.copy_files != b.copy_files or a.links != b.links or a.copy_from != b.copy_from:
         return False

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pwgui import __version__
 from pwgui.config import Config
+from pwgui.core.codes.registry import file_name
 from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary, file_md5
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, PwCalculation
 from pwgui.core.run.local import RunSpec
@@ -185,6 +186,9 @@ def export_workflow_deck(
         stepdir.mkdir(parents=True, exist_ok=True)
         (stepdir / step.input_name).write_text(str(rendered[step.name].text))
         files.append(f"{STEPS_DIR}/{step.name}/{step.input_name}")
+        for filename, content in rendered[step.name].files:
+            (stepdir / filename).write_text(content)
+            files.append(f"{STEPS_DIR}/{step.name}/{filename}")
         band_path = rendered[step.name].kpath
         if band_path is not None:  # the band path, for plots of the results
             (stepdir / KPATH_FILE).write_text(json.dumps(band_path.to_dict()) + "\n")
@@ -240,7 +244,7 @@ def export_workflow_deck(
 
 
 def _program_var(program: str) -> str:
-    return program.removesuffix(".x").upper()
+    return program.removesuffix(".x").replace("-", "_").upper()
 
 
 def _launcher_var(program: str) -> str:
@@ -264,9 +268,9 @@ def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
     for p in programs:
         found = cfg.find_executable(p)
         elsewhere = found is not None and str(found.parent) != bindir
-        default = shlex.quote(str(found)) if elsewhere else f"${{BIN:+$BIN/}}{p}"
+        default = shlex.quote(str(found)) if elsewhere else f"${{BIN:+$BIN/}}{file_name(p)}"
         lines.append(f"{_program_var(p)}=${{{_program_var(p)}:-{default}}}")
-        readme.append(f"  {_program_var(p)}={found if elsewhere else f'$BIN/{p}'}")
+        readme.append(f"  {_program_var(p)}={found if elsewhere else f'$BIN/{file_name(p)}'}")
     own = {c.name for c in CODES.values() if c.own_mpi}
     for p in programs:
         code = program_rules(p).code
@@ -291,7 +295,7 @@ def _program_values(programs: Sequence[str], cfg: Config) -> dict[str, str]:
     return {
         "programs": "\n".join(lines),
         "program_lines": "\n".join(readme),
-        "program_names": " ".join(f"{_program_var(p)}={p}" for p in programs),
+        "program_names": " ".join(f"{_program_var(p)}={file_name(p)}" for p in programs),
         "serial_note": f" On one process: {', '.join(serial)}." if serial else "",
     }
 

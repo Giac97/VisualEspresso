@@ -126,6 +126,7 @@ markers = [
     "bader: needs the bader program (with qe)",
     "boltztrap2: needs btp2, BoltzTraP2 (with qe)",
     "yambo: needs yambo and p2y, PWGUI_TEST_YAMBO=<bin directory> or PATH (with qe)",
+    "environ: needs a pw.x built with Environ, PWGUI_TEST_ENVIRON=<its directory> (with qe)",
     "cluster: needs a real Slurm cluster (PWGUI_TEST_CLUSTER=<profile>); interactive login",
 ]
 qt_api = "pyside6"

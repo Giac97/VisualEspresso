@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons) and WP15 (spin and spin–orbit in GW and BSE) done, then Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -44,14 +44,15 @@ pwgui run S W --insulator --properties bse   # absorption with excitons on the G
 pwgui workflow exciton W --state 1 --hole-atom 1   # what an exciton of a finished BSE run is made of; its wavefunction as a cube (ypp)
 pwgui run S W --insulator --properties mobility   # phonon-limited mobilities (EPW); --mobility-temperatures 100:500:50 --mobility-fine-kspacing --mobility-hall z --mobility-impurities 1e17
 pwgui run S W --properties superconductivity   # λ, Tc and gap of a metal (EPW); --supercond-muc 0.13 --supercond-gap isotropic|anisotropic|none
+pwgui run S W --properties solvation   # energy and work function in an implicit solvent (Environ's pw.x); --solvent-permittivity --solvent-model
 pwgui run A W --study neb --final B --images 7   # transition state (neb.x) between two structures; resume when out of steps
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
-                                   # `-m wannier90|bader|boltztrap2|yambo` select tests that need those codes (each skips without its program;
-                                   # Yambo's environment: PWGUI_TEST_YAMBO=<bin dir>)
+                                   # `-m wannier90|bader|boltztrap2|yambo|environ` select tests that need those codes (each skips without its program;
+                                   # PWGUI_TEST_YAMBO=<bin dir>, PWGUI_TEST_ENVIRON=<dir of Environ's pw.x>)
 pwgui cluster connect NAME; PWGUI_TEST_CLUSTER=NAME PWGUI_TEST_PSEUDO_DIR=DIR pytest -m cluster   # M4 acceptance on a real Slurm cluster (interactive login, minutes to hours)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format
@@ -372,6 +373,21 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   at the Fermi level, imaginary phonons, the Wannier window and gaps of zero. Keep these checks.
 - GUI document `gui/documents/superconductivity.py` (no 3D view): tests read `spectrum_plot`,
   `gap_plot`, `table`, `estimate`.
+
+## Implicit solvation (`core/qe/environ.py`, M6 WP6)
+- Property `solvation` = SCF → `solvvac`, `solvent` (kind `environ`, program `pw-environ.x`: the file
+  `pw.x` of a second QE, `Program.file`). Subtract these two only, never the plain SCF.
+- **A pw.x without Environ ignores `--environ` and prints `JOB DONE`.** `Program.build_mark` finds the
+  right build; success is `Environ routines`. Code that treats pw.x specially tests
+  `program in PW_PROGRAMS`, not `== "pw.x"`.
+- `environ.in` is written beside the input (`RenderedStep.files`). Never use `environ_type = 'water'`: it
+  overrides the numbers in the input without a word.
+- The Fermi level is relative to the vacuum or the bulk solvent (parabolic correction): the work
+  function is −E_F, the mean of both sides if they differ. It needs a cubic cell for molecules and the
+  slab away from the cell's boundary (`centred`).
+- SCCS can oscillate without end for molecules: "auto" uses soft spheres there. No stress in the solvent.
+- These runs are no candidates for phase diagrams. GUI document `gui/documents/solvation.py` (no 3D
+  view): tests read `table`, `summary`, `notes`.
 
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21

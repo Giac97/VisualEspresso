@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pwgui.core.codes.registry import CODES, Code, code, code_of
+from pwgui.core.codes.registry import CODES, PROGRAMS, Code, code, code_of
 
 if TYPE_CHECKING:
     from pwgui.config import Config
@@ -78,8 +78,12 @@ def where_searched(cfg: Config, executable: str) -> str:
 def missing_message(cfg: Config, executable: str) -> str:
     """Why ``executable`` cannot run and what to do about it."""
     c = code_of(executable)
+    rules = PROGRAMS.get(executable)
+    name = executable
+    if rules is not None and rules.build_mark:
+        name = f"A {rules.file_name} built with {c.title}"
     return (
-        f"{executable} not found {where_searched(cfg, executable)}. Install {c.install}, or "
+        f"{name} not found {where_searched(cfg, executable)}. Install {c.install}, or "
         f"set its directory in Preferences → Codes ('pwgui config set {c.config_key} DIR')."
     )
 
@@ -99,7 +103,11 @@ def probe_version(name: str, executable: Path, timeout: float = 15.0) -> CodeVer
         from pwgui.core.qe.version import detect_qe_version
 
         qe = detect_qe_version(executable, timeout)
-        return None if qe is None else CodeVersion(name, qe.executable, qe.version, qe.describe())
+        if qe is None:
+            return None
+        # a code built into pw.x prints QE's version, not its own
+        version = qe.version if name == "qe" or qe.version is None else f"in QE {qe.version}"
+        return CodeVersion(name, qe.executable, version, qe.describe())
     try:
         resolved = executable.expanduser().resolve(strict=True)
         stat = resolved.stat()

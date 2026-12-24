@@ -182,6 +182,54 @@ def water(tmp_path):
 
 
 @pytest.fixture
+def solvation_workflow(tmp_path):
+    """``solvation_workflow("h2o" | "al", post, pseudo_dir=…)``: the workflows of the
+    ``*-solvation`` fixtures, with their settings in ``tools/make_post_fixtures.py``. Without
+    ``pseudo_dir`` the pseudopotentials are headers only."""
+    from ase import Atoms
+    from ase.build import fcc111
+
+    from pwgui.core.qe.kpoints import KGamma
+    from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    def headers() -> Path:
+        folder = tmp_path / "solvation-pseudos"
+        if not folder.exists():
+            folder.mkdir()
+            text = (DATA / "pseudos" / "Si_ONCV_PBE-1.2.upf").read_text()
+            for element, valence in (("O", "6.00"), ("H", "1.00"), ("Al", "3.00")):
+                own = text.replace('element="Si"', f'element="{element}"').replace("4.00", valence)
+                (folder / f"{element}.pbe.upf").write_text(own)
+        return folder
+
+    def make(case, post=None, pseudo_dir=None):
+        lib = PseudoLibrary([pseudo_dir or headers()])
+        lib.refresh()
+        settings = {"precision": "low"}
+        if case == "h2o":
+            d, z = 0.7618589582, 0.6068657984
+            atoms = Atoms("OHH", [[0, 0, 0], [0, d, z], [0, -d, z]], cell=[8.0, 8.0, 8.0])
+            atoms.center()
+            settings |= {"occupations": "fixed", "kpoints": KGamma()}
+            cutoffs = {"ecutwfc": 30.0, "ecutrho": 240.0}
+        else:
+            atoms = fcc111("Al", (1, 1, 3), a=4.05, vacuum=7.5)
+            atoms.pbc = (True, True, False)
+            settings["kspacing"] = 0.45
+            cutoffs = {"ecutwfc": 20.0, "ecutrho": 160.0}
+        options = CalcOptions(**settings, overrides={"system": cutoffs})
+        s = Structure.from_ase(atoms, label=case)
+        pseudos = {e: lib.for_element(e)[0] for e in set(s.symbols)}
+        calc = build_pw(s, pseudos, options)
+        return plan_workflow(calc, ["solvation"], post or PostOptions(), name=case)
+
+    return make
+
+
+@pytest.fixture
 def h3(tmp_path):
     """``h3(**changes)``: the workflow of the ``h3-neb`` fixture (H + H2 → H2 + H; its settings in
     ``tools/make_post_fixtures.py``) with a header-only pseudopotential. Keywords change its
@@ -279,6 +327,9 @@ def fake_qe(tmp_path) -> Path:
     pw.x ``calculation`` (``nscf``) or a program (``dos.x``). pw.x ``bands``/``nscf`` runs fail
     without their parent's charge density.
 
+    ``pw.x --environ`` (M6 WP6) needs ``environ.in``; without ``PWGUI_FAKE_STEPS`` it runs like a
+    build without Environ, which ignores the option.
+
     epsilon.x (M5 WP8) writes ``epsr/epsi/eels/ieps_<prefix>.dat`` with two rows.
 
     Wannier90 (M5 WP7): fake ``pw2wannier90.x`` needs ``<seed>.nnkp`` and writes ``.mmn``,
@@ -304,6 +355,12 @@ def fake_qe(tmp_path) -> Path:
         d / "pw.x",
         f"""echo "args: $*" > args.txt
 echo "omp: $OMP_NUM_THREADS" >> args.txt
+case "$*" in *--environ*)
+  test -f environ.in || {{ echo "no environ.in" >&2; exit 7; }}
+  if [ "$PWGUI_FAKE_FAIL" = pw-environ.x ]; then exit 1; fi
+  {replay_steps("pw-environ.out")}
+  cp pw-environ.in pw.in ;;
+esac
 test -f pw.in || {{ echo "no pw.in" >&2; exit 3; }}
 calc=$(sed -n "s/^ *calculation *= *'\\(.*\\)'.*/\\1/p" pw.in)
 case "$calc" in bands|nscf)

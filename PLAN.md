@@ -720,6 +720,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     control and the SSH transport need porting, and Yambo has no known native build. GPU builds
     can be tried there too. Pseudopotentials stay a download on request.
 
+56. **Implicit solvation is a pair of runs with a second pw.x** (2026-12-24, M6 WP6). Environ is a code of
+    its own in the registry, because its pw.x is another build of QE. A solvation energy is the difference
+    of two Environ runs, never of one and the plain SCF, whose correction for periodic images differs.
+    Electrolytes and electrode potentials are left for later.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?
@@ -757,7 +762,7 @@ BerkeleyGW aside), split over M5 and M6 (§10.3).
 | **EPW** (part of QE) | Electron–phonon coupling: mobilities, superconducting T<sub>c</sub>, phonon-limited lifetimes | `ph.x` on a coarse q-mesh + Wannier90 → `epw.x` | yes | GPL-2 (QE) | M6 phonons, Wannier90 |
 | **Bader** (Henkelman) / **critic2** | Atomic charges and volumes; QTAIM critical points | Cube files from `pp.x` (we have them since M2); `pw2critic.x` | critic2: no | Bader: check; critic2: GPL-3 | — |
 | **BoltzTraP2** | Transport: Seebeck coefficient, σ/τ, electronic thermal conductivity | Band energies on a dense mesh (nscf); Python package | no | GPL-3 | — |
-| **Environ** (pw.x plugin) | Implicit solvation and electrochemical interfaces (e.g. the M3 slabs in water) | `pw.x -environ` with `environ.in`; needs a pw.x built with Environ | check | GPL-2 | — |
+| **Environ** (pw.x plugin) | Implicit solvation and electrochemical interfaces (e.g. the M3 slabs in water) | `pw.x --environ` with `environ.in`; needs a pw.x built with Environ (built, M6 WP6; 3.1.1 works with QE 7.5) | no | GPL-2 | — |
 | **KCW** (`kcw.x`, part of QE) | Koopmans-compliant band gaps and alignment | After Wannier90 | yes | GPL-2 (QE) | Wannier90 |
 | **xspectra.x** (part of QE) | XANES/K-edge spectra | Core-hole pseudopotentials, supercell | yes | GPL-2 (QE) | core-hole pseudos |
 | **WannierTools**, **Z2Pack** | Topological invariants, surface states | Wannier90's `_hr.dat` (WannierTools); Z2Pack drives pw.x itself | no | GPL-3 | Wannier90 |

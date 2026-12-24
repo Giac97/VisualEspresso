@@ -64,6 +64,7 @@ StepKind = Literal[
     "mob",
     "a2f",
     "eliashberg",
+    "environ",
 ]
 STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 
@@ -119,6 +120,8 @@ PROGRAMS: Mapping[StepKind, str] = {
     # Eliashberg equations (option ``solve``: "tc" or "gap")
     "a2f": "epw.x",
     "eliashberg": "epw.x",
+    # implicit solvent (M6 WP6): the parent's SCF with Environ's pw.x, in vacuum or in the solvent
+    "environ": "pw-environ.x",
     "bader": "bader",  # Bader charges (M5 WP9) from the cubes of the steps above it
 }
 #: non-self-consistent pw.x runs: they read the parent's charge density and overwrite the
@@ -158,6 +161,8 @@ class Step:
             return ("-pp", WANNIER_SEEDNAME)
         if self.kind == "w90":
             return (WANNIER_SEEDNAME,)
+        if self.kind == "environ":
+            return ("--environ",)
         if self.kind in _WITH_ARGUMENTS:
             return tuple(str(a) for a in self.options.get("arguments", ()))
         return ()

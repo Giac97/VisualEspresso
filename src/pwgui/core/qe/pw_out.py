@@ -805,7 +805,19 @@ def diagnose(
 
 def diagnose_run(run: RunResult) -> list[Diagnosis]:
     """:func:`diagnose` for a finished run, from its pw.out and pw.err."""
-    return diagnose(read_pw_out(run.stdout_path), run)
+    found = diagnose(read_pw_out(run.stdout_path), run)
+    if run.stdout_path.name == "pw-environ.out":  # mixing settings do not help this one
+        found = [_in_solvent(d) if d.code == "scf.not_converged" else d for d in found]
+    return found
+
+
+def _in_solvent(d: Diagnosis) -> Diagnosis:
+    return Diagnosis(
+        "environ.not_converged",
+        f"{d.message} It ran in the solvent.",
+        "With a cavity from the electron density (SCCS) the SCF can oscillate without end: use "
+        "soft spheres instead (solvent_model = sscs).",
+    )
 
 
 __all__ = [

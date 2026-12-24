@@ -195,7 +195,13 @@ PROPERTY_TEXT: dict[Property, str] = {
     "bse": "Optical absorption with excitons, BSE on G₀W₀ (Yambo; adds the GW steps)",
     "mobility": "Electron and hole mobility limited by phonons (EPW; adds the phonon steps)",
     "superconductivity": "Coupling λ, Tc and gap of a metal (EPW; adds the phonon steps)",
+    "solvation": "Energy and work function in an implicit solvent (Environ; molecules, slabs)",
 }
+SOLVENT_MODELS = [
+    ("auto", "Automatic: soft spheres for molecules, density for slabs"),
+    ("sccs", "From the electron density (SCCS)"),
+    ("sscs", "Soft spheres on the atoms (SSCS)"),
+]
 WANNIER_MODES = [
     ("auto", "Automatic: isolated bands of an insulator, else entangled"),
     ("isolated", "SCDM, isolated valence bands (insulators)"),
@@ -1226,6 +1232,41 @@ class CalculationSetupDialog(QDialog):
         )
         self.ph_form = form
         self._phonon_only = (self.ph_qspacing, self.ph_dos_qspacing, self.ph_asr)
+        solvation = QGroupBox("Implicit solvent (Environ)")
+        column = QVBoxLayout(solvation)
+        self._property_check(column, "solvation")
+        form = QFormLayout()
+        self.solvent_permittivity = _dspin(1.0, 1000.0, defaults.solvent_permittivity, 1.0, 2, self)
+        self.solvent_permittivity.setToolTip("Static permittivity: water has 78.3.")
+        self._field(form, "Permittivity", self.solvent_permittivity, "solvation.permittivity")
+        self.solvent_model = _combo(SOLVENT_MODELS, self)
+        self._field(form, "Cavity", self.solvent_model, "solvation.model")
+        self.solvent_fitted = QCheckBox("Fitted to water", self)
+        self.solvent_fitted.setToolTip(
+            "Surface tension and pressure fitted to the solvation energies of molecules in water; "
+            "none for slabs and other solvents."
+        )
+        self._field(form, "Cavity terms", self.solvent_fitted)
+        self.solvent_tension = _dspin(-500.0, 500.0, 0.0, 1.0, 2, self)
+        self.solvent_pressure = _dspin(-100.0, 100.0, 0.0, 0.05, 3, self)
+        self._field(
+            form, "Surface tension (dyn/cm)", self.solvent_tension, "solvation.surface_tension"
+        )
+        self._field(form, "Pressure (GPa)", self.solvent_pressure)
+        self.solvent_relax = QCheckBox("In vacuum and in the solvent", self)
+        self.solvent_relax.setToolTip("Unticked: both runs keep the structure.")
+        self._field(form, "Relax the atoms", self.solvent_relax)
+        self.solvent_fitted.setChecked(True)
+        self.solvent_fitted.toggled.connect(lambda _: self._on_properties_changed())
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "Two more SCF runs with Environ's pw.x, in vacuum and in the solvent. Molecules "
+                "need a cubic box, slabs their normal along a Cartesian axis. The solvent has no "
+                "ions, so slabs are neutral."
+            )
+        )
+        self.solvent_form = form
         tddfpt = QGroupBox("TDDFT spectra (turbo_*.x)")
         column = QVBoxLayout(tddfpt)
         self._property_check(column, "tddfpt")
@@ -1478,6 +1519,7 @@ class CalculationSetupDialog(QDialog):
             bader,
             transport,
             phonons,
+            solvation,
             tddfpt,
             gw_box,
             bse_box,
@@ -1968,6 +2010,7 @@ class CalculationSetupDialog(QDialog):
             # all build Wannier functions
             (self.w90_form, ("wannier", "mobility", "superconductivity")),
             (self.optics_form, ("optics",)),
+            (self.solvent_form, ("solvation",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
             (self.gw_form, ("gw", "bse")),  # the BSE runs on the GW step
@@ -1982,6 +2025,9 @@ class CalculationSetupDialog(QDialog):
                     widget = item.widget() if item is not None else None
                     if widget is not None:
                         widget.setEnabled(used)
+        own_terms = checks["solvation"].isChecked() and not self.solvent_fitted.isChecked()
+        self.solvent_tension.setEnabled(own_terms)
+        self.solvent_pressure.setEnabled(own_terms)
         for field in self._phonon_only:  # the molecule has no q-mesh and its own sum rule
             field.setEnabled(
                 any(checks[p].isChecked() for p in ("phonons", "mobility", "superconductivity"))
@@ -2087,6 +2133,7 @@ class CalculationSetupDialog(QDialog):
 
     def post_options(self) -> PostOptions:
         axis = self.wf_axis.currentData()
+        fitted = self.solvent_fitted.isChecked()
         return dataclasses.replace(
             self._post,  # what no field shows (Bader's algorithm, Wannier90 keywords, …)
             path_density=self.path_density.value(),
@@ -2140,6 +2187,11 @@ class CalculationSetupDialog(QDialog):
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
             transport_temperatures=self._temperatures(self.tr_temperatures),
+            solvent_model=self.solvent_model.currentData(),
+            solvent_permittivity=self.solvent_permittivity.value(),
+            solvent_surface_tension=None if fitted else self.solvent_tension.value(),
+            solvent_pressure=None if fitted else self.solvent_pressure.value(),
+            solvent_relax=self.solvent_relax.isChecked(),
             tddfpt_itermax=self.td_itermax.value(),
             tddfpt_wmax_ev=self.td_wmax.value(),
             tddfpt_step_ev=self.td_step.value(),
@@ -2410,6 +2462,14 @@ class CalculationSetupDialog(QDialog):
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)
         self.tr_temperatures.setText(format_temperatures(post.transport_temperatures))
+        self._select(self.solvent_model, post.solvent_model)
+        self.solvent_permittivity.setValue(post.solvent_permittivity)
+        self.solvent_fitted.setChecked(
+            post.solvent_surface_tension is None and post.solvent_pressure is None
+        )
+        self.solvent_tension.setValue(post.solvent_surface_tension or 0.0)
+        self.solvent_pressure.setValue(post.solvent_pressure or 0.0)
+        self.solvent_relax.setChecked(post.solvent_relax)
         self.td_itermax.setValue(post.tddfpt_itermax)
         self.td_wmax.setValue(post.tddfpt_wmax_ev)
         self.td_step.setValue(post.tddfpt_step_ev)
@@ -3048,7 +3108,8 @@ class CalculationSetupDialog(QDialog):
                 "# The settings are these; the structure shown is the starting one.\n\n"
                 + rendered.text
             )
-        return rendered.text
+        extra = "".join(f"\n! ---- {name} ----\n{text}" for name, text in rendered.files)
+        return rendered.text + extra
 
     def _run_blocker(self) -> str | None:
         """Why Run is unavailable (None if it is available)."""

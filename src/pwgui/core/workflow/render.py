@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 from pwgui.core.qe import (
     bader,
     bse,
+    environ,
     epw,
     gw,
     neb,
@@ -95,6 +96,8 @@ class RenderedStep:
     #: (file or directory, name in the step's directory): links to earlier steps' files, both
     #: relative (to the steps directory and to the step's own)
     links: tuple[tuple[str, str], ...] = ()
+    #: (name, text): files beside the input that the program reads by their names
+    files: tuple[tuple[str, str], ...] = ()
     #: ph.x continues the unfinished run in this outdir (relative to the step's directory)
     recovers: str | None = None
     #: why there is nothing for the step to compute (known once the steps above it ran): it is then
@@ -126,6 +129,11 @@ def moves_atoms(workflow: Workflow, name: str) -> bool:
     if step.kind == "variant":
         return bool(step.options.get("relax_ions"))
     return False
+
+
+def step_options(step: Step) -> PostOptions:
+    """The settings a step runs with."""
+    return _post(step.options)
 
 
 def _post(options: Mapping[str, Any]) -> PostOptions:
@@ -199,6 +207,10 @@ class _Renderer:
                 calc = wannier.nscf_for(parent, setup)
             elif step.kind == "nscf":
                 calc = build_nscf(parent, _post(step.options))
+            elif step.kind == "environ":
+                relax = bool(step.options.get("solvent_relax"))  # both runs, or neither
+                fmax = self.workflow.root.get("control", "forc_conv_thr")
+                calc = environ.solvated(parent, relax, float(fmax) if fmax else None)
             else:
                 raise WorkflowError(f"Step {name!r} ({step.kind}) does not run pw.x.")
         self._calcs[name] = calc
@@ -242,6 +254,8 @@ class _Renderer:
             rendered = self._render_gw(step)
         elif step.kind == "neb":
             rendered = self._render_neb(step)
+        elif step.kind == "environ":
+            rendered = self._render_environ(step)
         elif step.kind == "projwfc" and step.options.get("wannier"):
             try:
                 rendered = self._render_post(step)
@@ -297,6 +311,21 @@ class _Renderer:
             restart = self.steps_dir / step.name / f"{prefix}.path"
             done = neb.resumable_steps(restart, options.images, first.nat)
         return RenderedStep(step, neb.neb_text(calc, path, options, done), tuple(issues), None)
+
+    def _render_environ(self, step: Step) -> RenderedStep:
+        """The SCF again with Environ's pw.x, and ``environ.in`` beside its input."""
+        scf = self.calculation(str(step.parent))
+        post = _post(step.options)
+        issues = environ.environ_issues(scf, post)
+        if has_errors(issues):
+            return RenderedStep(step, None, tuple(issues), None)
+        if step.options.get("vacuum"):
+            issues = []  # said once, for the run in the solvent
+        calc = self.calculation(step.name)
+        issues += [i for i in calc.validate() if i.level == "error"]
+        text = environ.environ_text(calc, post, bool(step.options.get("vacuum")))
+        files = ((environ.ENVIRON_IN, text),)
+        return RenderedStep(step, calc.to_text(force=True), tuple(issues), None, calc, files=files)
 
     def _render_pw(self, step: Step) -> RenderedStep:
         issues: list[Issue] = []

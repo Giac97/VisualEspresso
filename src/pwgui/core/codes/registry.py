@@ -29,7 +29,7 @@ class CodeError(PwguiError):
 class Program:
     """An executable and how a workflow step runs it."""
 
-    executable: str
+    executable: str  # unique; a step's input and output are named after it
     code: str
     mpi: bool = True  # runs on the job's MPI ranks (else serially)
     pools: bool = False  # takes k-point pools (-nk)
@@ -43,6 +43,14 @@ class Program:
     #: files (globs, in the step's directory) it reports its progress to, beside stdout; the
     #: newest one counts
     live_logs: tuple[str, ...] = ()
+    file: str = ""  # its name on disk, if that is not ``executable``
+    #: text that only the right build of ``file`` contains: another code's build of it in the
+    #: same place is not this program
+    build_mark: bytes = b""
+
+    @property
+    def file_name(self) -> str:
+        return self.file or self.executable
 
 
 @dataclass(frozen=True)
@@ -147,6 +155,16 @@ CODES: Mapping[str, Code] = {
             own_mpi=True,
             version_pattern=r"Ver\.\s*(\S+)",
         ),
+        Code(
+            "environ",
+            "Environ",
+            ("pw-environ.x",),
+            "https://environ.readthedocs.io",
+            "GPL-2.0-or-later",
+            "O. Andreussi, I. Dabo, N. Marzari, J. Chem. Phys. 136, 064102 (2012)",
+            "a second Quantum ESPRESSO 7.x whose pw.x was built with Environ 3.x "
+            "(configure --with-environ)",
+        ),
     )
 }
 
@@ -160,6 +178,16 @@ PROGRAMS: Mapping[str, Program] = {
     p.executable: p
     for p in (
         Program("pw.x", "qe", pools=True),
+        # pw.x of a QE built with Environ (M6 WP6). Any other pw.x takes --environ, ignores it and
+        # prints JOB DONE: only the timings of Environ's own routines show that it ran
+        Program(
+            "pw-environ.x",
+            "environ",
+            pools=True,
+            done_marker="Environ routines",
+            file="pw.x",
+            build_mark=b"Environ Setup Summary",
+        ),
         # dos.x divides its tetrahedra over the ranks (identical output, pools too; QE 7.5)
         Program("dos.x", "qe", pools=True),
         Program("projwfc.x", "qe", pools=True),
@@ -268,6 +296,11 @@ def code_of(executable: str) -> Code:
     raise CodeError(f"{executable} belongs to no code PWGui knows.")
 
 
+def file_name(executable: str) -> str:
+    """The name on disk of a program (core.codes.registry)."""
+    return PROGRAMS[executable].file_name if executable in PROGRAMS else executable
+
+
 def program(executable: str) -> Program:
     """How a step runs ``executable``. Raises CodeError for programs without a convention."""
     try:
@@ -276,4 +309,19 @@ def program(executable: str) -> Program:
         raise CodeError(f"PWGui does not know how to run {executable}.") from None
 
 
-__all__ = ["CODES", "PROGRAMS", "Code", "CodeError", "Program", "code", "code_of", "program"]
+#: programs that are pw.x: their output, progress and errors are read alike
+PW_PROGRAMS = frozenset(p.executable for p in PROGRAMS.values() if p.file_name == "pw.x")
+
+
+__all__ = [
+    "CODES",
+    "PROGRAMS",
+    "PW_PROGRAMS",
+    "Code",
+    "CodeError",
+    "Program",
+    "code",
+    "code_of",
+    "file_name",
+    "program",
+]
