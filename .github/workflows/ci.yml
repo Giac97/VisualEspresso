@@ -80,7 +80,7 @@ jobs:
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-file: environment.yml
-          create-args: qe=7.4 openmpi wannier90 bader boltztrap2
+          create-args: qe=7.6 openmpi wannier90 bader boltztrap2
           cache-environment: true
       - run: pip install -e ".[dev,gui,builders]"
       - name: Test pseudopotentials (pinned sha256, not committed)

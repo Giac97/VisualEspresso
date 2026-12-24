@@ -1,0 +1,339 @@
+{
+ "cards": [
+  {
+   "info": "Optional card, needed only if CI_scheme == 'manual', ignored otherwise !",
+   "items": [
+    {
+     "card": "CLIMBING_IMAGES",
+     "info": "Format: index1, index2, ... indexN\n\nindex1, index2, ..., indexN are indices of the images to which the\nClimbing-Image procedure apply. If more than one image is specified\nthey must be separated by a comma.",
+     "kind": "card-item",
+     "name": "climbing_images_list",
+     "type": "INTEGER"
+    }
+   ],
+   "name": "CLIMBING_IMAGES"
+  }
+ ],
+ "intro": "Input data format: { } = optional, [ ] = it depends, | = or\n\nAll quantities whose dimensions are not explicitly specified are in\nRYDBERG ATOMIC UNITS\n\nBEWARE: TABS, DOS <CR><LF> CHARACTERS ARE POTENTIAL SOURCES OF TROUBLE\n\nneb.x DOES NOT READ FROM STANDARD INPUT !\n\nThere are two ways for running a calculation with neb.x:\n\n(1) specifying a file to parse with the ./neb.x -inp or ./neb.x -input\n    command line option.\n\n(2) or specifying the number of copies of PWscf inputs with the ./neb.x -input_images\n\nFor case (1) a file containing special KEYWORDS (aka SUPERCARDS) has to be\nwritten (see below). These KEYWORDS tell the parser which part of the file\ncontains the neb specifics and which part contains the energy/force engine\ninput (at the moment only PW).  After the parsing, different files are\ngenerated: neb.dat, with the neb specific variables, and a set of pw_*.in\nPWscf input files, i.e., one for each input position. All options for a\nsingle SCF calculation apply.\n\nThe general structure of the file to be parsed is:\n==================================================\n\nBEGIN\n  BEGIN_PATH_INPUT\n    ... neb specific namelists and cards\n  END_PATH_INPUT\n\n  BEGIN_ENGINE_INPUT\n    ...pw specific namelists and cards\n    BEGIN_POSITIONS\n      FIRST_IMAGE\n      ...pw ATOMIC_POSITIONS card\n      ...pw TOTAL_CHARGE card (only for FCP)\n      INTERMEDIATE_IMAGE\n      ...pw ATOMIC_POSITIONS card\n      ...pw TOTAL_CHARGE card (only for FCP)\n      LAST_IMAGE\n      ...pw ATOMIC_POSITIONS card\n      ...pw TOTAL_CHARGE card (only for FCP)\n    END_POSITIONS\n    ... other pw specific cards\n  END_ENGINE_INPUT\nEND\n\n\nFor case (2) neb.dat and all pw_1.in, pw_2.in ... should be already present.\n\nStructure of the NEB-only input data (file neb.dat):\n====================================================\n\n&PATH\n  ...\n/\n\n[ CLIMBING_IMAGES\n   list of images, separated by a comma ]",
+ "namelists": [
+  {
+   "name": "PATH",
+   "variables": [
+    {
+     "default": "neb",
+     "default_text": "'neb'",
+     "kind": "scalar",
+     "name": "string_method",
+     "namelist": "PATH",
+     "options": [
+      {
+       "info": "nudget-elastic-band",
+       "values": [
+        "neb"
+       ]
+      },
+      {
+       "info": "string-method-dynamics",
+       "values": [
+        "smd"
+       ]
+      }
+     ],
+     "options_info": "A string describing the task to be performed. Options are:",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "from_scratch",
+     "default_text": "'from_scratch'",
+     "kind": "scalar",
+     "name": "restart_mode",
+     "namelist": "PATH",
+     "options": [
+      {
+       "info": "from scratch",
+       "values": [
+        "from_scratch"
+       ]
+      },
+      {
+       "info": "from previous interrupted run",
+       "values": [
+        "restart"
+       ]
+      }
+     ],
+     "options_info": "Options are:",
+     "type": "CHARACTER"
+    },
+    {
+     "default": 1,
+     "default_text": "1",
+     "info": "number of ionic + electronic steps",
+     "kind": "scalar",
+     "name": "nstep_path",
+     "namelist": "PATH",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0,
+     "default_text": "0",
+     "info": "Number of points used to discretize the path\n(it must be larger than 3).",
+     "kind": "scalar",
+     "name": "num_of_images",
+     "namelist": "PATH",
+     "type": "INTEGER"
+    },
+    {
+     "default": "quick-min",
+     "default_text": "'quick-min'",
+     "kind": "scalar",
+     "name": "opt_scheme",
+     "namelist": "PATH",
+     "options": [
+      {
+       "info": "steepest descent",
+       "values": [
+        "sd"
+       ]
+      },
+      {
+       "info": "quasi-Newton Broyden's second method (suggested)",
+       "values": [
+        "broyden"
+       ]
+      },
+      {
+       "info": "another variant of the quasi-Newton Broyden's\nsecond method to be tested and compared with the\nprevious one.",
+       "values": [
+        "broyden2"
+       ]
+      },
+      {
+       "info": "an optimisation algorithm based on the\nprojected velocity Verlet scheme",
+       "values": [
+        "quick-min"
+       ]
+      },
+      {
+       "info": "finite temperature langevin dynamics of the\nstring (smd only). It is used to compute the\naverage path and the free-energy profile.",
+       "values": [
+        "langevin"
+       ]
+      }
+     ],
+     "options_info": "Specify the type of optimization scheme:",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "no-CI",
+     "default_text": "'no-CI'",
+     "kind": "scalar",
+     "name": "CI_scheme",
+     "namelist": "PATH",
+     "options": [
+      {
+       "info": "climbing image is not used",
+       "values": [
+        "no-CI"
+       ]
+      },
+      {
+       "info": "original CI scheme. The image highest in energy\ndoes not feel the effect of springs and is\nallowed to climb along the path",
+       "values": [
+        "auto"
+       ]
+      },
+      {
+       "info": "images that have to climb are manually selected.\nSee also CLIMBING_IMAGES card",
+       "values": [
+        "manual"
+       ]
+      }
+     ],
+     "options_info": "Specify the type of Climbing Image scheme:",
+     "refs": [
+      "CLIMBING_IMAGES"
+     ],
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".FALSE.",
+     "info": "Also the first and the last configurations are optimized\n\"on the fly\" (these images do not feel the effect of the springs).",
+     "kind": "scalar",
+     "name": "first_last_opt",
+     "namelist": "PATH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".FALSE.",
+     "info": "Assume a \"minimum image criterion\" to build the path. If an atom\nmoves by more than half the length of a crystal axis between one\nimage and the next in the input (before interpolation),\nan appropriate periodic replica of that atom is chosen.\nUseful to avoid jumps in the initial reaction path.",
+     "kind": "scalar",
+     "name": "minimum_image",
+     "namelist": "PATH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": 0.0,
+     "default_text": "0.D0",
+     "info": "Temperature used for the langevin dynamics of the string.",
+     "kind": "scalar",
+     "name": "temp_req",
+     "namelist": "PATH",
+     "type": "REAL",
+     "units": "K"
+    },
+    {
+     "default": 1.0,
+     "default_text": "1.D0",
+     "info": "Optimisation step length ( Hartree atomic units ).\nIf opt_scheme==\"broyden\", ds is used as a guess for the\ndiagonal part of the Jacobian matrix.",
+     "kind": "scalar",
+     "name": "ds",
+     "namelist": "PATH",
+     "refs": [
+      "opt_scheme"
+     ],
+     "type": "REAL"
+    },
+    {
+     "default": 0.1,
+     "default_text": "0.1D0",
+     "info": "Set them to use a Variable Elastic Constants scheme\nelastic constants are in the range [ k_min, k_max ]\nthis is useful to rise the resolution around the saddle point.",
+     "kind": "scalar",
+     "name": "k_max",
+     "namelist": "PATH",
+     "type": "REAL",
+     "units": "Hartree bohr^-2"
+    },
+    {
+     "default": 0.1,
+     "default_text": "0.1D0",
+     "info": "Set them to use a Variable Elastic Constants scheme\nelastic constants are in the range [ k_min, k_max ]\nthis is useful to rise the resolution around the saddle point.",
+     "kind": "scalar",
+     "name": "k_min",
+     "namelist": "PATH",
+     "type": "REAL",
+     "units": "Hartree bohr^-2"
+    },
+    {
+     "default": 0.05,
+     "default_text": "0.05D0",
+     "info": "The simulation stops when the error ( the norm of the force\northogonal to the path ) is less than path_thr.",
+     "kind": "scalar",
+     "name": "path_thr",
+     "namelist": "PATH",
+     "type": "REAL",
+     "units": "eV angstrom^-1"
+    },
+    {
+     "default": false,
+     "default_text": ".FALSE.",
+     "info": "If. TRUE. the optimisation of the path is performed using\nmass-weighted coordinates. Useful together with quick-min\noptimization scheme, if some bonds are much stiffer than\nothers. By assigning a larger (fictitious) mass to atoms\nwith stiff bonds, one may use a longer time step \"ds\"",
+     "kind": "scalar",
+     "name": "use_masses",
+     "namelist": "PATH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".FALSE.",
+     "info": "If. TRUE. the images are optimised according to their error:\nonly those images with an error larger than half of the largest\nare optimised. The other images are kept frozen.",
+     "kind": "scalar",
+     "name": "use_freezing",
+     "namelist": "PATH",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".FALSE.",
+     "info": "If .TRUE. perform a constant bias potential (constant-mu) calculation with\n- ESM method (assume_isolated = 'esm' and esm_bc = 'bc2' or 'bc3' must be\n              set in SYSTEM namelist) or\n- ESM-RISM method (assume_isolated = 'esm' and esm_bc = 'bc1' must be set\n                   set in SYSTEM namelist, and trism = .TRUE. must be set\n                   set in CONTROL namelist).\n\nfcp_mu gives the target Fermi energy.\nSee the header of PW/src/fcp_module.f90 for documentation",
+     "kind": "scalar",
+     "name": "lfcp",
+     "namelist": "PATH",
+     "refs": [
+      "fcp_mu"
+     ],
+     "see": [
+      "fcp_mu"
+     ],
+     "type": "LOGICAL"
+    },
+    {
+     "default": 0.0,
+     "default_text": "0.d0",
+     "info": "If lfcp == .TRUE., gives the target Fermi energy.\nOne can specify the total charge of the system for the first\nand last image by giving TOTAL_CHARGE cards\nso that the Fermi energy of these systems will be the target value,\notherwise first_last_opt should be .TRUE.\nFor the initial charge of intermediate images, the TOTAL_CHARGE\nis linearly interpolated between the initial and the final ones\nunless the TOTAL_CHARGE is given in the input file.",
+     "kind": "scalar",
+     "name": "fcp_mu",
+     "namelist": "PATH",
+     "refs": [
+      "lfcp",
+      "TOTAL_CHARGE",
+      "first_last_opt"
+     ],
+     "see": [
+      "lfcp"
+     ],
+     "type": "REAL",
+     "units": "eV"
+    },
+    {
+     "default": 0.01,
+     "default_text": "0.01D0",
+     "info": "The simulation stops when the error ( the maximum of the force\nacting on the FCP in V ) is less than fcp_thr.",
+     "kind": "scalar",
+     "name": "fcp_thr",
+     "namelist": "PATH",
+     "see": [
+      "lfcp"
+     ],
+     "type": "REAL",
+     "units": "eV"
+    },
+    {
+     "default": "lm",
+     "default_text": "'lm'",
+     "kind": "scalar",
+     "name": "fcp_scheme",
+     "namelist": "PATH",
+     "options": [
+      {
+       "info": "Line-Minimization method.",
+       "values": [
+        "lm"
+       ]
+      },
+      {
+       "info": "Newton-Raphson method with diagonal hessian matrix.\nAlso, coupling with DIIS.",
+       "values": [
+        "newton"
+       ]
+      },
+      {
+       "info": "Coupled method with ionic positions.\nThis is available only if opt_scheme == 'broyden',\nor 'broyden2'.",
+       "values": [
+        "coupled"
+       ]
+      }
+     ],
+     "options_info": "Specify the type of optimization scheme for FCP:",
+     "refs": [
+      "opt_scheme"
+     ],
+     "see": [
+      "lfcp"
+     ],
+     "type": "CHARACTER"
+    }
+   ]
+  }
+ ],
+ "package": "NEB",
+ "program": "neb.x",
+ "qe_version": "7.6",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_NEB.def",
+  "sha256": "db4d76f0ae43b3fd6a83da3053e8e50f0f1741ef6350f65c19ffccbd10aec9fc"
+ }
+}

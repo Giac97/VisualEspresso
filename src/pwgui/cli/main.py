@@ -1395,6 +1395,8 @@ def _cmd_doc(args: argparse.Namespace) -> int:
         print(f"Status:  {var.status}")
     if var.default_text:
         print(f"Default: {var.default_text}")
+    if var.units:
+        print(f"Units:   {var.units}")
     if var.condition:
         print(f"Used when: {var.condition}")
     if var.info:

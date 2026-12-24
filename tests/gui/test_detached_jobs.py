@@ -3,7 +3,6 @@
 them, queued ones restart, parallel jobs. Fake pw.x, no QE."""
 
 import sys
-import time
 
 import pytest
 
@@ -147,16 +146,19 @@ def test_quit_and_stop(qtbot, fake_env, tmp_path, monkeypatch) -> None:
 def test_parallel_jobs(qtbot, fake_env, tmp_path, monkeypatch) -> None:
     from pwgui.config import Config
 
-    monkeypatch.setenv("PWGUI_FAKE_SLEEP", "1")
+    finish = tmp_path / "finish"
+    monkeypatch.setenv("PWGUI_FAKE_UNTIL", str(finish))
     window = make_window(qtbot)
     calc = si_calc(window)
     manager = JobManager(Config(qe_bin_dir=fake_env, max_parallel=2))
     jobs = [manager.submit(calc, RunSpec(), n, tmp_path / n) for n in ("a", "b", "c")]
     assert [j.status for j in jobs] == ["running", "running", "queued"]
-    start = time.monotonic()
-    qtbot.waitUntil(lambda: all(j.finished for j in jobs), timeout=20000)
+    started = [tmp_path / n / "pw.out" for n in ("a", "b")]
+    qtbot.waitUntil(lambda: all(p.is_file() and p.stat().st_size for p in started), timeout=20000)
+    assert [j.status for j in jobs] == ["running", "running", "queued"]  # two at the same time
+    finish.touch()
+    qtbot.waitUntil(lambda: all(j.finished for j in jobs), timeout=30000)
     assert [j.status for j in jobs] == ["done", "done", "done"]
-    assert time.monotonic() - start < 5  # two at a time: about 2 rounds of 1 s
 
 
 def test_quit_question_texts(qtbot, fake_env, tmp_path, monkeypatch) -> None:

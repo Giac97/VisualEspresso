@@ -53,6 +53,10 @@ class OpticsDocument(QWidget):
         title.setProperty("role", "heading")
         self.summary = QLabel(optics_summary(data), self)
         self.summary.setWordWrap(True)
+        self.note = QLabel(data.note, self)
+        self.note.setWordWrap(True)
+        self.note.setProperty("role", "muted")
+        self.note.setVisible(bool(data.note))
         self.quantity = QComboBox(self)
         for key, text in QUANTITIES:
             self.quantity.addItem(text, key)
@@ -71,6 +75,7 @@ class OpticsDocument(QWidget):
         column = QVBoxLayout(self)
         column.addWidget(title)
         column.addWidget(self.summary)
+        column.addWidget(self.note)
         column.addLayout(row)
         column.addWidget(self.plot, 1)
         column.addWidget(self.table)

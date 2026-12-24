@@ -7,7 +7,9 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
+- Current milestone: **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
+  WP1 (QE 7.6) done. Windows and GPU builds are not part of it.
+  **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
   (comparison table), WP3 (MD analysis), WP4 (custom flows), WP5 (workflow editor) and WP6 (interfaces) done ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
@@ -67,7 +69,7 @@ mypy                               # strict on pwgui.core
 lint-imports                       # core/cli must not import Qt or the GUI
 python tools/check_spdx.py         # SPDX headers
 
-python tools/fetch_qe_defs.py qe-7.5   # vendor upstream .def files for a QE tag
+python tools/fetch_qe_defs.py qe-7.6   # vendor upstream .def files for a QE tag
 python tools/build_schema.py           # regenerate committed schema JSON (must be reproducible)
 ```
 
@@ -246,6 +248,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   kind `eps`). Norm-conserving pseudopotentials only (PAW/US: "USPP are not implemented").
   epsilon.x has no `.def`: `optics.epsilon_text` writes its two namelists; it reads the nscf's
   outdir in place. Files: `epsr/epsi/eels/ieps_<prefix>.dat` (eV; columns x, y, z).
+- **QE 7.6's epsilon.x gives χ four times too large without spin:** the step's analysis corrects exactly
+  that version (`optics.needs_correction`). Never read those files without it.
 
 ## TDDFPT (`core/qe/tddfpt.py`, M5 WP8)
 - `tddfpt` (molecules) = SCF → `turbo_lanczos.x` (`ipol = 4`) → `turbo_spectrum.x`; `eels` (solids at
@@ -683,7 +687,7 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   points `PWGUI_CONFIG`, `PWGUI_CACHE_DIR`, `PWGUI_RUNS_DIR` and `PWGUI_PSEUDO_HOME` at temporary paths.
 - Runner, CLI and GUI tests use the `fake_qe` fixture (fake `pw.x`/`mpirun` scripts; `PWGUI_FAKE` selects
   crash, sleep, no JOB DONE or `replay:<pw.out>`; `PWGUI_FAKE_SLEEP`, `PWGUI_FAKE_DELAY` and
-  `PWGUI_FAKE_PAUSE_AT` tune them, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
+  `PWGUI_FAKE_PAUSE_AT` tune them, `PWGUI_FAKE_UNTIL=<file>` ends a `sleep` run when the test makes that file, and `PWGUI_FAKE_XML` picks the XML a replay writes) instead of QE.
   Fake `dos.x`, `projwfc.x`, `pp.x` and `hp.x` serve workflows; fake `wannier90.x`/`postw90.x`
   (version, `<seed>.wout`, errors that exit 0), `bader` and `btp2` serve the code registry. `PWGUI_FAKE_FAIL`/`PWGUI_FAKE_HOLD` crash or
   hold one step, named by pw.x `calculation` or by program. `PWGUI_FAKE_STEPS=<dir>` replays a real

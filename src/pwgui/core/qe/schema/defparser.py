@@ -408,6 +408,8 @@ class _VarDoc:
     """Documentation collected from a variable (or vargroup) body."""
 
     default_text: str | None = None
+    literal_default: bool = True  # not "computed", a formula or a choice of cases
+    units: str | None = None
     status: str | None = None
     info: list[str] = field(default_factory=list)
     raw_info: list[str] = field(default_factory=list)
@@ -418,7 +420,36 @@ class _VarDoc:
     nested: list[Command] = field(default_factory=list)  # variables misplaced inside this body
 
 
-_SINGLE_ARG = frozenset({"info", "label", "message", "default", "status", "see", "format"})
+_SINGLE_ARG = frozenset({"info", "label", "message", "status", "see", "format"})
+#: since QE 7.6: ``default -kind KIND {...}`` and ``units -kind conditional {...}``
+_VALUE_KINDS = frozenset({"conditional", "computed", "expr", "ref"})
+
+
+def _value(cmd: Command, b: _Builder) -> tuple[str, bool]:
+    """The text of a ``default`` or ``units`` command, and whether it is a plain value."""
+    opts, positional = _options(cmd, b)
+    kind = opts.pop("kind", None)
+    if len(positional) != 1 or opts or (kind is not None and kind not in _VALUE_KINDS):
+        b.warn(f"'{cmd.name}' expects one argument, got {len(cmd.words) - 1}", cmd.line)
+        return "", False
+    body = positional[0]
+    if kind is None:
+        return clean_text(body.text), True
+    if kind == "computed":
+        text = clean_text(body.text)
+        return ("computed by the program" if text == "internal" else text), False
+    if kind != "conditional":
+        return clean_text(body.text), False
+    parts: list[str] = []
+    for case in _children(body, b):
+        case_opts, value = _options(case, b)
+        if case.name != "case" or len(value) != 1:
+            b.warn(f"unexpected '{case.name}' in {cmd.name}", case.line)
+            continue
+        text = " ".join(clean_text(value[0].text).split())
+        test = " ".join(clean_text(case_opts.get("test", "")).split())
+        parts.append(f"{text} if {test}" if test else f"otherwise {text}" if parts else text)
+    return "; ".join(parts), False
 
 
 def _collect_doc(body: Word, b: _Builder, members: tuple[str, ...] = ()) -> _VarDoc:
@@ -440,7 +471,11 @@ def _collect_into(
             doc.info.append(clean_text(text_word.text))
             doc.raw_info.append(text_word.text)
         elif name == "default" and text_word is not None:
-            doc.default_text = clean_text(text_word.text)
+            doc.default_text, doc.literal_default = _value(c, b)
+        elif name == "units" and text_word is not None:
+            doc.units = _value(c, b)[0]
+        elif name == "dimensionality":
+            continue  # "energy", "length": the units say it, and more
         elif name == "status" and text_word is not None:
             doc.status = clean_text(text_word.text)
         elif name == "see" and text_word is not None:
@@ -475,6 +510,9 @@ def _collect_options(cmd: Command, b: _Builder, doc: _VarDoc) -> None:
         elif c.name == "opt":
             opts, pos = _options(c, b)
             values = option_values(opts.get("val", ""))
+            values += tuple(v for v in option_values(opts.get("alias", "")) if v not in values)
+            for unknown in sorted(set(opts) - {"val", "alias"}):
+                b.warn(f"unexpected '-{unknown}' of 'opt'", c.line)
             text = pos[-1].text if pos and pos[-1].braced else ""
             doc.raw_info.append(text)
             if values:
@@ -500,8 +538,11 @@ def _make_variable(
         kind=kind,
         namelist=ctx.namelist,
         card=ctx.card,
-        default=parse_default(default_text, type_) if default_text else None,
+        default=(
+            parse_default(default_text, type_) if default_text and doc.literal_default else None
+        ),
         default_text=default_text,
+        units=doc.units,
         status=doc.status,
         info="\n\n".join(t for t in doc.info if t),
         options=tuple(doc.options),

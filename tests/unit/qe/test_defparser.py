@@ -206,3 +206,66 @@ def test_vendored_defs_parse_without_new_warnings(def_path: Path) -> None:
     )
     assert schema.source["sha256"]
     assert len(schema.source["sha256"]) == 64
+
+
+# ------------------------------------------------------------------ constructs new in QE 7.6
+NEW = """
+input_description -program pw.x {
+  namelist CONTROL {
+    var nstep -type INTEGER {
+      default -kind conditional {
+        case -test {@ref calculation=='scf'} { 1 }
+        case { 50 }
+      }
+    }
+    var ecutrho -type REAL {
+      dimensionality { energy }
+      units { Ry }
+      default -kind expr { 4 * @ref ecutwfc }
+    }
+    var amass -type REAL { default -kind computed { internal } }
+    var tau -type REAL {
+      units -kind conditional {
+        case -test {unit=='bohr'} { bohr }
+        case { alat }
+      }
+      default { 0.5 }
+    }
+    var smearing -type CHARACTER {
+      options { opt -val 'fermi-dirac' -alias {'f-d', 'fd'} { Fermi } }
+    }
+    %s
+  }
+}
+"""
+
+
+def test_defaults_units_and_aliases_of_qe_7_6() -> None:
+    schema = parse_def(NEW % "", "7.6")
+    assert schema.warnings == ()
+    found = {v.name: v for v in schema.namelist("CONTROL").variables}
+    assert found["nstep"].default is None  # no single value
+    assert found["nstep"].default_text == "1 if calculation=='scf'; otherwise 50"
+    assert (found["ecutrho"].default, found["ecutrho"].units) == (None, "Ry")
+    assert found["ecutrho"].default_text == "4 * ecutwfc"
+    assert found["amass"].default_text == "computed by the program"
+    assert (found["tau"].default, found["tau"].units) == (
+        0.5,
+        "bohr if unit=='bohr'; otherwise alat",
+    )
+    assert found["smearing"].allowed_values == ("fermi-dirac", "f-d", "fd")
+    assert found["smearing"].canonical("FD") == "fermi-dirac"
+    assert type(schema).from_json(schema.to_json()) == schema
+
+
+@pytest.mark.parametrize(
+    ("body", "text"),
+    [
+        ("default -kind magic { 1 }", "'default' expects one argument"),
+        ("default -kind conditional { when { 1 } }", "unexpected 'when' in default"),
+        ("options { opt -val 1 -since 7.6 { x } }", "unexpected '-since' of 'opt'"),
+    ],
+)
+def test_unknown_forms_of_them_are_noticed(body, text) -> None:
+    schema = parse_def(NEW % f"var x -type INTEGER {{ {body} }}", "7.6")
+    assert [text in str(w) for w in schema.warnings] == [True]

@@ -1,0 +1,153 @@
+{
+ "cards": [],
+ "intro": "Purpose of dos.x:\n    calculates the Density of States (DOS)\n    (separated into up and down components for DSDA)\n\n\nStructure of the input data:\n============================\n\n   &DOS\n     ...\n   /\n\nIMPORTANT: since v.5 namelist name is &DOS and no longer &INPUTPP",
+ "namelists": [
+  {
+   "name": "DOS",
+   "variables": [
+    {
+     "default": "pwscf",
+     "default_text": "'pwscf'",
+     "info": "prefix of input file produced by pw.x\n(wavefunctions are not needed)",
+     "kind": "scalar",
+     "name": "prefix",
+     "namelist": "DOS",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "from_environment if ESPRESSO_TMPDIR is set; otherwise './'",
+     "info": "directory containing the input data, i.e. the same as in pw.x",
+     "kind": "scalar",
+     "name": "outdir",
+     "namelist": "DOS",
+     "type": "CHARACTER"
+    },
+    {
+     "default_text": "''",
+     "info": "By default this is set to 'smearing' if degauss is given\nin input; otherwise the method is read from the xml data file.",
+     "kind": "scalar",
+     "name": "bz_sum",
+     "namelist": "DOS",
+     "options": [
+      {
+       "info": "integration using gaussian smearing. In fact currently\nany string not related to tetrahedra defaults to smearing;",
+       "values": [
+        "smearing"
+       ]
+      },
+      {
+       "info": "Tetrahedron method, Bloechl's version:\nP.E. Bloechl, PRB 49, 16223 (1994)\nRequires uniform grid of k-points, to be\nautomatically generated in pw.x.",
+       "values": [
+        "tetrahedra"
+       ]
+      },
+      {
+       "info": "Original linear tetrahedron method.\nTo be used only as a reference;\nthe optimized tetrahedron method is more efficient.",
+       "values": [
+        "tetrahedra_lin"
+       ]
+      },
+      {
+       "info": "Optimized tetrahedron method:\nsee M. Kawamura, PRB 89, 094515 (2014).",
+       "values": [
+        "tetrahedra_opt"
+       ]
+      }
+     ],
+     "options_info": "Keyword selecting  the method for BZ summation. Available options are:",
+     "type": "CHARACTER"
+    },
+    {
+     "default": 0,
+     "default_text": "0",
+     "kind": "scalar",
+     "name": "ngauss",
+     "namelist": "DOS",
+     "options": [
+      {
+       "info": "Simple Gaussian.",
+       "values": [
+        "0"
+       ]
+      },
+      {
+       "info": "Methfessel-Paxton of order 1.",
+       "values": [
+        "1"
+       ]
+      },
+      {
+       "info": "\"cold smearing\" (Marzari-Vanderbilt-DeVita-Payne).",
+       "values": [
+        "-1"
+       ]
+      },
+      {
+       "info": "Fermi-Dirac function.",
+       "values": [
+        "-99"
+       ]
+      }
+     ],
+     "options_info": "Type of gaussian broadening.",
+     "status": "optional",
+     "type": "INTEGER"
+    },
+    {
+     "default": 0.0,
+     "default_text": "0.0",
+     "info": "gaussian broadening, Ry (not eV!)\n(see below)",
+     "kind": "scalar",
+     "name": "degauss",
+     "namelist": "DOS",
+     "type": "REAL",
+     "units": "Ry"
+    },
+    {
+     "default_text": "computed by the program",
+     "info": "min, max energy for DOS plot. If unspecified, the\nlower and/or upper band value, plus/minus 3 times the\nvalue of the gaussian smearing if present, will be used.",
+     "kind": "scalar",
+     "name": "Emin",
+     "namelist": "DOS",
+     "type": "REAL",
+     "units": "eV"
+    },
+    {
+     "default_text": "computed by the program",
+     "info": "min, max energy for DOS plot. If unspecified, the\nlower and/or upper band value, plus/minus 3 times the\nvalue of the gaussian smearing if present, will be used.",
+     "kind": "scalar",
+     "name": "Emax",
+     "namelist": "DOS",
+     "type": "REAL",
+     "units": "eV"
+    },
+    {
+     "default": 0.01,
+     "default_text": "0.01",
+     "info": "energy grid step",
+     "kind": "scalar",
+     "name": "DeltaE",
+     "namelist": "DOS",
+     "type": "REAL",
+     "units": "eV"
+    },
+    {
+     "default_text": "prefix // '.dos'",
+     "info": "output file containing DOS(E)",
+     "kind": "scalar",
+     "name": "fildos",
+     "namelist": "DOS",
+     "type": "CHARACTER"
+    }
+   ]
+  }
+ ],
+ "package": "PWscf",
+ "program": "dos.x",
+ "qe_version": "7.6",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_DOS.def",
+  "sha256": "e3d8ff546675080c1e55223f81e35fab1adeab16619b2551e4f5157fb85c0af1"
+ }
+}

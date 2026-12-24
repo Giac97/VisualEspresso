@@ -28,6 +28,7 @@ class OpticsData:
     ieps: NDArray[np.float64] | None
     metal: bool = False
     error: str = ""
+    note: str = ""  # a correction made to the program's output
 
     @property
     def static(self) -> NDArray[np.float64] | None:
@@ -72,6 +73,7 @@ def load_optics(workdir: str | Path, step: str | None = None) -> OpticsData:
         arr("loss"),
         arr("ieps"),
         metal,
+        note=str(data.get("note", "")),
     )
 
 

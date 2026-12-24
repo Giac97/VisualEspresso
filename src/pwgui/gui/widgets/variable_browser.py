@@ -47,6 +47,8 @@ def variable_html(var: Variable) -> str:
     rows: list[tuple[str, str]] = []
     if var.default_text:
         rows.append(("Default", f"<code>{e(var.default_text)}</code>"))
+    if var.units:
+        rows.append(("Units", e(var.units)))
     if var.condition:
         rows.append(("Used when", e(var.condition)))
     if var.group:

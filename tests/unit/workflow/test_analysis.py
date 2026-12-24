@@ -6,6 +6,7 @@ import gzip
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from pwgui.core.qe.results import results_table
@@ -212,3 +213,56 @@ def test_hp_step(tmp_path) -> None:
     assert analysis_summary({"kind": "hubbard", "u": [["Ni1", None, 7.9401]]}) == "U Ni1 7.94 eV"
     with pytest.raises(PwguiError, match="Hubbard_parameters"):
         analyze_step(tmp_path, Step("other", "hp", parent="scf"), ["Fe"])
+
+
+# ---------------------------------------------------------------- QE 7.6's epsilon.x (M8 WP1)
+def _as_qe(steps: Path, version: str, spin: str = "", factor: float = 4.0) -> None:
+    """The real 7.5 run as another version writes it, with χ times ``factor``."""
+    run = steps / "epsilon"
+    out = run / "epsilon.out"
+    out.write_text(out.read_text().replace("v.7.5", f"v.{version}"))
+    for name, one in (("epsr", 1.0), ("epsi", 0.0), ("ieps", 1.0)):
+        path = run / f"{name}_pwgui.dat"
+        rows = np.loadtxt(path)
+        rows[:, 1:] = one + factor * (rows[:, 1:] - one)
+        np.savetxt(path, rows)
+    nscf = steps / "onscf" / "pw.in"
+    nscf.write_text(nscf.read_text().replace("&SYSTEM\n", f"&SYSTEM\n{spin}"))
+
+
+def _spectra(steps: Path) -> tuple[dict, dict]:
+    summary = analyze_step(steps, Step("epsilon", "eps", "onscf"), ["Si", "Si"])
+    assert summary is not None
+    return summary, load_step_results(steps / "epsilon")
+
+
+def test_epsilon_of_qe_7_6_is_corrected(post_run) -> None:
+    steps = post_run("si-optics")
+    _, right = _spectra(steps)
+    assert right["note"] == ""
+    _as_qe(steps, "7.6")
+    summary, found = _spectra(steps)
+    assert "four times too large" in summary["note"]
+    assert found["note"] == summary["note"]
+    for key in ("eps1", "eps2", "ieps"):
+        assert np.allclose(found[key], right[key], atol=1e-6), key
+    assert np.allclose(found["loss"], right["loss"], atol=1e-5)  # follows from ε₁ and ε₂
+
+
+@pytest.mark.parametrize(
+    ("version", "spin"),
+    [
+        ("7.5", ""),
+        ("7.7", ""),
+        ("7.6.1", ""),
+        ("7.6", "  nspin = 2\n"),
+        ("7.6", "  noncolin = .true.\n"),
+    ],
+)
+def test_other_epsilon_runs_are_left_alone(post_run, version, spin) -> None:
+    steps = post_run("si-optics")
+    _, before = _spectra(steps)
+    _as_qe(steps, version, spin, factor=1.0)
+    summary, found = _spectra(steps)
+    assert "note" not in summary
+    assert np.allclose(found["eps1"], before["eps1"])

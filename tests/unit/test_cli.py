@@ -67,6 +67,12 @@ def test_doc(capsys) -> None:
     assert "marzari-vanderbilt, cold, m-v, mv" in out
     code, out, _ = run(capsys, "doc", "starting_magnetization(1)")
     assert out.startswith("starting_magnetization(1:ntyp)")
+    code, out, _ = run(capsys, "doc", "ecutrho", "--qe-version", "7.6")
+    assert code == 0
+    assert "Units:   Ry" in out
+    code, out, _ = run(capsys, "doc", "ecutrho", "--qe-version", "7.5")
+    assert code == 0
+    assert "Units:" not in out
     code, out, _ = run(capsys, "doc", "tr2_ph", "--program", "ph")
     assert code == 0
 

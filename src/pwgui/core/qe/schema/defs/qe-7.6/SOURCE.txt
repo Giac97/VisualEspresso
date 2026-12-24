@@ -1,0 +1,16 @@
+Quantum ESPRESSO input definitions for QE 7.6
+Tag: qe-7.6
+Fetched: 2026-12-24
+License: GNU GPL (same as Quantum ESPRESSO); files are unmodified upstream copies.
+
+pw  INPUT_PW.def  sha256=2c8416bc529df0110e6dd134ca9f0ee1c1ced93dadab76fd2cbf6fda492859b9  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PW/Doc/INPUT_PW.def
+ph  INPUT_PH.def  sha256=4ef5e4bb4bb3fda616cc5ffc07629a2c5e6aff20311ad93c6949b2de60c752a4  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PHonon/Doc/INPUT_PH.def
+pp  INPUT_PP.def  sha256=575c8fb3e085330aa00b82935e739a756620371a6a60540ed8c6b11911c60602  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PP/Doc/INPUT_PP.def
+bands  INPUT_BANDS.def  sha256=469b1f68d67ed8e02b1ba73228a1833fb760697cf3d85c20f8cfced0f04109a6  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PP/Doc/INPUT_BANDS.def
+dos  INPUT_DOS.def  sha256=e3d8ff546675080c1e55223f81e35fab1adeab16619b2551e4f5157fb85c0af1  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PP/Doc/INPUT_DOS.def
+projwfc  INPUT_PROJWFC.def  sha256=91f1892aa71d2df4f3d0370f7eff238c0e9130cecb2f9e3b6c915ae374ee027c  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PP/Doc/INPUT_PROJWFC.def
+hp  INPUT_HP.def  sha256=1f9a9d9756626204f477c8b5aecaf25f0a437e3f4b10be777169c8d408c495aa  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/HP/Doc/INPUT_HP.def
+pw2wannier90  INPUT_pw2wannier90.def  sha256=9393aa4b32106fb15c20d53c6e755c21d29380316daf1f48ce786195a7600e1b  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PP/Doc/INPUT_pw2wannier90.def
+q2r  INPUT_Q2R.def  sha256=16d092319f8e0564d2b3af92489d33a198dcf41817b0b4f3b3ffa77c82018b5b  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PHonon/Doc/INPUT_Q2R.def
+matdyn  INPUT_MATDYN.def  sha256=4dfd4b869c0ec5fe335d15b21630b35ccbbb576fe4a7424782e90bfad62697f7  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/PHonon/Doc/INPUT_MATDYN.def
+neb  INPUT_NEB.def  sha256=db4d76f0ae43b3fd6a83da3053e8e50f0f1741ef6350f65c19ffccbd10aec9fc  https://gitlab.com/QEF/q-e/-/raw/qe-7.6/NEB/Doc/INPUT_NEB.def

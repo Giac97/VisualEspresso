@@ -2,6 +2,7 @@
 """The Wannier document (M5 WP7): centres, spreads, convergence and the bands over the DFT
 bands, from a replayed real Si run."""
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -100,6 +101,10 @@ def test_optics_document(qtbot, fake_qe, post_run, tmp_path, monkeypatch) -> Non
     doc.quantity.setCurrentIndex(doc.quantity.findData("loss"))
     assert doc.current_key() == "loss"
     assert doc.table.item(0, 0).text() == "ε₁(0)"
+    assert doc.note.isHidden()  # QE 7.5 needs no correction
+    told = OpticsDocument(dataclasses.replace(data, note="corrected"), tmp_path / "wf")
+    qtbot.addWidget(told)
+    assert not told.note.isHidden()
     window = MainWindow()
     qtbot.addWidget(window)
     window.open_optics(tmp_path / "wf", "Si")

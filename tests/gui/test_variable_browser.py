@@ -56,6 +56,12 @@ def test_help_html_escapes_and_lists_options() -> None:
     assert dimensions(smearing) == ""
 
 
+def test_help_shows_units_where_qe_documents_them() -> None:
+    assert "<code>4 * ecutwfc</code>" in variable_html(load_schema("pw", "7.6").find("ecutrho"))
+    assert "Units" in variable_html(load_schema("pw", "7.6").find("ecutrho"))
+    assert "Units" not in variable_html(load_schema("pw", "7.5").find("ecutrho"))
+
+
 def test_reference_dialog_switches_program(qtbot) -> None:
     dialog = VariableReferenceDialog("7.5")
     qtbot.addWidget(dialog)

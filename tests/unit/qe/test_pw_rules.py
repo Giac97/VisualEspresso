@@ -54,7 +54,8 @@ def test_pw_defaults_match_the_schema() -> None:
             assert var.default == value, name
         else:  # text-only default in the .def file
             assert str(value).rstrip("0").rstrip(".") in var.default_text.replace("D0", ""), name
-    assert "50 for the other cases" in lookup("pw", "nstep").default_text
+    assert "50 for the other cases" in lookup("pw", "nstep", "7.5").default_text
+    assert lookup("pw", "nstep", "7.6").default_text.endswith("otherwise 50")
 
 
 def test_run_targets_defaults_and_units() -> None:

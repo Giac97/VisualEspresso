@@ -315,10 +315,10 @@ def eam_qe(tmp_path) -> Path:
 def fake_qe(tmp_path) -> Path:
     """A bin directory with fake ``pw.x`` and ``mpirun`` scripts (POSIX). ``PWGUI_FAKE`` selects
     the behavior: unset (success, writes a real Si XML), ``crash``, ``sleep`` (``PWGUI_FAKE_SLEEP``
-    seconds, default 30, then success), ``nodone``, or ``replay:<pw.out>``: writes that file in
-    chunks of 40 lines (``PWGUI_FAKE_DELAY`` s apart, default 0.02), holding 30 s after line
-    ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the default, writing the XML named by
-    ``PWGUI_FAKE_XML`` (default: the Si SCF XML).
+    seconds, default 30, or until the file ``PWGUI_FAKE_UNTIL`` exists; then success), ``nodone``,
+    or ``replay:<pw.out>``: writes that file in chunks of 40 lines (``PWGUI_FAKE_DELAY`` s apart,
+    default 0.02), holding 30 s after line ``PWGUI_FAKE_PAUSE_AT`` if set, then succeeds like the
+    default, writing the XML named by ``PWGUI_FAKE_XML`` (default: the Si SCF XML).
 
     Workflows: fake ``dos.x``, ``projwfc.x``, ``pp.x`` and ``hp.x`` check that their input names
     an existing ``outdir`` and write the files it names (hp.x: ``<prefix>.Hubbard_parameters.dat``,
@@ -390,7 +390,10 @@ case "$PWGUI_FAKE" in
  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 END
     exit 1 ;;
-  sleep) sleep "${{PWGUI_FAKE_SLEEP:-30}}" ;;
+  sleep)
+    if [ -n "$PWGUI_FAKE_UNTIL" ]; then
+      n=0; while [ ! -e "$PWGUI_FAKE_UNTIL" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+    else sleep "${{PWGUI_FAKE_SLEEP:-30}}"; fi ;;
   nodone) exit 0 ;;
 esac
 mkdir -p out/pwgui.save && cp {xml} out/pwgui.save/data-file-schema.xml

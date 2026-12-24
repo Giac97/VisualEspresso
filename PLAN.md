@@ -737,6 +737,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 59. **Interfaces are made from two slabs** (2026-12-24, M7 WP6) with PWGui's own lattice matching, not
     pymatgen's: equivalent cells once, with strain and twist. With this, M7's work packages are done.
 
+60. **QE 7.6 is supported beside 7.5** (2026-12-24, M8 WP1), and is the version the installers will carry. Its
+    epsilon.x gives a susceptibility four times too large without spin; PWGui corrects exactly that version
+    and notes it, instead of refusing it or shipping a patched build.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?

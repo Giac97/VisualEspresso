@@ -12,11 +12,16 @@ its source (``PP/src/epsilon.f90``, QE 7.5). It reads a pw.x ``nscf`` run that s
 
 It decides itself whether the system is a metal (smearing or tetrahedra: intraband terms with
 ``intrasmear``) from the nscf's occupations. Energies are in eV.
+
+**QE 7.6** rewrote it: non-local terms of the pseudopotential are included (Si's ε₁(0) is about 15 %
+lower than with 7.5), and without spin χ = ε - 1 comes out **4 times too large** (QE commit cb905445
+corrects it after the release). :func:`corrected` undoes that.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -229,6 +234,32 @@ def read_epsilon(directory: Path, prefix: str = DEFAULT_PREFIX) -> OpticsResult:
     return OpticsResult(energies, eps1, eps2, loss, ieps)
 
 
+_BANNER = re.compile(r"Program\s+\S+\s+v\.(\S+)\s+starts")
+_SPIN = re.compile(
+    r"^\s*(?:nspin\s*=\s*[24]|noncolin\s*=\s*\.true\.)", re.IGNORECASE | re.MULTILINE
+)
+CORRECTION_NOTE = (
+    "epsilon.x of QE 7.6 gives χ = ε - 1 four times too large without spin (a known error, "
+    "corrected in later versions). These spectra are corrected; the files in the run's directory "
+    "are not."
+)
+
+
+def needs_correction(epsilon_out: str, nscf_input: str) -> bool:
+    """Whether a run's spectra have QE 7.6's factor of 4: from ``epsilon.out`` and the input of
+    the pw.x run it read. Exactly 7.6 has it, and only without spin."""
+    banner = _BANNER.search(epsilon_out)
+    return banner is not None and banner.group(1) == "7.6" and _SPIN.search(nscf_input) is None
+
+
+def corrected(result: OpticsResult) -> OpticsResult:
+    """``result`` with χ divided by 4, and the loss function that follows from it."""
+    eps1 = 1.0 + (result.eps1 - 1.0) / 4.0
+    eps2 = result.eps2 / 4.0
+    loss = eps2 / (eps1**2 + eps2**2)
+    return OpticsResult(result.energies_ev, eps1, eps2, loss, 1.0 + (result.ieps - 1.0) / 4.0)
+
+
 def is_finite(result: OpticsResult) -> bool:
     return bool(
         all(
@@ -239,14 +270,17 @@ def is_finite(result: OpticsResult) -> bool:
 
 
 __all__ = [
+    "CORRECTION_NOTE",
     "MANAGED",
     "SMEAR_TYPES",
     "OpticsError",
     "OpticsResult",
+    "corrected",
     "epsilon_parameters",
     "epsilon_text",
     "mesh_for",
     "nbnd_for",
+    "needs_correction",
     "nscf_for",
     "optics_issues",
     "output_names",

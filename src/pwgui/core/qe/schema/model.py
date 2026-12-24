@@ -57,6 +57,7 @@ class Variable:
     card: str | None = None  # for card items
     default: DefaultValue = None  # typed default when the text is a plain literal
     default_text: str | None = None  # default exactly as documented
+    units: str | None = None  # as documented since QE 7.6, e.g. "Ry bohr^-1"
     status: str | None = None  # e.g. "REQUIRED"
     info: str = ""
     options: tuple[Option, ...] = ()
@@ -116,6 +117,7 @@ class Variable:
             "card": self.card,
             "default": self.default,
             "default_text": self.default_text,
+            "units": self.units,
             "status": self.status,
             "info": self.info,
             "options": [o.to_json() for o in self.options],
@@ -141,6 +143,7 @@ class Variable:
             card=d.get("card"),
             default=d.get("default"),
             default_text=d.get("default_text"),
+            units=d.get("units"),
             status=d.get("status"),
             info=d.get("info", ""),
             options=tuple(Option.from_json(o) for o in d.get("options", [])),

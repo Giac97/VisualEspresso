@@ -22,13 +22,12 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe import bse, epw, gw, neb, phonon, supercond, vibrations
+from pwgui.core.qe import bse, epw, gw, neb, optics, phonon, supercond, vibrations
 from pwgui.core.qe.bader import ACF, ELECTRON_TOLERANCE, read_acf
 from pwgui.core.qe.bader import summary as bader_summary
 from pwgui.core.qe.electronic import Drop, band_edges, read_bands, work_function
 from pwgui.core.qe.hp import read_hubbard_parameters
 from pwgui.core.qe.kpath import KPath
-from pwgui.core.qe.optics import read_epsilon
 from pwgui.core.qe.post import WANNIER_SEEDNAME
 from pwgui.core.qe.post_out import cube_quantity, read_cube, read_dos, read_pdos, read_projwfc_out
 from pwgui.core.qe.pw_input import DEFAULT_PREFIX
@@ -361,13 +360,19 @@ def _wannier(stepdir: Path) -> dict[str, Any]:
 
 
 def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
-    prefix = DEFAULT_PREFIX
-    text = (stepdir / step.input_name).read_text() if (stepdir / step.input_name).is_file() else ""
-    for line in text.splitlines():
+    def text(path: Path) -> str:
+        return path.read_text(errors="replace") if path.is_file() else ""
+
+    names = {"prefix": DEFAULT_PREFIX, "outdir": ""}
+    for line in text(stepdir / step.input_name).splitlines():
         key, _, value = line.partition("=")
-        if key.strip() == "prefix":
-            prefix = value.strip().strip("'")
-    result = read_epsilon(stepdir, prefix)
+        if key.strip() in names:
+            names[key.strip()] = value.strip().strip("'")
+    result = optics.read_epsilon(stepdir, names["prefix"])
+    nscf_input = text((stepdir / names["outdir"]).parent / "pw.in")
+    note = ""
+    if optics.needs_correction(text(stepdir / step.output_name), nscf_input):
+        result, note = optics.corrected(result), optics.CORRECTION_NOTE
     write_step_results(
         stepdir,
         "optics",
@@ -377,6 +382,7 @@ def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
             "eps2": result.eps2,
             "loss": result.loss,
             "ieps": result.ieps,
+            "note": note,
         },
     )
     peaks = [result.peak(axis) for axis in range(3)]
@@ -386,6 +392,7 @@ def _optics(stepdir: Path, step: Step) -> dict[str, Any]:
         "peak_ev": [p[0] for p in peaks],
         "peak_eps2": [p[1] for p in peaks],
         "wmax_ev": float(result.energies_ev[-1]),
+        **({"note": note} if note else {}),
     }
 
 

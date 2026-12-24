@@ -9,6 +9,7 @@ runs (QE 7.5, 2026-12-23).
 """
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -118,7 +119,11 @@ def test_si_optical_spectra(tmp_path, what) -> None:
         static = float(data.eps1[0].mean())
         onset = float(data.energies_ev[np.argmax(data.eps2[:, 0] > 0.05 * data.eps2[:, 0].max())])
         print("epsilon static", static, "onset", onset)
-        assert 15.0 < static < 18.5  # 16.8 at this mesh; 16.1 at 0.18 (not converged)
+        # at this mesh; since 7.6 epsilon.x includes the pseudopotential's non-local terms
+        out = (tmp_path / "wf" / "steps" / "epsilon" / "epsilon.out").read_text()
+        old = re.search(r"v\.7\.[0-5]\b", out) is not None
+        assert static == pytest.approx(16.8 if old else 14.37, abs=0.3)
+        assert bool(data.note) == ("v.7.6 " in out)  # its factor of 4 is taken out
         assert 2.0 < onset < 3.2  # ε₂ starts near the direct gap (about 2.5 eV in LDA)
     else:
         from pwgui.core.workflow.tddfpt_data import load_tddfpt

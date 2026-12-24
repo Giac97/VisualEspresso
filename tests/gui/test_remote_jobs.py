@@ -178,6 +178,8 @@ def test_job_manager_polls_syncs_and_fetches_a_remote_run(
     qtbot, remote, tmp_path, fake_remote, monkeypatch
 ) -> None:
     workdir = tmp_path / "remote-si"
+    finish = tmp_path / "finish"  # the run ends when the test says so, however slow the machine
+    monkeypatch.setenv("PWGUI_FAKE_UNTIL", str(finish))
     submission = remote.submit(workdir)
     remote_dir = Path(submission.remote_dir)
     wait_for(lambda: read_job(remote_dir).get("state") == "running")
@@ -195,7 +197,8 @@ def test_job_manager_polls_syncs_and_fetches_a_remote_run(
     assert job.status == "running"
     assert not job.disconnected
     assert any(c["program"] == "squeue" for c in fake_remote.calls())
-    assert read_job(workdir)["state"] in ("running", "done")
+    assert read_job(workdir)["state"] == "running"
+    finish.touch()
 
     # The job finishes; the mirror is fetched once (no wavefunctions) and collected.
     wait_for(lambda: read_job(remote_dir).get("state") == "done")

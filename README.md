@@ -65,7 +65,7 @@ common cause of failed runs.
 
 ```bash
 pwgui info si.cif                    # formula, QE species, symmetry, k-mesh
-pwgui doc ecutrho                    # type, default and help for any pw.x variable (QE 7.5 schema)
+pwgui doc ecutrho                    # type, default and help for any pw.x variable (QE 7.6; --qe-version 7.5)
 pwgui input si.cif -o pw.in          # pw.in with smart defaults; issues are printed, errors stop it
 pwgui input si.cif --set ecutwfc=50 --set system.occupations=\'smearing\' -o pw.in
 pwgui input si.cif --calc vc-relax --precision high --fmax 0.01 --press 0 -o pw.in   # eV/Å, GPa

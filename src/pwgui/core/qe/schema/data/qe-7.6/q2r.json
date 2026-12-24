@@ -1,0 +1,150 @@
+{
+ "cards": [
+  {
+   "items": [
+    {
+     "card": "<line>",
+     "condition": "file {fildyn}0 does not exist",
+     "info": "dimensions of the FFT grid formed by the q-point grid",
+     "kind": "card-item",
+     "name": "nr1",
+     "type": "INTEGER"
+    },
+    {
+     "card": "<line>",
+     "condition": "file {fildyn}0 does not exist",
+     "info": "dimensions of the FFT grid formed by the q-point grid",
+     "kind": "card-item",
+     "name": "nr2",
+     "type": "INTEGER"
+    },
+    {
+     "card": "<line>",
+     "condition": "file {fildyn}0 does not exist",
+     "info": "dimensions of the FFT grid formed by the q-point grid",
+     "kind": "card-item",
+     "name": "nr3",
+     "type": "INTEGER"
+    }
+   ],
+   "name": "",
+   "nameless": true
+  },
+  {
+   "items": [
+    {
+     "card": "fileSpecs",
+     "condition": "file {fildyn}0 does not exist",
+     "info": "number of files containing C(q_n), n=1,nfile",
+     "kind": "card-item",
+     "name": "nfile",
+     "type": "INTEGER"
+    },
+    {
+     "card": "fileSpecs",
+     "condition": "file {fildyn}0 does not exist",
+     "info": "names of the files containing C(q_n), n=1,nfile\n\nNote that the name and order of files is not important as\nlong as q=0 is the first.",
+     "kind": "card-item",
+     "name": "file",
+     "refs": [
+      "nfile"
+     ],
+     "type": "CHARACTER"
+    }
+   ],
+   "name": "fileSpecs",
+   "nameless": true
+  }
+ ],
+ "intro": "Purpose of q2r.x:\n\nIt reads force constant matrices C(q) produced by the ph.x code\nfor a grid of q-points and calculates the corresponding set\nof interatomic force constants (IFC), C(R)\n\nInput data format: [ ] = it depends\n\nStructure of the input data:\n========================================================================\n\n&INPUT\n   ...specs of namelist variables...\n/\n\n[ nr1 nr2 nr3\n  nfile\n     file(1)\n     file(2)\n     ...\n     file(nfile) ]",
+ "namelists": [
+  {
+   "name": "INPUT",
+   "variables": [
+    {
+     "info": "Input file name (must be specified).\n\n\"fildyn\"0 contains information on the q-point grid\n\n\"fildyn\"1-N contain force constants C_n = C(q_n),\n     where n = 1,...N, where N is the number of\n     q-points in the irreducible brillouin zone.\n\nNormally this should be the same as specified on input\nto the phonon code.\n\nIn the non collinear/spin-orbit case the files\nproduced by ph.x are in .xml format. In this case\nfildyn is the same as in the phonon code + the\n.xml extension.",
+     "kind": "scalar",
+     "name": "fildyn",
+     "namelist": "INPUT",
+     "status": "REQUIRED",
+     "type": "CHARACTER"
+    },
+    {
+     "info": "Output file containing the IFC in real space (must be specified)",
+     "kind": "scalar",
+     "name": "flfrc",
+     "namelist": "INPUT",
+     "status": "REQUIRED",
+     "type": "CHARACTER"
+    },
+    {
+     "default": "no",
+     "default_text": "'no'",
+     "kind": "scalar",
+     "name": "zasr",
+     "namelist": "INPUT",
+     "options": [
+      {
+       "info": "no Acoustic Sum Rules imposed",
+       "values": [
+        "no"
+       ]
+      },
+      {
+       "info": "previous implementation of the asr used\n(3 translational asr imposed by correction of\n the diagonal elements of the force-constants matrix)",
+       "values": [
+        "simple"
+       ]
+      },
+      {
+       "info": "3 translational asr imposed by optimized\ncorrection of the IFC (projection)",
+       "values": [
+        "crystal"
+       ]
+      },
+      {
+       "info": "3 translational asr + 1 rotational asr\nimposed by optimized correction of the IFC (the\nrotation axis is the direction of periodicity; it\nwill work only if this axis considered is one of\nthe cartesian axis).",
+       "values": [
+        "one-dim"
+       ]
+      },
+      {
+       "info": "3 translational asr + 3 rotational asr\nimposed by optimized correction of the IFC.",
+       "values": [
+        "zero-dim"
+       ]
+      }
+     ],
+     "options_info": "Indicates the type of Acoustic Sum Rules used for the Born\neffective charges.\n\nAllowed values:\n\nNote that in certain cases, not all the rotational asr\ncan be applied (e.g. if there are only 2 atoms in a\nmolecule or if all the atoms are aligned, etc.).\nIn these cases the supplementary asr are cancelled\nduring the orthonormalization procedure (see below).",
+     "type": "CHARACTER"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "set to .true. to activate two-dimensional treatment\nof LO-TO splitting.",
+     "kind": "scalar",
+     "name": "loto_2d",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    },
+    {
+     "default": false,
+     "default_text": ".false.",
+     "info": "set to .true. to write long-range IFC into q2r IFC file.\nThis is required when enforcing asr='all' for infrared-\nactive solids in matdyn. An additional column will be written\nfor long-range part of IFC for text format, while a tag named\nIFC_LR will be created for xml format.",
+     "kind": "scalar",
+     "name": "write_lr",
+     "namelist": "INPUT",
+     "type": "LOGICAL"
+    }
+   ]
+  }
+ ],
+ "package": "PHonon",
+ "program": "q2r.x",
+ "qe_version": "7.6",
+ "schema_format": 1,
+ "source": {
+  "file": "INPUT_Q2R.def",
+  "sha256": "16d092319f8e0564d2b3af92489d33a198dcf41817b0b4f3b3ffa77c82018b5b"
+ }
+}

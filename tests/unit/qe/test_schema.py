@@ -203,3 +203,20 @@ def test_variable_parse_value() -> None:
         assert isinstance(var, Variable)
         with pytest.raises(SchemaError, match=name):
             var.parse_value(text)
+
+
+def test_qe_7_6_knows_what_pwgui_writes() -> None:
+    """Every variable and choice of 7.5 is still there, but for the spelling of dftd3_version."""
+    for program in registry.PROGRAMS:
+        old, new = load_schema(program, "7.5"), load_schema(program, "7.6")
+        for namelist in old.namelists:
+            current = {v.name.lower(): v for v in new.namelist(namelist.name).variables}
+            for var in namelist.variables:
+                now = current.get(var.name.lower())
+                assert now is not None, (program, var.name)
+                assert now.type == var.type
+                if now.allowed_values and var.name != "dftd3_version":
+                    assert set(var.allowed_values) <= set(now.allowed_values), var.name
+    pw = load_schema("pw", "7.6")
+    assert pw.find("exx_type") is not None
+    assert load_schema("pw", "7.5").find("exx_type") is None
