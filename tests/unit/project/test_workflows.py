@@ -249,7 +249,7 @@ def test_relax_root_stores_its_final_structure_only(lib, cfg, tmp_path, monkeypa
         final = steps["relax"].results["final_structure_id"]
         assert final != steps["relax"].structure_id
         assert {r.id for r in p.list_structures()} == {steps["relax"].structure_id, final}
-        assert "final_structure_id" not in steps["scf"].results
+        assert steps["scf"].results["final_structure_id"] == final  # what it ran on
 
 
 @posix

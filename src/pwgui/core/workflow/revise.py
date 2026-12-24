@@ -146,6 +146,11 @@ def _scan_options(workflow: Workflow, explicit: bool) -> ScanOptions:
 
 def workflow_options(workflow: Workflow) -> tuple[CalcOptions, list[str]]:
     """The options that plan ``workflow`` again, and notes on what they cannot carry over."""
+    if workflow.flow is not None or any(s.kind == "calc" for s in workflow.steps):
+        raise WorkflowError(
+            "This workflow comes from a custom flow, whose calculations each have their own "
+            "settings: change the flow and run it anew. (Resuming it as it is works.)"
+        )
     calc = workflow.root
     options, notes = options_from(calc)
     if workflow.study is None:

@@ -38,6 +38,7 @@ from pwgui.core.qe import (
 from pwgui.core.qe.hp import DEFAULT_CONV_THR_CHI, DEFAULT_Q_SPACING, hp_parameters
 from pwgui.core.qe.kpath import KPath, KPathError, kpath, kpath_issues
 from pwgui.core.qe.options import (
+    MD_CALCULATIONS,
     RELAX_CALCULATIONS,
     NebOptions,
     PostOptions,
@@ -52,7 +53,7 @@ from pwgui.core.qe.results import read_pw_xml
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.path import interpolate, match_final
-from pwgui.core.workflow.model import STARTS_FROM_PARENT, Step, Workflow
+from pwgui.core.workflow.model import SELF_CONSISTENT, STARTS_FROM_PARENT, Step, Workflow
 from pwgui.core.workflow.variants import variant_calculation
 from pwgui.errors import WorkflowError
 from pwgui.units import RY_EV
@@ -125,7 +126,10 @@ def moves_atoms(workflow: Workflow, name: str) -> bool:
     step = workflow.step(name)
     if step.kind in ("pw", "final"):
         calculation = str(workflow.root.get("control", "calculation", "scf"))
-        return calculation in RELAX_CALCULATIONS
+        return calculation in RELAX_CALCULATIONS | MD_CALCULATIONS
+    if step.kind == "calc":
+        calculation = str(workflow.calculation_of(name).get("control", "calculation", "scf"))
+        return calculation in RELAX_CALCULATIONS | MD_CALCULATIONS
     if step.kind == "variant":
         return bool(step.options.get("relax_ions"))
     return False
@@ -172,6 +176,11 @@ class _Renderer:
             elif step.kind == "final":
                 end = Structure.from_dict(step.options["structure"])
                 calc = dataclasses.replace(self.workflow.root, structure=end)
+            elif step.kind == "calc":
+                structure = parent.structure
+                if moves_atoms(self.workflow, step.parent):
+                    structure = self.structures.get(step.parent, structure)
+                calc = dataclasses.replace(self.workflow.calculation_of(name), structure=structure)
             elif step.kind == "variant":
                 # a parent that keeps its atoms: its exact input, not the XML's copy in bohr
                 structure = parent.structure
@@ -209,7 +218,7 @@ class _Renderer:
                 calc = build_nscf(parent, _post(step.options))
             elif step.kind == "environ":
                 relax = bool(step.options.get("solvent_relax"))  # both runs, or neither
-                fmax = self.workflow.root.get("control", "forc_conv_thr")
+                fmax = self.workflow.calculation_of(name).get("control", "forc_conv_thr")
                 calc = environ.solvated(parent, relax, float(fmax) if fmax else None)
             else:
                 raise WorkflowError(f"Step {name!r} ({step.kind}) does not run pw.x.")
@@ -279,7 +288,7 @@ class _Renderer:
             return False
         if step.kind == "scf":
             return True
-        if step.kind == "variant":
+        if step.kind in ("variant", "calc"):
             return moves_atoms(self.workflow, step.parent)
         if step.kind == "neb":
             root = self.workflow.root_step.name
@@ -402,7 +411,7 @@ class _Renderer:
         """``btp2 interpolate`` reads the nscf's XML in place; ``btp2 integrate`` gets the
         interpolation copied in. The 'input' only records the command."""
         scf_step = next(
-            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+            (a for a in self.workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT), None
         )
         if scf_step is None:
             raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
@@ -460,7 +469,7 @@ class _Renderer:
         """``bader <cube> [-ref <cube>]``: the cubes of the pp.x steps above are copied in. The
         'input' is only a record of the command (bader reads its files by name)."""
         scf_step = next(
-            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+            (a for a in self.workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT), None
         )
         if scf_step is None:
             raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
@@ -475,7 +484,7 @@ class _Renderer:
     def _render_tddfpt(self, step: Step) -> RenderedStep:
         """turbo_lanczos.x / turbo_eels.x / turbo_spectrum.x: they read the SCF's outdir."""
         scf_step = next(
-            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+            (a for a in self.workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT), None
         )
         if scf_step is None:
             raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
@@ -499,7 +508,7 @@ class _Renderer:
     def _render_phonon(self, step: Step) -> RenderedStep:
         """ph.x reads the SCF's outdir; q2r.x and matdyn.x the directory of the step above."""
         scf_step = next(
-            (a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf")), None
+            (a for a in self.workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT), None
         )
         if scf_step is None:
             raise WorkflowError(f"Step {step.name!r} needs an SCF step above it.")
@@ -550,7 +559,7 @@ class _Renderer:
         """The coupling step reads ph.x's files and the full-mesh nscf's outdir, a carrier's run the
         coupling step's; both by links. What they need to know from those (the erfc fit, the band
         edge on the fine mesh) exists only once the steps have run."""
-        scf_step = next(a for a in self.workflow.ancestors(step.name) if a.kind in ("pw", "scf"))
+        scf_step = next(a for a in self.workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT)
         scf = self.calculation(scf_step.name)
         post = _post(step.options)
         issues = _coupling_issues(scf, step)
@@ -643,7 +652,7 @@ class _Renderer:
 
     def _scf_fermi(self, step: Step) -> float | None:
         for ancestor in self.workflow.ancestors(step.name):
-            if ancestor.kind in ("pw", "scf") and ancestor.name in self.fermi:
+            if ancestor.kind in SELF_CONSISTENT and ancestor.name in self.fermi:
                 return self.fermi[ancestor.name]
         return None
 

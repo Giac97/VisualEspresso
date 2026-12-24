@@ -1863,29 +1863,38 @@ class MainWindow(QMainWindow):
         wf = self._project_call(lambda p: p.get_workflow(ident))
         return (wf.workdir, wf.label) if wf is not None else None
 
-    def open_electronic(self, workdir: Path, name: str) -> None:
+    def open_electronic(self, workdir: Path, name: str, step: str | None = None) -> None:
         """The band and DOS document of the workflow in ``workdir`` (read in the background;
-        an open one is shown again)."""
-        for doc in self.electronic_documents():
-            if doc.workdir == workdir:
-                self.documents.setCurrentWidget(doc)
-                return
+        an open one is shown again). ``step`` says which calculation of a custom flow."""
+
+        def show_again(calculation: str | None = None) -> bool:
+            for doc in self.electronic_documents():
+                if doc.workdir == workdir and calculation in (None, doc.data.calculation):
+                    self.documents.setCurrentWidget(doc)
+                    return True
+            return False
+
+        if step is None and show_again():
+            return
 
         def shown(data: ElectronicData) -> None:
+            if step is not None and not data.empty and show_again(data.calculation):
+                return
             if data.empty:
                 why = data.notes[0] if data.notes else "no bands, DOS or PDOS step"
                 self.statusBar().showMessage(f"{name}: nothing to plot yet ({why})", 15000)
                 return
             doc = ElectronicDocument(data, workdir, self)
             doc.status_message.connect(lambda text: self.statusBar().showMessage(text, 10000))
-            index = self.documents.addTab(doc, tab_label(f"Bands & DOS: {name}"))
+            title = f"{name} · {data.calculation}" if data.calculation else name
+            index = self.documents.addTab(doc, tab_label(f"Bands & DOS: {title}"))
             self.documents.setTabToolTip(index, str(workdir))
             self.documents.setCurrentIndex(index)
 
         def failed(exc: BaseException) -> None:
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
-        run_in_background(lambda: load_electronic(workdir, name), shown, failed, self)
+        run_in_background(lambda: load_electronic(workdir, name, step), shown, failed, self)
 
     def results_documents(self) -> list[ResultsDocument]:
         return [
@@ -2767,7 +2776,12 @@ class MainWindow(QMainWindow):
                 qe_version=workflow.root.qe_version or self._qe_version_text(),
                 library=self.pseudo_library(),
             )
-            dialog.set_retry(local, workflow, found)
+            try:
+                dialog.set_retry(local, workflow, found)
+            except PwguiError as exc:  # a custom flow, whose settings the dialog cannot show
+                dialog.deleteLater()
+                failed(exc)
+                return
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
             changed, plan = dialog.workflow_request, dialog.retry_plan
             if not accepted or changed is None or plan is None or dialog.run_request is None:
@@ -3155,7 +3169,7 @@ class MainWindow(QMainWindow):
                     self.open_study(wf.workdir, wf.label)  # every step is a point of it
                     return
                 if wf is not None and kinds.get(step.step) in ELECTRONIC_KINDS:
-                    self.open_electronic(wf.workdir, wf.label)  # its bands and DOS
+                    self.open_electronic(wf.workdir, wf.label, step.step)  # its bands and DOS
                     return
                 if wf is not None and kinds.get(step.step) in VOLUME_KINDS and step.step:
                     self.open_volumetric(wf.workdir, wf.label, step.step)
@@ -3246,7 +3260,7 @@ class MainWindow(QMainWindow):
             self.open_bse(job.workdir, job.name)
             return
         if info is not None and info.kind in ELECTRONIC_KINDS and info.state == "done":
-            self.open_electronic(job.workdir, job.name)
+            self.open_electronic(job.workdir, job.name, step)
             return
         if info is not None and info.kind in VOLUME_KINDS and info.state == "done":
             self.open_volumetric(job.workdir, job.name, step)

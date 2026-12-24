@@ -67,7 +67,7 @@ def _band_notes(
 ) -> list[str]:
     """What the interpolated bands say about the result: whether the fine mesh samples the band
     edge, and whether the edge has the crystal's symmetry."""
-    root = workflow.root
+    root = workflow.calculation_of("epw")
     prefix = str(root.get("control", "prefix", DEFAULT_PREFIX))
     path = steps / "epw" / f"{prefix}_hr.dat"
     if mesh is None or not path.is_file():  # not fetched

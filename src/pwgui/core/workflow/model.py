@@ -25,14 +25,16 @@ from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.structure.model import Structure
 from pwgui.errors import WorkflowError
 
-#: version of :meth:`Workflow.to_dict` (2: variant steps and studies, M5)
-WORKFLOW_FORMAT = 2
-#: formats this version reads (1 is format 2 without variants and studies)
-READ_FORMATS = frozenset({1, 2})
+#: version of :meth:`Workflow.to_dict` (2: variant steps and studies, M5;
+#: 3: calculations of their own below others, M7)
+WORKFLOW_FORMAT = 3
+#: formats this version reads (each format only adds to the one before)
+READ_FORMATS = frozenset({1, 2, 3})
 
 StepKind = Literal[
     "pw",
     "scf",
+    "calc",
     "variant",
     "final",
     "neb",
@@ -73,6 +75,9 @@ STEP_KINDS: tuple[StepKind, ...] = get_args(StepKind)
 PROGRAMS: Mapping[StepKind, str] = {
     "pw": "pw.x",  # the root calculation, as given
     "scf": "pw.x",  # an SCF on the parent's final structure (after a relaxation)
+    # a calculation with settings of its own (option ``calculation``) on the parent's final
+    # structure, from scratch: the steps of custom flows (core.workflow.flow, M7 WP4)
+    "calc": "pw.x",
     "variant": "pw.x",  # the parent rerun with changes (core.workflow.variants), from scratch
     # a transition state (M6 WP5): the root's calculation on the other end of the path, whose
     # structure is in the step's options, then neb.x between the two final structures
@@ -128,6 +133,10 @@ PROGRAMS: Mapping[StepKind, str] = {
 #: wavefunctions, so each starts from its own copy of the parent's outdir (decision D3). The other
 #: post-processing programs read the parent's outdir in place.
 STARTS_FROM_PARENT = frozenset({"bands", "nscf"})
+
+
+#: runs with a converged density of their own, which the steps below read
+SELF_CONSISTENT = frozenset({"pw", "scf", "calc"})
 
 
 #: programs run with the arguments in the step's options
@@ -229,6 +238,8 @@ class Workflow:
     root: PwCalculation
     steps: tuple[Step, ...]
     study: Study | None = None
+    #: the custom flow it was planned from (core.workflow.flow, ``Flow.to_dict()``)
+    flow: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         seen: set[str] = set()
@@ -253,6 +264,11 @@ class Workflow:
                 raise WorkflowError(
                     f"Variant {step.name!r} reruns a pw.x calculation; its parent "
                     f"{step.parent!r} runs {PROGRAMS[kinds[str(step.parent)]]}."
+                )
+            if step.kind == "calc" and kinds[str(step.parent)] not in SELF_CONSISTENT:
+                raise WorkflowError(
+                    f"Calculation {step.name!r} starts from the structure of another one; its "
+                    f"parent {step.parent!r} runs {PROGRAMS[kinds[str(step.parent)]]}."
                 )
             kinds[step.name] = step.kind
             seen.add(step.name)
@@ -286,6 +302,21 @@ class Workflow:
             step = self.step(step.parent)
             yield step
 
+    def source(self, name: str) -> Step:
+        """The calculation (the root or a ``calc`` step) that step ``name`` belongs to: itself, or
+        the closest one above it, whose settings it was planned with."""
+        step = self.step(name)
+        while step.kind not in ("pw", "calc") and step.parent is not None:
+            step = self.step(step.parent)
+        return step
+
+    def calculation_of(self, name: str) -> PwCalculation:
+        """The settings of :meth:`source`, on the root's structure."""
+        source = self.source(name)
+        if source.kind == "pw":
+            return self.root
+        return self.root.with_settings(source.options["calculation"])
+
     def variants(self) -> list[Step]:
         """The variant steps, in run order."""
         return [s for s in self.steps if s.kind == "variant"]
@@ -301,6 +332,8 @@ class Workflow:
         }
         if self.study is not None:
             out["study"] = self.study.to_dict()
+        if self.flow is not None:
+            out["flow"] = dict(self.flow)
         return out
 
     @classmethod
@@ -308,7 +341,7 @@ class Workflow:
         """Inverse of :meth:`recipe`, around a root calculation loaded separately."""
         _check_format(data)
         steps = tuple(Step.from_dict(s) for s in data["steps"])
-        return cls(str(data.get("name", "")), root, steps, _study(data))
+        return cls(str(data.get("name", "")), root, steps, _study(data), data.get("flow"))
 
     def to_dict(self) -> dict[str, Any]:
         root = self.root
@@ -324,6 +357,8 @@ class Workflow:
         }
         if self.study is not None:
             out["study"] = self.study.to_dict()
+        if self.flow is not None:
+            out["flow"] = dict(self.flow)
         return out
 
     @classmethod
@@ -345,7 +380,7 @@ class Workflow:
         pseudos = {k: PseudoInfo.from_json(v) for k, v in root["pseudos"].items()}
         calc = PwCalculation.from_dict(root["calculation"], structure, pseudos)
         steps = tuple(Step.from_dict(s) for s in data["steps"])
-        return cls(str(data.get("name", "")), calc, steps, _study(data))
+        return cls(str(data.get("name", "")), calc, steps, _study(data), data.get("flow"))
 
 
 def _study(data: Mapping[str, Any]) -> Study | None:
@@ -364,6 +399,7 @@ def _check_format(data: Mapping[str, Any]) -> None:
 __all__ = [
     "PROGRAMS",
     "READ_FORMATS",
+    "SELF_CONSISTENT",
     "STARTS_FROM_PARENT",
     "STEP_KINDS",
     "STUDY_KINDS",

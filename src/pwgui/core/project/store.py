@@ -37,10 +37,10 @@ from pwgui.core.qe.pw_out import Diagnosis, diagnose_run
 from pwgui.core.qe.results import PwResults
 from pwgui.core.run.local import LocalJob, RunResult, RunSpec, check_job, spec_to_dict
 from pwgui.core.structure.model import Structure
+from pwgui.core.workflow.model import SELF_CONSISTENT, Step, Workflow
 
 if TYPE_CHECKING:
     from pwgui.core.run.workflow import WorkflowCheck, WorkflowJob
-    from pwgui.core.workflow.model import Workflow
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +71,25 @@ _WORKFLOW_STATUS: dict[str, CalcStatus] = {
     "interrupted": "failed",
     "cancelled": "cancelled",
 }
+
+
+def _final_label(structure: Structure) -> str:
+    label = structure.label or structure.formula
+    return label if label.endswith(" (final)") else f"{label} (final)"
+
+
+def _step_input(
+    workflow: Workflow, step: Step, md5: Callable[[PseudoInfo], str] | None = None
+) -> dict[str, Any]:
+    """What is stored as a step's input: the root's calculation; for other steps the recipe's step,
+    and the settings of those that are calculations of their own (their energies count)."""
+    if step.parent is None:
+        return workflow.root.to_dict(md5=md5)
+    data: dict[str, Any] = {"step": step.to_dict()}
+    if step.kind in SELF_CONSISTENT:
+        planned = workflow.calculation_of(step.name).to_dict(md5=md5)
+        data |= {k: planned[k] for k in ("parameters", "per_kind", "kpoints", "hubbard", "pseudos")}
+    return data
 
 
 def _checked_label(label: str) -> str:
@@ -678,11 +697,13 @@ class Project:
         results: PwResults | None,
         diagnoses: Sequence[Diagnosis] | None = None,
         final_structure: bool = True,
+        start: str | None = None,
         analysis: Mapping[str, Any] | None = None,
         analysis_error: str | None = None,
     ) -> None:
         """Store the outcome of a run. The final structure (if any, and if ``final_structure``)
-        is added as a child of the input structure. ``diagnoses`` default to
+        is added as a child of the input structure, or of ``start``, the structure the run started
+        from (a step below a relaxation). ``diagnoses`` default to
         :func:`~pwgui.core.qe.pw_out.diagnose_run`."""
         record = self.get_calculation(calc_id)
         if diagnoses is None:
@@ -692,7 +713,7 @@ class Project:
             data["electronic"] = dict(analysis)
         if analysis_error is not None:
             data["analysis_error"] = analysis_error
-        original = self.get_structure(record.structure_id)
+        original = self.get_structure(start or record.structure_id)
         if results is not None and results.structure.nat != original.nat:
             data["note"] = (
                 f"the results have {results.structure.nat} atoms but the input structure has "
@@ -707,7 +728,7 @@ class Project:
                 pbc=original.pbc,
                 kinds=final.kinds,
                 fixed=original.fixed,
-                label=f"{original.label or original.formula} (final)",
+                label=_final_label(original),
                 provenance={"parent": original.id, "op": "pw.x result", "calculation": calc_id},
             )
             moved = not (
@@ -862,7 +883,7 @@ class Project:
                 if step.kind == "final":  # the other end of a transition-state search
                     structure_id = ends[step.name]
                 # the root's input is known; the other steps are rendered when they run
-                data = root.to_dict(md5=md5) if step.parent is None else {"step": step.to_dict()}
+                data = _step_input(workflow, step, md5)
                 self._conn.execute(
                     "INSERT INTO calculations (id, structure_id, program, label, status, "
                     "input_json, workdir, qe_version, created_at, workflow_id, step) "
@@ -942,8 +963,6 @@ class Project:
 
     def load_workflow(self, workflow_id: str, library: PseudoLibrary) -> Workflow:
         """Rebuild the workflow (its root's pseudopotentials from ``library``, md5-checked)."""
-        from pwgui.core.workflow.model import Workflow
-
         record = self.get_workflow(workflow_id)
         root = self.workflow_steps(workflow_id)[0]
         return Workflow.from_recipe(record.recipe, self.load_calculation(root.id, library))
@@ -1019,7 +1038,7 @@ class Project:
                     self._conn.execute("DELETE FROM calculations WHERE id = ?", (row.id,))
             for step in workflow.steps:
                 root = workflow.root
-                data = root.to_dict() if step.parent is None else {"step": step.to_dict()}
+                data = _step_input(workflow, step)
                 structure_id = ends.get(step.name, root.structure.id)
                 if step.name in rows:
                     self._conn.execute(
@@ -1076,23 +1095,35 @@ class Project:
         (the root's final structure is stored, as for a single run), the others their state."""
         record = self.get_workflow(workflow_id)
         steps = {c.step: c for c in self.workflow_steps(workflow_id)}
-        ends = set(record.step_names[:1])  # whose final structures are stored
-        ends |= {str(s["name"]) for s in record.recipe.get("steps", []) if s.get("kind") == "final"}
+        kinds = {str(s["name"]): s.get("kind") for s in record.recipe.get("steps", [])}
+        parents = {str(s["name"]): s.get("parent") for s in record.recipe.get("steps", [])}
+        ends = {n for n, kind in kinds.items() if kind in SELF_CONSISTENT | {"final"}}
+        last = {
+            name: str(calc.results["final_structure_id"])
+            for name, calc in steps.items()
+            if calc.results is not None and calc.results.get("final_structure_id")
+        }
         for name, state in check.steps.items():
             calc = steps.get(name)
             if calc is None:
                 continue
             outcome = check.outcomes.get(name)
             if outcome is not None:
+                above = last.get(str(parents.get(name)))
                 self.record_result(
                     calc.id,
                     outcome.run,
                     outcome.results,
                     outcome.diagnoses,
                     final_structure=name in ends,
+                    start=above if kinds.get(name) in ("scf", "calc") else None,
                     analysis=outcome.analysis,
                     analysis_error=outcome.analysis_error,
                 )
+                if name in ends:
+                    stored = self.get_calculation(calc.id).results or {}
+                    if stored.get("final_structure_id"):
+                        last[name] = str(stored["final_structure_id"])
                 continue
             if calc.results is not None:
                 continue  # recorded earlier

@@ -2,7 +2,8 @@
 """The runs of a project side by side (M7 WP2).
 
 :func:`load_runs` reads one :class:`Run` per calculation or workflow from the stored results: no
-output is parsed again. :func:`compare` adds what depends on the other runs of the table: the
+output is parsed again. A custom flow has one for each of its calculations, with the properties
+below it. :func:`compare` adds what depends on the other runs of the table: the
 energy relative to the lowest of the same composition, and the formation energy from the
 pure elements that are among them. Both compare runs of one method only (functional, cutoffs,
 pseudopotentials, Hubbard U); where the methods differ the value is left out and a note says why.
@@ -11,6 +12,7 @@ pseudopotentials, Hubbard U); where the methods differ the value is left out and
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 import math
 from collections import Counter
@@ -149,7 +151,8 @@ _METHOD = {
 
 @dataclass(frozen=True)
 class Run:
-    """One row: a calculation, or a workflow with the results of its steps."""
+    """One row: a calculation, or a workflow with the results of its steps. The later calculations
+    of a custom flow are rows of their own (``id`` is the step's)."""
 
     id: str
     kind: str  # "calculation" or "workflow"
@@ -273,6 +276,7 @@ def _run(
     record: CalculationRecord | WorkflowRecord,
     root: CalculationRecord,
     others: Sequence[CalculationRecord],
+    label: str = "",
 ) -> Run:
     results = root.results or {}
     structure = project.get_structure(results.get("final_structure_id") or root.structure_id)
@@ -295,7 +299,7 @@ def _run(
     return Run(
         id=record.id,
         kind="calculation" if record is root else "workflow",
-        label=record.label or record.id[:8],
+        label=label or record.label or record.id[:8],
         formula=structure.formula,
         status=record.status,
         composition=dict(Counter(structure.symbols)),
@@ -314,20 +318,46 @@ def load_runs(project: Project, ids: Iterable[str] | None = None) -> list[Run]:
     and runs that have not started are left out."""
     wanted = None if ids is None else set(ids)
     steps: dict[str, list[CalculationRecord]] = {}
-    records: list[tuple[CalculationRecord | WorkflowRecord, list[CalculationRecord]]] = []
+    records: list[
+        tuple[CalculationRecord | WorkflowRecord, list[CalculationRecord], str, str | None]
+    ] = []  # the row's record, its calculation and the steps below, its label and batch
     for calc in project.list_calculations():
         if calc.workflow_id is not None:
             steps.setdefault(calc.workflow_id, []).append(calc)
         elif calc.results is not None:
-            records.append((calc, [calc]))
+            records.append((calc, [calc], "", calc.batch_id))
     for wf in project.list_workflows():
         order = {name: i for i, name in enumerate(wf.step_names)}
         own = sorted(steps.get(wf.id, []), key=lambda c: order.get(c.step or "", 0))
-        if own and any(c.results is not None for c in own):
-            records.append((wf, own))
-    chosen = [r for r in records if wanted is None or r[0].id in wanted]
-    chosen.sort(key=lambda r: r[0].created_at)
-    return [_run(project, record, own[0], own[1:]) for record, own in chosen]
+        groups = _by_calculation(wf.recipe, own)
+        for i, group in enumerate(groups):
+            if not any(c.results is not None for c in group):
+                continue
+            if wanted is not None and not {wf.id, group[0].id} & wanted:
+                continue
+            label = f"{wf.label} · {group[0].step}" if len(groups) > 1 else ""
+            records.append((group[0] if i else wf, group, label, wf.batch_id))
+    chosen = [r for r in records if wanted is None or r[1][0].workflow_id or r[0].id in wanted]
+    chosen.sort(key=lambda r: r[1][0].created_at)
+    return [
+        dataclasses.replace(_run(project, record, own[0], own[1:], label), batch_id=batch)
+        for record, own, label, batch in chosen
+    ]
+
+
+def _by_calculation(
+    recipe: Mapping[str, Any], steps: Sequence[CalculationRecord]
+) -> list[list[CalculationRecord]]:
+    """A workflow's steps, each group headed by the root or by a calculation of a custom flow."""
+    kinds = {s["name"]: s.get("kind") for s in recipe.get("steps", [])}
+    parents = {s["name"]: s.get("parent") for s in recipe.get("steps", [])}
+    groups: dict[str, list[CalculationRecord]] = {}
+    for step in steps:
+        head = step.step or ""
+        while kinds.get(head) != "calc" and parents.get(head):
+            head = parents[head]
+        groups.setdefault(head, []).append(step)
+    return list(groups.values())
 
 
 # --------------------------------------------------------------------------- comparing

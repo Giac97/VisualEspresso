@@ -125,7 +125,7 @@ def load_solvation(workdir: str | Path) -> SolvationData:
     steps = [s for s in workflow.steps if s.kind == "environ"]
     if not steps:
         raise WorkflowError(f"{workflow.name}: no solvation (Environ) steps.")
-    root = workflow.root
+    root = workflow.calculation_of(steps[0].name)
     post: PostOptions = step_options(steps[-1])
     slab = is_slab(root.structure)
     area = None

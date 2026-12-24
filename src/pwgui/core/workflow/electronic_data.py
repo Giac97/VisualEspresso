@@ -57,6 +57,7 @@ class ElectronicData:
     pdos_fermi_ev: float | None = None  # the nscf run's, which projwfc.x projects
     #: why a step that should be here is not (not run, failed, unreadable)
     notes: tuple[str, ...] = ()
+    calculation: str = ""  # which calculation of a custom flow it is
 
     @property
     def empty(self) -> bool:
@@ -126,9 +127,19 @@ def pdos_from_results(data: Mapping[str, Any]) -> PdosData:
     )
 
 
-def load_electronic(workdir: str | Path, name: str = "") -> ElectronicData:
-    """The bands, DOS and PDOS of the workflow in ``workdir`` (its finished steps). Raises
-    PwguiError when the directory holds no workflow."""
+def _calculations(steps: Sequence[Step]) -> dict[str, str]:
+    """Each step's calculation: the root, or the closest one of a custom flow above it."""
+    out: dict[str, str] = {}
+    for step in steps:
+        own = step.kind == "calc" or step.parent is None
+        out[step.name] = step.name if own else out[str(step.parent)]
+    return out
+
+
+def load_electronic(workdir: str | Path, name: str = "", step: str | None = None) -> ElectronicData:
+    """The bands, DOS and PDOS of the workflow in ``workdir`` (its finished steps). In a custom
+    flow they are those of one calculation: the one ``step`` belongs to, else the first that has
+    some. Raises PwguiError when the directory holds no workflow."""
     from pwgui.core.run.workflow import STEPS_DIR, WORKFLOW_FILE, attach_workflow
 
     workdir = Path(workdir)
@@ -146,28 +157,38 @@ def load_electronic(workdir: str | Path, name: str = "") -> ElectronicData:
     states = job.step_states()
     found: dict[str, Any] = {}
     notes: list[str] = []
-    for step in steps:
-        kind = _KINDS.get(step.kind)
-        if kind is None or kind in found:
+    owner = _calculations(steps)
+    shown = [
+        s
+        for s in steps
+        if s.kind in _KINDS
+        and not (
+            s.options.get("gw") or s.options.get("wannier_compare") or s.options.get("wannier")
+        )
+    ]  # the others are part of another property, and shown with it
+    source = owner.get(step or "") or next((owner[s.name] for s in shown), "")
+    # the step asked for before others of its kind
+    shown = sorted((s for s in shown if owner[s.name] == source), key=lambda s: s.name != step)
+    for s in shown:
+        kind = _KINDS[s.kind]
+        if kind in found:
             continue
-        if step.options.get("gw") or step.options.get("wannier_compare"):
-            continue  # another property's bands, shown with it
-        state = states.get(step.name, "pending")
+        state = states.get(s.name, "pending")
         if state != "done":
-            notes.append(f"Step {step.name} ({step.program}): {state.replace('_', ' ')}.")
+            notes.append(f"Step {s.name} ({s.program}): {state.replace('_', ' ')}.")
             continue
-        stepdir = workdir / STEPS_DIR / step.name
+        stepdir = workdir / STEPS_DIR / s.name
         try:
             try:
                 data = load_step_results(stepdir)
             except StepAnalysisError:
                 data = {}
             if data.get("kind") != kind or any(k not in data for k in _NEEDED[kind]):
-                analyze_step(workdir / STEPS_DIR, step, kinds, entries)
+                analyze_step(workdir / STEPS_DIR, s, kinds, entries)
                 data = load_step_results(stepdir)
             found[kind] = data
         except (OSError, ValueError, KeyError, PwguiError) as exc:
-            notes.append(f"Step {step.name} ({step.program}): {exc}")
+            notes.append(f"Step {s.name} ({s.program}): {exc}")
     bands = bands_from_results(found["bands"]) if "bands" in found else None
     edges = None
     if bands is not None:
@@ -184,6 +205,7 @@ def load_electronic(workdir: str | Path, name: str = "") -> ElectronicData:
         pdos=pdos_from_results(pdos_data) if pdos_data is not None else None,
         pdos_fermi_ev=pdos_data.get("fermi_ev") if pdos_data is not None else None,
         notes=tuple(notes),
+        calculation=source if len(set(owner.values())) > 1 else "",
     )
 
 

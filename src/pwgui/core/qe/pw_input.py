@@ -10,6 +10,7 @@ always give byte-identical text.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -140,6 +141,22 @@ class PwCalculation:
             "pseudo_dir": None if self.pseudo_dir is None else str(self.pseudo_dir),
         }
 
+    def settings_dict(self) -> dict[str, Any]:
+        """The part of :meth:`to_dict` that is neither structure nor pseudopotentials."""
+        data = self.to_dict(md5=lambda info: "")
+        return {key: data[key] for key in ("kpoints", "parameters", "per_kind", "hubbard")}
+
+    def with_settings(self, data: Mapping[str, Any]) -> PwCalculation:
+        """This structure and these pseudopotentials with the settings of a
+        :meth:`settings_dict`."""
+        return dataclasses.replace(
+            self,
+            kpoints=_kpoints_from_dict(data["kpoints"]),
+            parameters={nl: dict(values) for nl, values in data["parameters"].items()},
+            per_kind={k: dict(v) for k, v in data.get("per_kind", {}).items()},
+            hubbard=_hubbard_from_dict(data.get("hubbard")),
+        )
+
     @classmethod
     def from_dict(
         cls,
@@ -164,12 +181,6 @@ class PwCalculation:
             kind: _resolve_pseudo(library, ref["filename"], ref["md5"], kind)
             for kind, ref in data["pseudos"].items()
         }
-        hub = data.get("hubbard")
-        hubbard = (
-            None
-            if hub is None
-            else HubbardSpec(hub["projector"], {(k, m): float(u) for k, m, u in hub["u"]})
-        )
         pseudo_dir = data.get("pseudo_dir")
         return cls(
             structure=structure,
@@ -177,7 +188,7 @@ class PwCalculation:
             kpoints=_kpoints_from_dict(data["kpoints"]),
             parameters={nl: dict(values) for nl, values in data["parameters"].items()},
             per_kind={k: dict(v) for k, v in data.get("per_kind", {}).items()},
-            hubbard=hubbard,
+            hubbard=_hubbard_from_dict(data.get("hubbard")),
             pseudo_dir=None if pseudo_dir is None else Path(pseudo_dir),
             qe_version=data.get("qe_version"),
         )
@@ -212,6 +223,8 @@ def input_rows(data: Mapping[str, Any]) -> list[tuple[str, str]]:
         if step.get("parent"):
             rows.append(("Reads from", str(step["parent"])))
         for name, value in (step.get("options") or {}).items():
+            if name == "calculation":  # its settings are listed below
+                continue
             rows.append((str(name), repr(value) if isinstance(value, str) else str(value)))
     for namelist, values in (data.get("parameters") or {}).items():
         for name, value in values.items():
@@ -236,6 +249,12 @@ def input_rows(data: Mapping[str, Any]) -> list[tuple[str, str]]:
     for kind, pseudo in (data.get("pseudos") or {}).items():
         rows.append((f"Pseudopotential {kind}", str(pseudo.get("filename"))))
     return rows
+
+
+def _hubbard_from_dict(data: Mapping[str, Any] | None) -> HubbardSpec | None:
+    if data is None:
+        return None
+    return HubbardSpec(data["projector"], {(k, m): float(u) for k, m, u in data["u"]})
 
 
 def _kpoints_to_dict(kpoints: KPoints) -> dict[str, Any]:

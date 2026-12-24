@@ -8,7 +8,7 @@ MedeA-VASP-like functionality: structure builders, calculation setup with smart 
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
 - Current milestone: **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
-  (comparison table) and WP3 (MD analysis) done, WP4 (custom flows) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
+  (comparison table), WP3 (MD analysis) and WP4 (custom flows) done, WP5 (workflow editor) next ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
@@ -51,6 +51,7 @@ pwgui run A W --study neb --final B --images 7   # transition state (neb.x) betw
 pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=200   # a stopped workflow with other settings; prints what runs again, --yes runs it
 pwgui batch run A.cif B.cif --project P   # one setup over many structures (options of `run`); --dry-run; `batch show|continue`
 pwgui compare P [--batch B] [--sort KEY] [--reference ID] [--csv F]   # runs side by side: ΔE, formation energies, gaps; --list
+pwgui flow list|show|save|settings   # custom workflows (JSON); `run S W --flow NAME|FILE`, also `export`, `batch run`
 pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
@@ -412,6 +413,16 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   `thermo.phases.method_settings`, shared with the phase diagrams) and only for converged ones: leave
   the value out and add a note, never show a number across methods.
 - GUI document `gui/documents/compare.py`: tests read `table`, `notes`, `status`, `plot.points()`.
+
+## Custom flows (`core/workflow/flow.py`, M7 WP4)
+- A `Flow` holds no structure; `plan_flow` makes a normal `Workflow`. Later calculations are `calc` steps with
+  their whole settings in the options.
+- **A workflow can have several SCFs with different settings.** Never use `workflow.root` or `kind in
+  ("pw", "scf")` for "the SCF of this step": use `calculation_of(name)`, `source(name)`, `SELF_CONSISTENT`,
+  and the closest ancestor. `test_properties_below_a_later_calculation` checks every property.
+- A new `PostOptions` field needs its property in `_PROPERTY_FIELDS` (a test fails otherwise). A property
+  whose steps are found by fixed names is not `REPEATABLE`.
+- `workflow_options` refuses flows: they can be resumed, not retried with other settings.
 
 ## Molecular dynamics (`core/md.py`, M7 WP3)
 - pw.x's defaults spoil MD without a word: `nraise = 1` (thermostat at every step), `cell_dynamics =

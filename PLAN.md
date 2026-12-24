@@ -730,6 +730,10 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     independent jobs, not a job. All its runs share one pseudopotential per element and the highest
     cutoffs any element needs, so that their energies can be compared.
 
+58. **Custom flows are trees of calculations and properties** (2026-12-24, M7 WP4): a JSON file without a
+    structure, planned into a normal workflow. A calculation does not inherit settings from the one
+    above it. The editor (WP5) edits this file.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?

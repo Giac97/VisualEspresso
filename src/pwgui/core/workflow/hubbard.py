@@ -80,7 +80,8 @@ def load_hubbard(workdir: str | Path, step: str | None = None) -> HubbardData:
         result = read_hubbard_parameters(workdir / STEPS_DIR / hp.name)
     except HpOutputError as exc:
         error = str(exc) if state == "done" else f"The hp.x step has not finished ({state})."
-    return HubbardData(workflow.name, hp.name, state, workflow.root, q_mesh, result, error)
+    calc = workflow.calculation_of(hp.name)
+    return HubbardData(workflow.name, hp.name, state, calc, q_mesh, result, error)
 
 
 def _value(text: str, name: str) -> str:

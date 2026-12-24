@@ -43,6 +43,7 @@ from pwgui.errors import PseudoError, PwguiError
 
 if TYPE_CHECKING:
     from pwgui.core.project.store import CalculationRecord, Project, WorkflowRecord
+    from pwgui.core.workflow.flow import Flow
     from pwgui.core.workflow.model import Workflow
 
 #: overrides whose right value depends on the structure
@@ -207,7 +208,11 @@ def _plan_item(
     missing: Mapping[str, str],
     settings: Sequence[str],
     qe_version: str | None,
+    flow: Flow | None = None,
+    common: Mapping[str, PseudoInfo] | None = None,
+    own_cutoffs: bool = False,
 ) -> BatchItem:
+    from pwgui.core.workflow.flow import plan_flow
     from pwgui.core.workflow.recipes import plan_from_options
     from pwgui.core.workflow.render import workflow_issues
 
@@ -220,13 +225,27 @@ def _plan_item(
     calc: PwCalculation | None = None
     try:
         files = {e: pseudos[e] for e in structure.elements}
-        calc = apply_settings(build_pw(structure, files, own, qe_version=qe_version), settings)
+        workflow = None
+        if flow is not None:
+            workflow = plan_flow(
+                flow,
+                structure,
+                files,
+                own,
+                name=label,
+                settings=settings,
+                qe_version=qe_version,
+                cutoffs_of=None if own_cutoffs else common,
+            )
+            calc = workflow.root
+        else:
+            calc = apply_settings(build_pw(structure, files, own, qe_version=qe_version), settings)
         issues = [("", i) for i in calc.validate()]
         if own.pseudo_family:
             issues += [("", i) for i in family_issues(calc, load_family(own.pseudo_family))]
-        workflow = None
-        if own.properties or own.study is not None:
+        if workflow is None and (own.properties or own.study is not None):
             workflow = plan_from_options(calc, own, label)
+        if workflow is not None:
             root = workflow.root_step.name
             issues += [(step, i) for step, i in workflow_issues(workflow) if step != root]
     except PwguiError as exc:
@@ -253,6 +272,7 @@ def plan_batch(
     settings: Sequence[str] = (),
     own_cutoffs: bool = False,
     qe_version: str | None = None,
+    flow: Flow | None = None,
 ) -> BatchPlan:
     """One run per structure (each once) with ``options`` (from :func:`batch_options` if they were
     made for one structure).
@@ -260,7 +280,16 @@ def plan_batch(
     ``pseudos`` maps elements to files chosen by hand, and ``functional`` is that of the files to
     prefer. ``use_family`` follows a pseudopotential family that covers every element.
     ``settings`` are ``namelist.variable=value`` texts for every run. ``own_cutoffs`` gives each
-    structure the cutoffs of its own elements: their energies cannot be compared."""
+    structure the cutoffs of its own elements: their energies cannot be compared. ``flow`` runs a
+    custom flow on each; ``options`` are then what it does not set."""
+    from pwgui.core.workflow.flow import outline_options, require
+
+    if flow is not None:
+        if options.properties or options.study is not None:
+            raise BatchError(
+                "The flow says what to compute: leave out properties and studies.", "batch.flow"
+            )
+        require(flow)
     if options.study == "neb":
         raise BatchError(
             "A transition-state search needs two structures: set it up for each pair.",
@@ -269,15 +298,20 @@ def plan_batch(
     unique = list({s.id: s for s in structures}.values())
     if not unique:
         raise BatchError("Choose at least one structure.", "batch.empty")
+    outline = options if flow is None else outline_options(flow, options)
     chosen, missing, family = _choose(
-        unique, options, library, pseudos or {}, functional, use_family
+        unique, outline, library, pseudos or {}, functional, use_family
     )
     options = dataclasses.replace(options, pseudo_family=family)
     usable = {e for s in unique if not set(s.elements) & set(missing) for e in s.elements}
-    if usable and not own_cutoffs:
-        wfc, rho, _missing = cutoffs({e: chosen[e] for e in sorted(usable)}, options)
+    common = {e: chosen[e] for e in sorted(usable)}
+    if usable and not own_cutoffs and flow is None:  # a flow's calculations each have theirs
+        wfc, rho, _missing = cutoffs(common, options)
         options = dataclasses.replace(options, ecutwfc_ry=wfc, ecutrho_ry=rho)
-    items = tuple(_plan_item(s, options, chosen, missing, settings, qe_version) for s in unique)
+    items = tuple(
+        _plan_item(s, options, chosen, missing, settings, qe_version, flow, common, own_cutoffs)
+        for s in unique
+    )
     return BatchPlan(items, options, chosen)
 
 

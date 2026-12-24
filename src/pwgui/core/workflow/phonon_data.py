@@ -22,7 +22,7 @@ from pwgui.core.qe.phonon import (
     thermodynamics,
 )
 from pwgui.core.structure.model import Structure
-from pwgui.core.workflow.model import Step, Workflow
+from pwgui.core.workflow.model import SELF_CONSISTENT, Step, Workflow
 from pwgui.errors import WorkflowError
 
 #: temperatures (K) of the thermodynamics table and plot
@@ -96,13 +96,15 @@ def phonon_parents(workdir: str | Path) -> set[str]:
         workflow = Workflow.load(Path(workdir) / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
-    return {
-        a.name
-        for step in workflow.steps
-        if step.kind == "ph"
-        for a in workflow.ancestors(step.name)
-        if a.kind in ("pw", "scf")
-    }
+    found = set()
+    for step in workflow.steps:
+        if step.kind != "ph":
+            continue
+        for above in workflow.ancestors(step.name):
+            found.add(above.name)
+            if above.kind != "scf":  # calculations further up may use another method
+                break
+    return found
 
 
 def phonon_structure(workdir: Path, workflow: Workflow, step: Step) -> Structure:
@@ -111,7 +113,7 @@ def phonon_structure(workdir: Path, workflow: Workflow, step: Step) -> Structure
     from pwgui.core.run.workflow import STEPS_DIR, attach_workflow
     from pwgui.core.workflow.analysis import step_xml
 
-    scf = next(a for a in workflow.ancestors(step.name) if a.kind in ("pw", "scf"))
+    scf = next(a for a in workflow.ancestors(step.name) if a.kind in SELF_CONSISTENT)
     job = attach_workflow(workdir)
     entry = job.info().get("steps", {}).get(scf.name) if job is not None else None
     pbc = workflow.root.structure.pbc

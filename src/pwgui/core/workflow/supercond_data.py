@@ -105,7 +105,7 @@ def _surface_notes(
     mesh: tuple[int, int, int] | None,
 ) -> list[str]:
     """Whether the interpolated bands and the fine mesh describe the Fermi surface."""
-    root = workflow.root
+    root = workflow.calculation_of("epw")
     prefix = str(root.get("control", "prefix", DEFAULT_PREFIX))
     path = steps / "epw" / f"{prefix}_hr.dat"
     if mesh is None or not path.is_file():  # not fetched

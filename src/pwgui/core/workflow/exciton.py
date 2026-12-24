@@ -88,7 +88,7 @@ def load_exciton_run(workdir: str | Path) -> ExcitonRun:
     quasi = load_gw(workdir)
     if quasi.energies is None:
         raise ExcitonError(f"{data.name}: no quasiparticle energies ({quasi.error}).")
-    root = Workflow.load(workdir / WORKFLOW_FILE).root
+    root = Workflow.load(workdir / WORKFLOW_FILE).calculation_of("bse")
     cutoff = float(root.get("system", "ecutwfc", exciton.CUTOFF_RY))
     return ExcitonRun(workdir, data.name, root.structure, cutoff, data, quasi.energies, quasi.bands)
 

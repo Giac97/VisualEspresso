@@ -25,10 +25,12 @@ from pwgui.errors import PwguiError
 if TYPE_CHECKING:  # imported lazily at run time, to keep `pwgui --help` fast
     from pwgui.core.project.store import CalculationRecord, Project, WorkflowRecord
     from pwgui.core.qe.options import CalcOptions, PostOptions, ScanOptions
-    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.qe.pseudos import PseudoInfo, PseudoLibrary
     from pwgui.core.qe.pw_input import HubbardSpec, PwCalculation
     from pwgui.core.run.local import LocalJob, RunSpec
     from pwgui.core.run.workflow import WorkflowJob
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.workflow.flow import Flow
     from pwgui.core.workflow.model import Workflow
 
 
@@ -520,6 +522,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"hubbard: hp.x response threshold ({hp.DEFAULT_CONV_THR_CHI:g})",
     )
     properties.add_argument(
+        "--flow",
+        metavar="FLOW",
+        help="run a custom workflow (a .json file, or a name `pwgui flow list` prints): its own "
+        "settings win over the other options",
+    )
+    properties.add_argument(
         "--study",
         choices=["convergence", "eos", "elastic", "neb"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
@@ -1000,10 +1008,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="download wheels on this computer and upload them (no PyPI on the cluster)",
     )
     from pwgui.cli import compare as compare_cli
+    from pwgui.cli import flow as flow_cli
     from pwgui.cli import md as md_cli
     from pwgui.cli import thermo as thermo_cli
 
     thermo_cli.add_parser(sub)
+    flow_cli.add_parser(sub)
     compare_cli.add_parser(sub)
     md_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
@@ -1425,13 +1435,49 @@ def _explicit_pseudos(args: argparse.Namespace) -> dict[str, str]:
 
 def _build_calculation(args: argparse.Namespace) -> Any:
     """Structure + chosen pseudos + defaults + ``--set`` → PwCalculation (shared by input/run)."""
+    from pwgui.core.qe.options import build_pw
+    from pwgui.core.qe.pw_setup import apply_settings
+
+    structure, pseudos, options = _inputs(args)
+    return apply_settings(build_pw(structure, pseudos, options), args.settings)
+
+
+def _flow_of(args: argparse.Namespace) -> Flow:
+    from pwgui.core.workflow.flow import find_flow
+
+    if args.properties or args.study:
+        raise PwguiError("--flow says what to compute: leave out --properties and --study.")
+    if args.calculation != "scf":
+        raise PwguiError("--flow says which calculations to run: leave out --calc.")
+    return find_flow(args.flow)
+
+
+def _plan_flow(args: argparse.Namespace) -> Workflow:
+    from pwgui.core.workflow.flow import plan_flow
+
+    flow = _flow_of(args)
+    structure, pseudos, options = _inputs(args, flow)
+    return plan_flow(
+        flow,
+        structure,
+        pseudos,
+        options,
+        name=getattr(args, "label", "") or "",
+        settings=args.settings,
+    )
+
+
+def _inputs(
+    args: argparse.Namespace, flow: Flow | None = None
+) -> tuple[Structure, dict[str, PseudoInfo], CalcOptions]:
+    """The structure, its pseudopotentials by element and the options (with ``flow``: what it does
+    not set, and the pseudopotentials it needs)."""
     from pwgui.core.qe.options import (
-        build_pw,
         prefer_norm_conserving,
         pseudo_functional,
     )
     from pwgui.core.qe.pseudos import PseudoLibrary, default_cache_path
-    from pwgui.core.qe.pw_setup import apply_settings, select_pseudos
+    from pwgui.core.qe.pw_setup import select_pseudos
     from pwgui.core.structure.io import read_structure
 
     s = read_structure(args.structure, format=args.format, vacuum=args.vacuum)
@@ -1439,6 +1485,12 @@ def _build_calculation(args: argparse.Namespace) -> Any:
     library.refresh()
     explicit = _explicit_pseudos(args)
     options = _options(args)
+    outline = options
+    if flow is not None:
+        from pwgui.core.workflow.flow import outline_options
+
+        options = dataclasses.replace(options, post=_post_options(args))
+        outline = outline_options(flow, options)
     from pwgui.core.qe.families import (
         default_family,
         load_family,
@@ -1446,10 +1498,10 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         with_recommended_cutoffs,
     )
 
-    functional = pseudo_functional(options, default=args.functional)
+    functional = pseudo_functional(outline, default=args.functional)
     if args.family is None:  # default: a family that covers every element
         family = default_family(
-            library, s.elements, functional, prefer_nc=prefer_norm_conserving(options)
+            library, s.elements, functional, prefer_nc=prefer_norm_conserving(outline)
         )
     elif args.family.lower() == "none":
         family = None
@@ -1464,7 +1516,7 @@ def _build_calculation(args: argparse.Namespace) -> Any:
         library,
         explicit,
         functional=functional,
-        prefer_nc=prefer_norm_conserving(options),
+        prefer_nc=prefer_norm_conserving(outline),
         family=family,
     )
     for c in choices:
@@ -1480,8 +1532,7 @@ def _build_calculation(args: argparse.Namespace) -> Any:
                 f"{c.info.functional or c.info.functional_raw}",
                 file=sys.stderr,
             )
-    calc = build_pw(s, {c.element: c.info for c in choices}, options)
-    return apply_settings(calc, args.settings)
+    return s, {c.element: c.info for c in choices}, options
 
 
 def _report_issues(calc: Any, args: argparse.Namespace) -> int:
@@ -1519,11 +1570,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
     from pwgui.core.run.export import export_deck
     from pwgui.core.run.local import RunSpec
 
-    calc = _build_calculation(args)
-    errors = _report_issues(calc, args)
-    workflow = None
-    if args.properties or args.study:
+    workflow = _plan_flow(args) if args.flow else None
+    calc = workflow.root if workflow is not None else _build_calculation(args)
+    if workflow is None and (args.properties or args.study):
         workflow = _plan_workflow(args, calc)
+    errors = _report_issues(calc, args)
+    if workflow is not None:
         errors += _report_step_issues(workflow)
     if errors and not args.force:
         print(f"error: {errors} error(s); no deck written (use --force).", file=sys.stderr)
@@ -1562,7 +1614,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if (args.workdir is None) == (args.project is None):
         print("error: give a WORKDIR or --project (not both).", file=sys.stderr)
         return 2
-    calc = _build_calculation(args)
+    workflow = _plan_flow(args) if args.flow else None
+    calc = workflow.root if workflow is not None else _build_calculation(args)
     if _report_issues(calc, args):
         print("error: the input has errors; not running.", file=sys.stderr)
         return 1
@@ -1576,8 +1629,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     echo = None if args.quiet else (lambda line: print(line, file=sys.stderr))
     project = Project.open_or_create(args.project) if args.project is not None else None
     try:
-        if args.properties or args.study:
-            return _run_workflow(args, calc, cfg, spec, project)
+        if workflow is None and (args.properties or args.study):
+            workflow = _plan_workflow(args, calc)
+        if workflow is not None:
+            return _run_workflow(args, workflow, cfg, spec, project)
         return _run_and_report(args, calc, cfg, spec, echo, project)
     finally:
         if project is not None:
@@ -1628,6 +1683,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         use_family=(args.family or "").lower() != "none",
         settings=args.settings,
         own_cutoffs=args.own_cutoffs,
+        flow=_flow_of(args) if args.flow else None,
     )
     for item in plan.items:
         about = item_summary(item)
@@ -1906,14 +1962,13 @@ def _report_step_issues(workflow: Workflow) -> int:
 
 def _run_workflow(
     args: argparse.Namespace,
-    calc: PwCalculation,
+    workflow: Workflow,
     cfg: Config,
     spec: RunSpec,
     project: Project | None,
 ) -> int:
     from pwgui.core.run.workflow import submit_workflow
 
-    workflow = _plan_workflow(args, calc)
     if _report_step_issues(workflow):
         print("error: the workflow has errors; not running.", file=sys.stderr)
         return 1
@@ -3006,6 +3061,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_export(args)
         if args.command == "run":
             return _cmd_run(args)
+        if args.command == "flow":
+            from pwgui.cli import flow as flow_cli
+
+            return flow_cli.run(args)
         if args.command == "batch":
             return _cmd_batch(args)
         if args.command == "project":

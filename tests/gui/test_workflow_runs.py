@@ -4,11 +4,15 @@ recorded in the project as their steps finish, and picked up again when the proj
 
 import sys
 
+import numpy as np
 import pytest
 
 from pwgui.core.project.store import Project
+from pwgui.core.qe.electronic import BandStructure
 from pwgui.core.qe.options import CalcOptions, build_pw
-from pwgui.core.run.local import RunSpec
+from pwgui.core.run.local import RunSpec, attach
+from pwgui.core.workflow.electronic_data import ElectronicData
+from pwgui.core.workflow.flow import Flow, FlowStep, plan_flow
 from pwgui.core.workflow.recipes import plan_workflow
 from pwgui.gui.main_window import MainWindow
 
@@ -349,3 +353,61 @@ def test_session_step_points_at_its_folder(qtbot, window) -> None:
     (doc,) = window.volume_documents()
     qtbot.waitUntil(lambda: doc.info.text().startswith("Error: cannot read"), timeout=10000)
     assert doc.volume is None
+
+
+def test_the_calculations_of_a_flow_open_their_own_bands(qtbot, window, monkeypatch) -> None:
+    doc = window.open_example("Si (diamond)")
+    flow = Flow(
+        "two",
+        (
+            FlowStep("a", "scf"),
+            FlowStep("a-bands", "bands", "a"),
+            FlowStep("b", "scf", "a", {"precision": "low"}),
+            FlowStep("b-bands", "bands", "b"),
+        ),
+    )
+    library = window.pseudo_library()
+    workflow = plan_flow(flow, doc.structure, {"Si": library.choose("Si")})
+    job = window.submit_workflow(workflow, RunSpec(), "two")
+    qtbot.waitUntil(lambda: job.finished, timeout=30000)
+    assert job.status == "done", job.message
+    line = np.linspace(0, 1, 5)
+    bands = BandStructure(
+        np.array([[[-1 - x, 1 + x] for x in line]]),
+        np.outer(line, [1, 0, 0]),
+        line,
+        ((0.0, "G"), (1.0, "X")),
+        0.0,
+        2,
+    )
+    asked = []
+
+    def load(workdir, name, step=None):
+        asked.append(step)
+        source = step.split("-")[0] if step else "a"
+        return ElectronicData(name, bands=bands, calculation=source)
+
+    monkeypatch.setattr("pwgui.gui.main_window.load_electronic", load)
+    for step, count in (("a-bands", 1), ("b-bands", 2), ("a-bands", 2)):
+        window.open_workflow_step(job, step)
+        qtbot.waitUntil(lambda n=count: len(window.electronic_documents()) == n, timeout=5000)
+        want = step.split("-")[0]
+        qtbot.waitUntil(
+            lambda w=want: window.documents.currentWidget().data.calculation == w, timeout=5000
+        )
+    assert asked == ["a-bands", "b-bands", "a-bands"]
+    titles = [window.tab_title(d) for d in window.electronic_documents()]
+    assert "Bands & DOS: two · b" in titles
+
+
+def test_retrying_a_flow_says_why_not(qtbot, window, monkeypatch) -> None:
+    monkeypatch.setenv("PWGUI_FAKE_FAIL", "relax")
+    doc = window.open_example("Si (diamond)")
+    flow = Flow("two", (FlowStep("a", "scf"), FlowStep("b", "relax", "a")))
+    library = window.pseudo_library()
+    workflow = plan_flow(flow, doc.structure, {"Si": library.choose("Si")})
+    job = window.submit_workflow(workflow, RunSpec(), "two")
+    qtbot.waitUntil(lambda: job.finished, timeout=30000)
+    window._retry_workflow(attach(job.workdir), "two", (True, True, True), None)
+    qtbot.waitUntil(lambda: "custom flow" in window.statusBar().currentMessage(), timeout=5000)
+    assert job.workdir not in window._resuming  # resuming it is still possible

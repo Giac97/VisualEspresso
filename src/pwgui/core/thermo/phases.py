@@ -328,6 +328,12 @@ def load_phase(
     if structure.nat != int(results.get("nat", structure.nat)):
         structure = project.get_structure(rec.structure_id)
     data = project.calculation_input(spec.id)
+    if "parameters" not in data:
+        raise ThermoError(
+            f"{label}: its settings were not recorded (a step of a workflow of an older PWGui, or "
+            "one without settings of its own). Choose the workflow's first calculation.",
+            "thermo.settings",
+        )
     params: dict[str, dict[str, Any]] = {
         k.lower(): {n.lower(): v for n, v in d.items()} for k, d in data["parameters"].items()
     }

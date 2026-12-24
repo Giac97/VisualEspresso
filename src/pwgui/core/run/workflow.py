@@ -64,7 +64,7 @@ from pwgui.core.run.local import (
     xml_path_for,
 )
 from pwgui.core.structure.model import Structure
-from pwgui.core.workflow.model import Step, Workflow
+from pwgui.core.workflow.model import SELF_CONSISTENT, Step, Workflow
 from pwgui.errors import PwguiError, RemoteError, RunError, ValidationError
 
 WORKFLOW_FILE = "workflow.json"
@@ -453,7 +453,7 @@ class WorkflowJob(LocalJob):
 STEP_FINAL_STATES = frozenset({"done", "failed", "cancelled", "timeout", "skipped"})
 #: steps whose XML :func:`~pwgui.core.qe.results.read_pw_xml` reads (SCF, relaxation and variant
 #: runs; a bands or nscf XML has no total energy and says it did not converge)
-_RESULT_KINDS = frozenset({"pw", "scf", "variant", "final", "environ"})
+_RESULT_KINDS = SELF_CONSISTENT | {"variant", "final", "environ"}
 
 
 @dataclass(frozen=True)
@@ -587,7 +587,7 @@ def supervise_workflow(
         """What later steps need of a finished one: its final structure and Fermi energy."""
         entry, stepdir = steps[step.name], workdir / STEPS_DIR / step.name
         ends = has_neb and step.kind in ("pw", "final")
-        if ends or any(c.kind in ("scf", "variant") for c in workflow.children(step.name)):
+        if ends or any(c.kind in ("scf", "calc", "variant") for c in workflow.children(step.name)):
             try:
                 if calc is None:
                     raise RunError("no calculation")
@@ -595,7 +595,7 @@ def supervise_workflow(
                 structures[step.name] = read_pw_xml(xml, pbc=calc.structure.pbc).structure
             except (OSError, PwguiError) as exc:
                 entry.update(state="failed", error=f"Cannot read the final structure: {exc}")
-        if wants_fermi and entry["state"] == "done" and step.kind in ("pw", "scf"):
+        if wants_fermi and entry["state"] == "done" and step.kind in SELF_CONSISTENT:
             try:
                 if calc is not None:
                     level = read_fermi(xml_path_for(calc, stepdir))
