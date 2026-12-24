@@ -504,7 +504,11 @@ def _bader_steps(scf: str, calc: PwCalculation, post: PostOptions) -> list[Step]
 
 #: what no GW setting can change (core.qe.gw.gw_issues)
 _GW_BLOCKERS = frozenset(
-    f"gw.{c}" for c in ("uspp", "spin", "functional", "hubbard", "metal", "periodic", "slab_axis")
+    f"gw.{c}"
+    for c in (
+        *("uspp", "spin", "functional", "hubbard", "metal", "magnetization", "periodic"),
+        "slab_axis",
+    )
 )
 
 

@@ -11,6 +11,8 @@ rest on, checked with Yambo 5.3.0:
   named like its parent** (``../gw/gw``): yambo then recomputes the screening without a word.
 - If the quasiparticle database cannot be read, yambo warns, goes on with the DFT energies and ends
   successfully: :func:`read_spectrum` refuses such a run.
+- With spin polarization the list has the triplets too (dark); an unpolarized run only has
+  the singlets. Solid He run both ways gives the same spectrum to 1e-6.
 - ypp ends with "Game Over" even if it found no excitons: success is its table.
 - With a truncated Coulomb interaction (slabs) the result is the 2D polarizability ``alpha`` (a
   length, in bohr), not ε, which would depend on the vacuum.
@@ -26,7 +28,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pwgui.core.qe import gw
-from pwgui.core.qe.options import PostOptions, occupied_bands
+from pwgui.core.qe.options import PostOptions
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.validate import Issue
 
@@ -47,16 +49,16 @@ class BseError(gw.GwError):
 
 
 def pair_bands(scf: PwCalculation, post: PostOptions) -> tuple[int, int]:
-    """First and last band of the electron-hole pairs (1-based)."""
-    occupied = occupied_bands(scf)
-    return max(1, occupied - post.bse_valence + 1), occupied + post.bse_conduction
+    """First and last band of the electron-hole pairs (1-based), for both spins."""
+    return gw.window(scf, post.bse_valence, post.bse_conduction)
 
 
 def matrix_size(scf: PwCalculation, post: PostOptions) -> int:
-    """Electron-hole pairs: k-points of the full mesh × valence × conduction bands."""
+    """Electron-hole pairs: k-points of the full mesh × valence × conduction bands, of each
+    spin (light keeps the spin)."""
     first, last = pair_bands(scf, post)
-    occupied = occupied_bands(scf)
-    return math.prod(gw.mesh_for(scf, post)) * (occupied - first + 1) * (last - occupied)
+    pairs = sum(max(0, n - first + 1) * (last - n) for n in gw.filled(scf))
+    return math.prod(gw.mesh_for(scf, post)) * pairs
 
 
 def bse_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:

@@ -113,6 +113,10 @@ def read_bands(xml: str | Path, path: KPath | None = None) -> BandStructure:
     values = values.reshape(len(energies), nspin, nbnd).transpose(1, 0, 2)
     cart = np.array(kpoints, float) * 2 * math.pi / alat  # 2π/alat → Å⁻¹
     fermi = band.findtext("fermi_energy") or band.findtext("highestOccupiedLevel")
+    two = _floats(band.findtext("two_fermi_energies"))
+    if not fermi and len(two) == 2 and abs(two[0] - two[1]) < 1e-6:
+        # a smeared nscf run after an SCF with tot_magnetization writes its one level twice
+        fermi = str(two[0])
     nelec = float(band.findtext("nelec") or 0)
     if path is not None:
         expected = path.cartesian(path.kpoints())

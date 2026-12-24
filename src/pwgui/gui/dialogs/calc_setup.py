@@ -1318,6 +1318,7 @@ class CalculationSetupDialog(QDialog):
         self.gw_block.setToolTip("Cutoff of the dielectric matrix (Yambo's NGsBlkXp).")
         self._field(form, "Dielectric matrix (Ry)", self.gw_block, "gw.block")
         self.gw_valence = _ispin(1, 1000, defaults.gw_valence, self)
+        self.gw_valence.setToolTip("Of each spin. With spin–orbit coupling twice as many are used.")
         self._field(form, "Valence bands to correct", self.gw_valence, "gw.range")
         self.gw_conduction = _ispin(1, 1000, defaults.gw_conduction, self)
         self._field(form, "Conduction bands to correct", self.gw_conduction)
@@ -1348,6 +1349,9 @@ class CalculationSetupDialog(QDialog):
         self._property_check(column, "bse")
         form = QFormLayout()
         self.bse_valence = _ispin(1, 1000, defaults.bse_valence, self)
+        self.bse_valence.setToolTip(
+            "Of each spin. With spin–orbit coupling twice as many are used."
+        )
         self._field(form, "Valence bands", self.bse_valence, "bse.range")
         self.bse_conduction = _ispin(1, 1000, defaults.bse_conduction, self)
         self._field(form, "Conduction bands", self.bse_conduction)

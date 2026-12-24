@@ -102,6 +102,53 @@ def post_run(tmp_path):
 
 
 @pytest.fixture
+def spin_workflow():
+    """``spin_workflow("hhe" | "si-soc", properties, tot_magnetization=…, pseudo_dir=…)``: the
+    workflows of the ``hhe-gw`` (a ferromagnetic insulator: two filled bands up, one down) and
+    ``si-soc-gw`` fixtures, with their settings in ``tools/make_post_fixtures.py``."""
+    from ase import Atoms
+    from ase.build import bulk
+
+    from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+    from pwgui.core.qe.pseudos import PseudoLibrary
+    from pwgui.core.structure.model import Structure
+    from pwgui.core.workflow.recipes import plan_workflow
+
+    def make(case, properties=("bse",), pseudo_dir=DATA / "pseudos-nc", moment=0.5, **system):
+        library = PseudoLibrary([Path(pseudo_dir)])
+        library.refresh()
+        common = {"kspacing": 0.8}
+        overrides = {"system": {"ecutwfc": 20.0, "ecutrho": 80.0, **system}}
+        post = {
+            "path_density": 5.0, "gw_kspacing": 0.8, "gw_block_ry": 2.0, "gw_rim_points": 20000,
+            "gw_valence": 2, "gw_conduction": 2, "bse_valence": 1, "bse_conduction": 2,
+        }  # fmt: skip
+        if case == "hhe":
+            atoms = Atoms("HHe", scaled_positions=[[0, 0, 0], [0.5] * 3], cell=[3.5] * 3, pbc=True)
+            fixed = "tot_magnetization" in system
+            options = CalcOptions(
+                spin="collinear",
+                occupations="fixed" if fixed else "smearing",
+                smearing="gaussian",
+                degauss_ev=0.05,
+                per_kind={"starting_magnetization": {"H": moment}},
+                overrides=overrides,
+                **common,
+            )
+            files = {x: library.get(f"{x}_ONCV_PBE-1.0.oncvpsp.upf") for x in ("H", "He")}
+            post.update(gw_nbnd=16, gw_check=True)
+        else:
+            atoms = bulk("Si", "diamond", a=5.43)
+            options = CalcOptions(spin="soc", occupations="fixed", overrides=overrides, **common)
+            files = {"Si": library.get("Si_r.upf")}
+            post.update(gw_nbnd=24)
+        s = Structure.from_ase(atoms, label=str(atoms.symbols))
+        return plan_workflow(build_pw(s, files, options), list(properties), PostOptions(**post))
+
+    return make
+
+
+@pytest.fixture
 def water(tmp_path):
     """``water(properties, **options)``: the workflow of the ``h2o-vibrations`` fixture (its
     settings in ``tools/make_post_fixtures.py``), with header-only O and H pseudopotentials."""

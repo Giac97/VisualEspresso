@@ -706,6 +706,11 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     BSE run. Its files stay in the workflow's directory and are used again. ypp's text files and
     cubes are enough, so Yambo's databases are not read and netCDF is still not needed.
 
+54. **GW and BSE take collinear magnets and spin–orbit coupling** (2026-12-24, M6 WP15). The finished SCF's
+    magnetization says how many bands each spin fills, and the run behind Yambo is smeared without a
+    fixed magnetization, which p2y refuses. Noncollinear magnets and Hubbard U stay refused, so
+    magnetic oxides that need a U cannot be done yet.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
 - **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?

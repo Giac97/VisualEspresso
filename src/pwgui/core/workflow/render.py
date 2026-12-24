@@ -47,6 +47,7 @@ from pwgui.core.qe.options import (
 )
 from pwgui.core.qe.post import WANNIER_SEEDNAME, NamelistInput, work_function_issues
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
+from pwgui.core.qe.results import read_pw_xml
 from pwgui.core.qe.validate import Issue, has_errors
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.path import interpolate, match_final
@@ -176,7 +177,7 @@ class _Renderer:
                 path = kpath(parent.structure, post.path_density, post.path)
                 self._paths[name] = path
                 if step.options.get("gw"):  # as many bands as are corrected
-                    top = gw.band_range(parent, post)[1]
+                    top = gw.band_range(self._counted(step.parent)[0], post)[1]
                     post = dataclasses.replace(post, nbnd=max(top, bands_with_empty(parent)))
                 calc = build_bands(parent, path.to_klist(), post)
             elif step.kind == "nscf" and step.options.get("transport"):
@@ -184,7 +185,8 @@ class _Renderer:
             elif step.kind == "nscf" and step.options.get("optics"):
                 calc = optics.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("gw"):
-                calc = gw.nscf_for(parent, _post(step.options))
+                counted, _ = self._counted(step.parent)
+                calc = gw.nscf_for(counted, _post(step.options))
             elif step.kind == "nscf" and step.options.get("epw"):
                 setup, _ = epw.epw_setup(parent, _post(step.options))
                 if setup is None:
@@ -303,11 +305,17 @@ class _Renderer:
             issues += found
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)
-        if step.kind == "nscf" and step.options.get("gw") and step.parent is not None:
-            found = gw.gw_issues(self.calculation(step.parent), _post(step.options))
-            issues += found
-            if has_errors(found):
-                return RenderedStep(step, None, tuple(issues), None)
+        if step.options.get("gw") and step.parent is not None:  # the nscf run and the bands
+            try:
+                counted, _ = self._counted(step.parent)
+            except gw.GwError as exc:
+                issue = Issue("error", "gw.magnetization", str(exc), "system.nspin")
+                return RenderedStep(step, None, (issue,), None)
+            if step.kind == "nscf":
+                found = gw.gw_issues(counted, _post(step.options))
+                issues += found
+                if has_errors(found):
+                    return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "nscf" and step.options.get("epw") and step.parent is not None:
             found = _coupling_issues(self.calculation(step.parent), step)
             issues += found
@@ -374,13 +382,33 @@ class _Renderer:
         text = "# btp2 " + " ".join(step.arguments) + "\n"
         return RenderedStep(step, text, tuple(issues), None, copy_files=copies)
 
+    def _counted(self, name: str) -> tuple[PwCalculation, bool]:
+        """The SCF below a GW run with the magnetization that says how many bands each spin fills,
+        and whether that is known. It is once the SCF ran; before, the starting moments tell."""
+        from pwgui.core.run.local import xml_path_for
+
+        scf = self.calculation(name)
+        if not gw.is_polarized(scf) or gw.fixed_magnetization(scf) is not None:
+            return scf, True
+        if self.steps_dir is not None:
+            xml = xml_path_for(scf, self.steps_dir / name)
+            if xml.is_file():
+                total = read_pw_xml(xml).total_magnetization
+                if total is not None:
+                    return gw.with_magnetization(scf, total), True
+        return scf, False
+
     def _render_gw(self, step: Step) -> RenderedStep:
         """p2y, Yambo's setup and ypp take arguments only (their 'input' records the command); yambo
         reads ``yambo.in`` and, in place, the SAVE directory of the ``p2y`` step."""
         nscf = next((a for a in self.workflow.ancestors(step.name) if a.kind == "nscf"), None)
         if nscf is None or nscf.parent is None:
             raise WorkflowError(f"Step {step.name!r} needs an nscf step above it.")
-        scf = self.calculation(nscf.parent)
+        try:
+            scf, known = self._counted(nscf.parent)
+        except gw.GwError as exc:
+            issue = Issue("error", "gw.magnetization", str(exc), "system.nspin")
+            return RenderedStep(step, None, (issue,), None)
         post = _post(step.options)
         issues = gw.gw_issues(scf, post)
         if step.kind in ("bse", "excitons") and not has_errors(issues):
@@ -389,7 +417,7 @@ class _Renderer:
             return RenderedStep(step, None, tuple(issues), None)
         if step.kind == "bse":
             text = bse.bse_text(scf, post, f"../gw/{gw.JOB}")
-            return RenderedStep(step, text, tuple(issues), None)
+            return RenderedStep(step, text, tuple(issues), None, provisional=not known)
         if step.kind != "gw":
             text = f"# {step.program} " + " ".join(step.arguments) + "\n"
         elif step.options.get("check"):
@@ -397,7 +425,7 @@ class _Renderer:
             text = gw.gw_text(scf, post, bands, block, edges_only=True)
         else:
             text = gw.gw_text(scf, post)
-        return RenderedStep(step, text, (), None)
+        return RenderedStep(step, text, (), None, provisional=not known)
 
     def _render_bader(self, step: Step) -> RenderedStep:
         """``bader <cube> [-ref <cube>]``: the cubes of the pp.x steps above are copied in. The

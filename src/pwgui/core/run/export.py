@@ -131,7 +131,7 @@ def export_workflow_deck(
     is refused (ExportError). Raises ValidationError when a step has error-level issues,
     unless ``force``."""
     from pwgui.core.run.workflow import STEPS_DIR
-    from pwgui.core.workflow.render import KPATH_FILE, WANNIER_KINDS, render_all
+    from pwgui.core.workflow.render import GW_KINDS, KPATH_FILE, WANNIER_KINDS, render_all
 
     # the comparison with the DFT bands runs at Wannier90's interpolation points, which exist
     # only after it ran: PWGui adds that step when it runs the workflow, a deck leaves it out
@@ -148,6 +148,14 @@ def export_workflow_deck(
             "The Wannier90 steps of this workflow need the Fermi energy of the SCF run (SCDM "
             "'erfc' projections) or a relaxed structure, which a deck cannot know before it "
             "runs. Use the 'isolated' or 'projections' mode, or run the workflow in PWGui."
+        )
+    if any(r.provisional and r.step.kind in GW_KINDS for r in waiting.values()) and not any(
+        r.provisional and r.step.program == "pw.x" for r in waiting.values()
+    ):
+        raise ExportError(
+            "The GW steps of this workflow need the magnetization of the SCF run: it says how many "
+            "bands each spin fills. Set tot_magnetization (0 for an antiferromagnet), or run the "
+            "workflow in PWGui."
         )
     if any(r.provisional for r in waiting.values()):
         raise ExportError(

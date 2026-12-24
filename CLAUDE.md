@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity) and WP14 (single excitons) done, then WP15 and Environ
+- Current milestone: **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons) and WP15 (spin and spin–orbit in GW and BSE) done, then Environ
   ([`docs/implementation/M6.md`](docs/implementation/M6.md)).
   **M5, properties and codes on QE: done** (WP1–WP10 and WP12; WP11 Environ
   moved to M6, PLAN decision 40). Plan: [`docs/implementation/M5.md`](docs/implementation/M5.md).
@@ -304,6 +304,12 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Bands along the path = pw.x's bands + `interpolate_corrections`; never ypp's whole bands.
 - Yambo rounds the dielectric matrix to whole G-shells: compare `block_size`, not Ry.
   `VXCRLvcs` stays at `ecutrho`. A resumed run writes `o-qp.qp_01`: `gw.newest`.
+- **Spin** (WP15): the filled bands of each spin (`gw.filled`) come from the finished SCF's
+  magnetization (`_Renderer._counted`); until then the GW steps are `provisional`. `gwnscf` is smeared
+  and never has `tot_magnetization` (p2y aborts on two Fermi energies); after an SCF that had it,
+  pw.x writes its one level twice (`read_bands`). Yambo's zero is then the Fermi level:
+  `arrange_spins` shifts it. Always go through `channels()`, `qp_gap()` and `spin_gap`, never one
+  spin's bands alone. Spinor bands hold one electron: `gw.window` doubles the numbers of bands.
 - GUI document `gui/documents/gw.py` (no 3D view): tests read `band_plot`, `correction_plot`,
   `gap_table`, `check_table`.
 
@@ -616,7 +622,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - Runs outlive the test that started them. Cancel or wait for every job you submit; `isolated_config`
   cancels leftovers in `tmp_path` and the runs directory as a safety net. GUI tests must patch any
   `QMessageBox` they open (an unpatched `exec()` fails the test; offscreen it would hang).
-- Tests count the files of `tests/data/pseudos/`: a new synthetic UPF goes into `pseudos-metal/`.
+- Tests count the files of `tests/data/pseudos/`: a new synthetic UPF goes into `pseudos-metal/`
+  (or `pseudos-nc/`: H, He and fully relativistic Si, norm-conserving).
 - Unit tests use only `tests/data/` fixtures: synthetic UPF headers, small CIFs, golden inputs, a sample XML.
   **Never commit third-party UPF files.** Never reference paths on the developer's machine (`~/espresso/...`) in tests.
 - Integration tests are marked `@pytest.mark.qe` and are skipped automatically when `pw.x` or the required pseudos

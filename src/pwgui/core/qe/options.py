@@ -745,6 +745,10 @@ def build_optics_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalcul
     return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
 
 
+#: smearing of the spin-polarized run behind Yambo (eV): only finds the Fermi level in the gap
+GW_DEGAUSS_EV = 0.05
+
+
 def build_gw_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalculation:
     """The pw.x ``nscf`` run behind Yambo: the irreducible points of ``kpoints``, ``nbnd`` bands
     and no fractional translations (p2y refuses them)."""
@@ -753,6 +757,13 @@ def build_gw_nscf(scf: PwCalculation, kpoints: KMesh, nbnd: int) -> PwCalculatio
     system["force_symmorphic"] = True
     if str(system.get("occupations", "")).startswith("tetrahedra"):
         system["occupations"] = "fixed"  # GW runs are for insulators (gw.metal)
+    if int(system.get("nspin", 1) or 1) == 2:
+        # p2y aborts on the two Fermi energies of a fixed magnetization, and pw.x wants one with
+        # fixed occupations: with a narrow smearing the filled bands stay the same
+        system.pop("tot_magnetization", None)
+        system.update(
+            occupations="smearing", smearing="gaussian", degauss=_sig3(GW_DEGAUSS_EV / RY_EV)
+        )
     return dataclasses.replace(scf, kpoints=kpoints, parameters=params)
 
 

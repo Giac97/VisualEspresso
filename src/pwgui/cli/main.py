@@ -209,7 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         default=(4, 4),
         metavar=("V", "C"),
-        help="gw: valence and conduction bands to correct (4 4)",
+        help="gw: valence and conduction bands to correct, of each spin (4 4)",
     )
     properties.add_argument(
         "--mobility-carriers",
@@ -322,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         default=(3, 3),
         metavar=("V", "C"),
-        help="bse: valence and conduction bands of the electron-hole pairs (3 3)",
+        help="bse: valence and conduction bands of the electron-hole pairs, of each spin (3 3)",
     )
     properties.add_argument(
         "--bse-solver",
@@ -1885,6 +1885,7 @@ def _print_exciton(args: argparse.Namespace, workdir: Path) -> int:
         load_exciton_run,
         wavefunction_notes,
     )
+    from pwgui.core.workflow.gw_data import SPINS
 
     cfg = Config.load()
     run = load_exciton_run(workdir)
@@ -1894,9 +1895,11 @@ def _print_exciton(args: argparse.Namespace, workdir: Path) -> int:
         print(f"  averaged with its degenerate states {weights.states[0]} to {weights.states[-1]}")
     print("  hole band  electron band  k-point (crystal)            share")
     p = weights.pairs
-    for k, v, c, share in list(zip(p.kpoint, p.valence, p.conduction, p.share, strict=True))[:10]:
+    rows = list(zip(p.kpoint, p.valence, p.conduction, p.share, strict=True))[:10]
+    for i, (k, v, c, share) in enumerate(rows):
         point = " ".join(f"{round(x, 4) + 0.0:8.4f}" for x in run.qp.kpoints[k])
-        print(f"  {v:9d}  {c:13d}  {point}  {100 * share:7.1f} %")
+        spin = "" if p.spin is None else f"  spin {SPINS[p.spin[i]]}"
+        print(f"  {v:9d}  {c:13d}  {point}  {100 * share:7.1f} %{spin}")
     if args.hole is not None:
         x, y, z = args.hole
     elif args.hole_atom is not None:
@@ -1913,7 +1916,7 @@ def _print_exciton(args: argparse.Namespace, workdir: Path) -> int:
 
 
 def _print_gw(workdir: Path) -> None:
-    from pwgui.core.workflow.gw_data import CONVERGED_EV, k_text, load_gw
+    from pwgui.core.workflow.gw_data import CONVERGED_EV, SPINS, k_text, load_gw
 
     data = load_gw(workdir)
     qp = data.energies
@@ -1929,9 +1932,11 @@ def _print_gw(workdir: Path) -> None:
     for where, dft, corrected in rows:
         print(f"  gap, {where:<13} {dft.gap_ev:9.3f}   {corrected.gap_ev:9.3f}")
         print(f"  direct gap, {where:<6} {dft.direct_ev:9.3f}   {corrected.direct_ev:9.3f}")
+    gap = data.qp_gap
+    spins = [f" (spin {SPINS[s]})" if qp.down else "" for s in (gap.vbm_spin, gap.cbm_spin)]
     print(
-        f"  on the mesh from {k_text(qp.kpoints[data.qp_gap.vbm_k])} to "
-        f"{k_text(qp.kpoints[data.qp_gap.cbm_k])}; along the path: DFT plus interpolated "
+        f"  on the mesh from {k_text(qp.kpoints[gap.vbm_k])}{spins[0]} to "
+        f"{k_text(qp.kpoints[gap.cbm_k])}{spins[1]}; along the path: DFT plus interpolated "
         "corrections"
     )
     for check in data.checks:

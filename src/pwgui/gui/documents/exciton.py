@@ -44,7 +44,7 @@ from pwgui.core.workflow.exciton import (
     wavefunction_notes,
     weights_csv,
 )
-from pwgui.core.workflow.gw_data import k_text
+from pwgui.core.workflow.gw_data import SPINS, k_text
 from pwgui.core.workflow.volumetric import downsample, volume_structure
 from pwgui.gui.plots import Curve, CurvesPlot
 from pwgui.gui.theme import series_color, tokens
@@ -103,8 +103,11 @@ class ExcitonDocument(QWidget):
         self.off_path = QLabel("", self)
         self.off_path.setProperty("role", "muted")
         self.off_path.setWordWrap(True)
-        self.table = QTableWidget(0, 4, self)
-        self.table.setHorizontalHeaderLabels(["Hole band", "Electron band", "k-point", "Share"])
+        self.polarized = run.qp.down is not None
+        columns = ["Hole band", "Electron band", "k-point", "Share"]
+        columns += ["Spin"] if self.polarized else []
+        self.table = QTableWidget(0, len(columns), self)
+        self.table.setHorizontalHeaderLabels(columns)
         self.table.setAccessibleName("Electron-hole pairs")
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -240,6 +243,8 @@ class ExcitonDocument(QWidget):
             point = k_text(np.round(self.run.qp.kpoints[k], 6))
             for col, cell in enumerate((str(v), str(c), point, f"{100 * share:.1f} %")):
                 self.table.setItem(r, col, QTableWidgetItem(cell))
+            if self.polarized and p.spin is not None:
+                self.table.setItem(r, 4, QTableWidgetItem(SPINS[p.spin[r]]))
         self._mark_bands(weights)
 
     def _draw_bands(self) -> None:
@@ -247,16 +252,20 @@ class ExcitonDocument(QWidget):
         if bands is None:
             return
         curves = []
-        for b in range(bands.qp_ev.shape[1]):
-            x, y = with_breaks(bands.distances, bands.qp_ev[:, b])
-            curves.append(Curve("G₀W₀" if b == 0 else f"G₀W₀ {b + 1}", x, y, legend=b == 0))
+        for s, part in enumerate(bands.channels()):
+            name = f"G₀W₀, spin {SPINS[s]}" if self.polarized else "G₀W₀"
+            for b in range(part.qp_ev.shape[1]):
+                x, y = with_breaks(bands.distances, part.qp_ev[:, b])
+                label = name if b == 0 else f"{name} {b + 1}"
+                curves.append(Curve(label, x, y, color=s, legend=b == 0))
+        every = np.concatenate([part.qp_ev.ravel() for part in bands.channels()])
         self.band_plot.set_curves(curves)
         self.band_plot.set_x_ticks(bands.ticks)
         self.band_plot.set_ranges(
             x=(float(bands.distances[0]), float(bands.distances[-1])),
             y=(
-                max(float(np.min(bands.qp_ev)) - 0.5, bands.qp_gap.vbm_ev - 8.0),
-                min(float(np.max(bands.qp_ev)) + 0.5, bands.qp_gap.cbm_ev + 8.0),
+                max(float(np.min(every)) - 0.5, bands.qp_gap.vbm_ev - 8.0),
+                min(float(np.max(every)) + 0.5, bands.qp_gap.cbm_ev + 8.0),
             ),
         )
 
@@ -267,12 +276,13 @@ class ExcitonDocument(QWidget):
             return
         columns = {int(b): i for i, b in enumerate(self.run.qp.bands)}
         points, sizes = [], []
-        for conduction in (False, True):
-            for (k, band), share in weights.pairs.by_band(conduction).items():
+        states = [(s, part, c) for s, part in enumerate(bands.channels()) for c in (False, True)]
+        for s, part, conduction in states:
+            for (k, band), share in weights.pairs.by_band(conduction, s).items():
                 if share < MIN_SHARE or band not in columns:
                     continue
                 for i in self._on_path[k]:
-                    points.append((float(bands.distances[i]), float(bands.qp_ev[i, columns[band]])))
+                    points.append((float(bands.distances[i]), float(part.qp_ev[i, columns[band]])))
                     sizes.append(FULL_SIZE * share**0.5)
         self.band_plot.set_points("Exciton", points, sizes=sizes)
         missing = sum(s for k, s in weights.pairs.by_kpoint().items() if not self._on_path[k])

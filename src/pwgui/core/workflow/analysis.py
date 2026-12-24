@@ -573,12 +573,10 @@ def _gw(
     structure = read_pw_xml(xml).structure
     # Cartesian Å⁻¹ with 2π → crystal coordinates
     kpoints = bands.kpoints @ np.asarray(structure.cell, float).T / (2 * np.pi)
-    occupied = round(bands.nelec / 2)
     mesh = gw.read_mesh(xml)
     table = gw.read_qp(stepdir)
-    qp = gw.arrange(table, kpoints, bands.energies_ev[0], occupied, mesh)
-    dft = gw.gap(qp.dft_ev, qp.bands, occupied)
-    corrected = gw.gap(qp.qp_ev, qp.bands, occupied)
+    qp = gw.arrange_spins(table, kpoints, bands, mesh)
+    dft, corrected = qp.dft_gap(), qp.qp_gap()
     summary: dict[str, Any] = {
         "kind": "gw",
         "gap_ev": corrected.gap_ev,
@@ -588,20 +586,25 @@ def _gw(
     }
     if step.options.get("check"):
         summary["check"] = step.options["check"]
-    write_step_results(
-        stepdir,
-        "gw",
-        {
-            "kpoints": qp.kpoints,
-            "bands": qp.bands,
-            "dft_ev": qp.dft_ev,
-            "correction_ev": qp.correction_ev,
-            "z": np.where(np.isfinite(qp.z), qp.z, -1.0),
-            "occupied": occupied,
-            "mesh": list(mesh),
-            "block_size": table.block_size,
-        },
-    )
+
+    def arrays(part: gw.QpEnergies) -> dict[str, Any]:
+        return {
+            "dft_ev": part.dft_ev,
+            "correction_ev": part.correction_ev,
+            "z": np.where(np.isfinite(part.z), part.z, -1.0),
+            "occupied": part.occupied,
+        }
+
+    data = {
+        "kpoints": qp.kpoints,
+        "bands": qp.bands,
+        **arrays(qp),
+        "mesh": list(mesh),
+        "block_size": table.block_size,
+    }
+    if qp.down is not None:
+        data.update({f"{name}_down": value for name, value in arrays(qp.down).items()})
+    write_step_results(stepdir, "gw", data)
     return summary
 
 

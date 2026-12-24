@@ -1,0 +1,10 @@
+<UPF version="2.0.1">
+  <PP_INFO>
+    Synthetic header-only test fixture (not a usable pseudopotential).
+  </PP_INFO>
+  <PP_HEADER generated="synthetic &quot;fixture&quot;" author="pwgui tests" date="" comment=""
+    element="H" pseudo_type="NC" relativistic="scalar" is_ultrasoft="F" is_paw="F"
+    is_coulomb="F" has_so="F" has_wfc="F" has_gipaw="F" core_correction="F"
+    functional="PBE" z_valence="1.00" rho_cutoff="1.0E+01" l_max="0" l_local="-1"
+    mesh_size="1166" number_of_wfc="1" number_of_proj="2"/>
+</UPF>

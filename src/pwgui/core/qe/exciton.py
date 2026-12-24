@@ -9,6 +9,7 @@ Facts checked with ypp 5.3.0:
 - The wavefunction is |ψ(r_e, r_h)|² for a hole held at ``Hole`` (bohr, Cartesian, **not
   negative**). ypp moves it to the nearest point of its grid, in the central one of the cells it
   draws. The cube has it as an atom with Z = −1, and ends with comments.
+- Spin-polarized runs have one more column, the pair's spin (1 or −1), before the weight.
 - The number of cells must be odd (ypp corrects it), and the function repeats itself after as many
   cells as the BSE has k-points along that axis.
 """
@@ -142,12 +143,16 @@ class PairWeights:
     valence: NDArray[np.int_]  # bands, 1-based
     conduction: NDArray[np.int_]
     share: NDArray[np.float64]
+    spin: NDArray[np.int_] | None = None  # 0 up, 1 down; None without spin polarization
 
-    def by_band(self, conduction: bool) -> dict[tuple[int, int], float]:
-        """(k-point, band) → share, of the electron or of the hole."""
+    def by_band(self, conduction: bool, spin: int = 0) -> dict[tuple[int, int], float]:
+        """(k-point, band) → share, of the electron or of the hole, of one spin."""
         bands = self.conduction if conduction else self.valence
         out: dict[tuple[int, int], float] = {}
-        for k, band, share in zip(self.kpoint, bands, self.share, strict=True):
+        spins = self.spin if self.spin is not None else np.zeros(len(bands), int)
+        for k, band, share, s in zip(self.kpoint, bands, self.share, spins, strict=True):
+            if s != spin:
+                continue
             key = (int(k), int(band))
             out[key] = out.get(key, 0.0) + float(share)
         return out
@@ -161,15 +166,22 @@ class PairWeights:
 
 def read_weights(path: Path) -> PairWeights:
     """``o-….exc_qpt1_weights_at_<state>``."""
-    rows = bse.read_rows(path, 7)
-    total = float(rows[:, 6].sum())
+    lines = path.read_text(errors="replace").splitlines()
+    polarized = any(line.startswith("#") and "Band_V" in line and "Spin" in line for line in lines)
+    rows = bse.read_rows(path, 8 if polarized else 7)
+    weights = rows[:, -1]
+    total = float(weights.sum())
     if total <= 0:
         raise ExcitonError(f"{path}: every weight is zero.")
-    keys, inverse = np.unique(rows[:, [2, 0, 1]].astype(int), axis=0, return_inverse=True)
-    shares = np.bincount(np.ravel(inverse), weights=rows[:, 6]) / total
+    spins = np.where(rows[:, 6] > 0, 0, 1) if polarized else np.zeros(len(rows), int)
+    table = np.column_stack([rows[:, [2, 0, 1]].astype(int), spins])
+    keys, inverse = np.unique(table, axis=0, return_inverse=True)
+    shares = np.bincount(np.ravel(inverse), weights=weights) / total
     order = np.argsort(-shares, kind="stable")
     keys = keys[order]
-    return PairWeights(keys[:, 0] - 1, keys[:, 1], keys[:, 2], shares[order])
+    return PairWeights(
+        keys[:, 0] - 1, keys[:, 1], keys[:, 2], shares[order], keys[:, 3] if polarized else None
+    )
 
 
 @dataclass(frozen=True, eq=False)

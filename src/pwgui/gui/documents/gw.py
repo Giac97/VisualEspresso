@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from pwgui.core.qe.gw import Gap
 from pwgui.core.workflow.electronic_data import with_breaks
-from pwgui.core.workflow.gw_data import CONVERGED_EV, GwData, gw_csv, k_text
+from pwgui.core.workflow.gw_data import CONVERGED_EV, SPINS, GwData, gw_csv, k_text
 from pwgui.gui.plots import Curve, CurvesPlot
 from pwgui.gui.workers import run_in_background
 
@@ -152,6 +153,10 @@ class GwDocument(QWidget):
         if d.energies is None or d.dft_gap is None or d.qp_gap is None:
             return
         kpoints = d.energies.kpoints
+        polarized = d.energies.down is not None
+
+        def at(name: str, spin: int) -> str:
+            return f"{name}, spin {SPINS[spin]}" if polarized else name
 
         def rows(where: str, dft: Gap, qp: Gap, name: Sequence[str]) -> None:
             self._add_row(
@@ -160,11 +165,11 @@ class GwDocument(QWidget):
                     f"Gap, {where}",
                     f"{dft.gap_ev:.3f}",
                     f"{qp.gap_ev:.3f}",
-                    name[qp.vbm_k],
-                    name[qp.cbm_k],
+                    at(name[qp.vbm_k], qp.vbm_spin),
+                    at(name[qp.cbm_k], qp.cbm_spin),
                 ],
             )
-            direct = name[qp.direct_k]
+            direct = at(name[qp.direct_k], qp.direct_spin)
             self._add_row(
                 self.gap_table,
                 [
@@ -201,10 +206,12 @@ class GwDocument(QWidget):
             self.band_plot.set_curves([])
             return
         curves: list[Curve] = []
-        for name, energies, color, dashed in (
-            ("DFT", bands.dft_ev, None, True),
-            ("G₀W₀", bands.qp_ev, 0, False),
-        ):
+        sets: list[tuple[str, NDArray[np.float64], int | None, bool]] = []
+        for i, part in enumerate(bands.channels()):
+            spin = f", spin {SPINS[i]}" if bands.down is not None else ""
+            sets.append((f"DFT{spin}", part.dft_ev, 1 if i else None, True))
+            sets.append((f"G₀W₀{spin}", part.qp_ev, i, False))
+        for name, energies, color, dashed in sets:
             for b in range(energies.shape[1]):
                 x, y = with_breaks(bands.distances, energies[:, b])
                 label = name if b == 0 else f"{name} {b + 1}"
@@ -212,7 +219,7 @@ class GwDocument(QWidget):
         self.band_plot.set_curves(curves)
         self.band_plot.set_x_ticks(bands.ticks)
         low, high = bands.qp_gap.vbm_ev, bands.qp_gap.cbm_ev
-        everything = np.concatenate([bands.dft_ev.ravel(), bands.qp_ev.ravel()])
+        everything = np.concatenate([energies.ravel() for _, energies, _, _ in sets])
         self.band_plot.set_ranges(
             x=(float(bands.distances[0]), float(bands.distances[-1])),
             y=(
@@ -237,7 +244,8 @@ class GwDocument(QWidget):
             "corrections",
             [
                 (float(e), float(c))
-                for e, c in zip(qp.dft_ev.ravel(), qp.correction_ev.ravel(), strict=True)
+                for part in qp.channels()
+                for e, c in zip(part.dft_ev.ravel(), part.correction_ev.ravel(), strict=True)
             ],
         )
         self.correction_plot.set_line("valence maximum", 0.0, 90)

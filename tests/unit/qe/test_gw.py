@@ -63,7 +63,10 @@ def test_what_gw_supports(lib) -> None:
     assert not gw.gw_issues(si(lib), post)
     assert not gw.gw_issues(si(lib, slab()), post)
     assert codes(gw.gw_issues(si(lib, pseudo="Si.pbe-n-kjpaw_psl.1.0.0.UPF"), post)) == {"gw.uspp"}
-    assert codes(gw.gw_issues(si(lib, spin="collinear"), post)) == {"gw.spin"}
+    assert not gw.gw_issues(si(lib, spin="collinear"), post)
+    assert not gw.gw_issues(si(lib, spin="noncollinear"), post)
+    magnet = si(lib, spin="soc", per_kind={"starting_magnetization": {"Si": 0.5}})
+    assert codes(gw.gw_issues(magnet, post)) == {"gw.spin"}
     for functional, name in (("HSE", "hybrid"), ("SCAN", "meta-GGA"), ("vdw-df2", "van der Waals")):
         overrides = {"system": {"input_dft": functional, "ecutwfc": 20.0, "ecutrho": 80.0}}
         found = gw.gw_issues(si(lib, overrides=overrides), post)

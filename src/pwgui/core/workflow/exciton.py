@@ -25,7 +25,7 @@ from pwgui.core.qe import bse, exciton, gw
 from pwgui.core.qe.exciton import ExcitonError, PairWeights, Wavefunction
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.bse_data import BseData, load_bse
-from pwgui.core.workflow.gw_data import QpBands, load_gw
+from pwgui.core.workflow.gw_data import SPINS, QpBands, load_gw
 from pwgui.core.workflow.model import Workflow
 
 DIRECTORY = "excitons"
@@ -149,11 +149,15 @@ def weights_csv(run: ExcitonRun, weights: ExcitonWeights) -> str:
     """Every electron-hole pair, the largest share first."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(["valence_band", "conduction_band", "k1", "k2", "k3", "share"])
+    columns = ["valence_band", "conduction_band", "k1", "k2", "k3", "share"]
     p = weights.pairs
-    for k, v, c, share in zip(p.kpoint, p.valence, p.conduction, p.share, strict=True):
+    writer.writerow(columns if p.spin is None else ["spin", *columns])
+    for i, (k, v, c, share) in enumerate(
+        zip(p.kpoint, p.valence, p.conduction, p.share, strict=True)
+    ):
         k_text = [f"{round(x, 6) + 0.0:.6f}" for x in run.qp.kpoints[k]]
-        writer.writerow([int(v), int(c), *k_text, f"{share:.6f}"])
+        spin = [] if p.spin is None else [SPINS[p.spin[i]]]
+        writer.writerow([*spin, int(v), int(c), *k_text, f"{share:.6f}"])
     return out.getvalue()
 
 

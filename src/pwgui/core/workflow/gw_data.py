@@ -24,6 +24,7 @@ from pwgui.errors import PwguiError, WorkflowError
 #: when the last increase of a parameter changes the gap by more than this (eV), the full value
 #: is not converged either
 CONVERGED_EV = 0.05
+SPINS = ("up", "down")
 
 
 @dataclass(frozen=True, eq=False)
@@ -40,6 +41,10 @@ class QpBands:
     qp_gap: gw.Gap
     labels: tuple[str | None, ...]  # of every point (None: not a vertex)
     kpoints: NDArray[np.float64] | None = None  # crystal coordinates
+    down: QpBands | None = None  # spin down; the gaps are those of both spins
+
+    def channels(self) -> tuple[QpBands, ...]:
+        return (self,) if self.down is None else (self, self.down)
 
 
 @dataclass(frozen=True)
@@ -88,17 +93,22 @@ class GwData:
 
 
 def energies(data: dict[str, Any]) -> gw.QpEnergies:
-    z = np.asarray(data["z"], float)
     mesh = [int(n) for n in data["mesh"]]
-    return gw.QpEnergies(
-        np.asarray(data["kpoints"], float),
-        np.asarray(data["bands"], int),
-        np.asarray(data["dft_ev"], float),
-        np.asarray(data["correction_ev"], float),
-        np.where(z < 0, np.nan, z),
-        int(data["occupied"]),
-        (mesh[0], mesh[1], mesh[2]),
-    )
+
+    def channel(suffix: str, down: gw.QpEnergies | None = None) -> gw.QpEnergies:
+        z = np.asarray(data[f"z{suffix}"], float)
+        return gw.QpEnergies(
+            np.asarray(data["kpoints"], float),
+            np.asarray(data["bands"], int),
+            np.asarray(data[f"dft_ev{suffix}"], float),
+            np.asarray(data[f"correction_ev{suffix}"], float),
+            np.where(z < 0, np.nan, z),
+            int(data[f"occupied{suffix}"]),
+            (mesh[0], mesh[1], mesh[2]),
+            down,
+        )
+
+    return channel("", channel("_down") if "dft_ev_down" in data else None)
 
 
 def corrected_bands(
@@ -109,21 +119,29 @@ def corrected_bands(
     points = bands.kpoints @ np.asarray(structure.cell, float).T / (2 * np.pi)
     if qp.bands[-1] > bands.nbands:
         raise gw.GwError(f"The path has {bands.nbands} bands, not the {qp.bands[-1]} corrected.")
-    correction = gw.interpolate_corrections(qp, gw.symmorphic_rotations(structure), points)
-    every = bands.energies_ev[0] - vbm_ev
-    dft = every[:, qp.bands - 1]
-    corrected = dft + correction
-    return QpBands(
-        bands.distances,
-        bands.ticks,
-        every,
-        dft,
-        corrected,
-        gw.gap(dft, qp.bands, qp.occupied),
-        gw.gap(corrected, qp.bands, qp.occupied),
-        tuple(bands.label_at(k) for k in range(bands.nk)),
-        points,
-    )
+    channels = qp.channels()
+    if bands.nspin != len(channels):
+        raise gw.GwError("The path and the GW run differ in their spin treatment.")
+    rotations = gw.symmorphic_rotations(structure)
+    every = [energies - vbm_ev for energies in bands.energies_ev]
+    dft = [e[:, qp.bands - 1] for e in every]
+    corrected = [
+        d + gw.interpolate_corrections(c, rotations, points)
+        for d, c in zip(dft, channels, strict=True)
+    ]
+
+    def edges(energies: list[NDArray[np.float64]]) -> gw.Gap:
+        return gw.spin_gap(
+            [(e, c.bands, c.occupied) for e, c in zip(energies, channels, strict=True)]
+        )
+
+    dft_gap, qp_gap = edges(dft), edges(corrected)
+    labels = tuple(bands.label_at(k) for k in range(bands.nk))
+    out: QpBands | None = None
+    for e, d, q in reversed(list(zip(every, dft, corrected, strict=True))):
+        out = QpBands(bands.distances, bands.ticks, e, d, q, dft_gap, qp_gap, labels, points, out)
+    assert out is not None
+    return out
 
 
 def load_gw(workdir: str | Path) -> GwData:
@@ -160,7 +178,7 @@ def load_gw(workdir: str | Path) -> GwData:
         qp = energies(main_data)
     except (OSError, PwguiError) as exc:
         return GwData(workflow.name, state, error=str(exc))
-    qp_gap = gw.gap(qp.qp_ev, qp.bands, qp.occupied)
+    qp_gap = qp.qp_gap()
     text = (steps / main.name / main.input_name).read_text()
     nbnd = int(text.split("% GbndRnge")[1].split("|")[1])
     block = float(text.split("NGsBlkXp=")[1].split()[0])
@@ -178,7 +196,7 @@ def load_gw(workdir: str | Path) -> GwData:
         except (OSError, PwguiError) as exc:
             notes.append(f"Step {step.name}: {exc}")
             continue
-        edges = gw.gap(found.qp_ev, found.bands, found.occupied)
+        edges = found.qp_gap()
         checks.append(
             CheckResult(
                 str(step.options["check"]),
@@ -189,9 +207,10 @@ def load_gw(workdir: str | Path) -> GwData:
                 int(raw["block_size"]),
             )
         )
-    # the same two bands as the cheaper runs
-    edge_bands = np.isin(qp.bands, (qp.occupied, qp.occupied + 1))
-    full = gw.gap(qp.qp_ev[:, edge_bands], qp.bands[edge_bands], qp.occupied)
+    # the same bands as the cheaper runs
+    first, last = gw.edge_bands([c.occupied for c in qp.channels()])
+    same = (qp.bands >= first) & (qp.bands <= last)
+    full = gw.spin_gap([(c.qp_ev[:, same], c.bands[same], c.occupied) for c in qp.channels()])
     for parameter in ("bands", "block"):
         if any(c.parameter == parameter for c in checks):
             size = int(main_data["block_size"])
@@ -204,7 +223,12 @@ def load_gw(workdir: str | Path) -> GwData:
         try:
             nscf_xml = step_xml(steps / "gwnscf", entries.get("gwnscf"))
             nscf = read_pw_xml(nscf_xml)
-            vbm = float(read_bands(nscf_xml).energies_ev[0][:, qp.occupied - 1].max())
+            mesh_bands = read_bands(nscf_xml).energies_ev
+            vbm = max(
+                float(mesh_bands[s][:, c.occupied - 1].max())
+                for s, c in enumerate(qp.channels())
+                if c.occupied
+            )
             # the XML knows no species labels; they lower the symmetry
             structure = workflow.root.structure.replace(
                 op="final", cell=nscf.structure.cell, positions=nscf.structure.positions
@@ -218,7 +242,7 @@ def load_gw(workdir: str | Path) -> GwData:
         workflow.name,
         state,
         qp,
-        gw.gap(qp.dft_ev, qp.bands, qp.occupied),
+        qp.dft_gap(),
         qp_gap,
         path,
         nbnd,
@@ -233,24 +257,29 @@ def k_text(k: NDArray[np.float64]) -> str:
 
 
 def gw_csv(data: GwData) -> str:
-    """Every corrected state: k (crystal), band, DFT and quasiparticle energy, correction, Z."""
+    """Every corrected state: k (crystal), band, DFT and quasiparticle energy, correction, Z;
+    the spin first in spin-polarized runs."""
     if data.energies is None:
         raise gw.GwError(data.error or "No quasiparticle energies.")
     qp = data.energies
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(["k1", "k2", "k3", "band", "e_dft_ev", "e_qp_ev", "correction_ev", "z"])
-    for i, k in enumerate(qp.kpoints):
-        for j, band in enumerate(qp.bands):
-            row = [*(f"{x:.6f}" for x in k), int(band)]
-            values = (qp.dft_ev[i, j], qp.qp_ev[i, j], qp.correction_ev[i, j])
-            z = "" if np.isnan(qp.z[i, j]) else f"{qp.z[i, j]:.4f}"
-            writer.writerow([*row, *(f"{v:.5f}" for v in values), z])
+    columns = ["k1", "k2", "k3", "band", "e_dft_ev", "e_qp_ev", "correction_ev", "z"]
+    polarized = qp.down is not None
+    writer.writerow(["spin", *columns] if polarized else columns)
+    for spin, part in zip(SPINS, qp.channels(), strict=False):
+        for i, k in enumerate(part.kpoints):
+            for j, band in enumerate(part.bands):
+                row = [*([spin] if polarized else []), *(f"{x:.6f}" for x in k), int(band)]
+                values = (part.dft_ev[i, j], part.qp_ev[i, j], part.correction_ev[i, j])
+                z = "" if np.isnan(part.z[i, j]) else f"{part.z[i, j]:.4f}"
+                writer.writerow([*row, *(f"{v:.5f}" for v in values), z])
     return out.getvalue()
 
 
 __all__ = [
     "CONVERGED_EV",
+    "SPINS",
     "CheckResult",
     "GwData",
     "QpBands",

@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_pw_out_fixtures import FE, SI, check_private
 
 from pwgui.config import Config
+from pwgui.core.qe import gw
 from pwgui.core.qe.kpoints import KGamma
 from pwgui.core.qe.options import CalcOptions, NebOptions, PostOptions, ScanOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
@@ -331,6 +332,47 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["gw", "bse"], post, name="Si")
 
+    # Yambo on a ferromagnetic insulator (two filled bands up, one down) and with spin-orbit
+    # coupling. Needs the SSSP library's H and He files, and a fully relativistic Si_r.upf (ONCV)
+    def spin_post(**changes: Any) -> PostOptions:
+        return PostOptions(
+            path_density=5.0,
+            gw_kspacing=0.8,
+            gw_block_ry=2.0,
+            gw_rim_points=20000,
+            gw_valence=2,
+            gw_conduction=2,
+            bse_valence=1,
+            bse_conduction=2,
+            **changes,
+        )
+
+    def hhe_spin() -> Workflow:
+        atoms = Atoms("HHe", scaled_positions=[[0, 0, 0], [0.5] * 3], cell=[3.5] * 3, pbc=True)
+        options = CalcOptions(
+            kspacing=0.8,
+            spin="collinear",
+            occupations="smearing",
+            smearing="gaussian",
+            degauss_ev=0.05,
+            per_kind={"starting_magnetization": {"H": 0.5}},
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        pseudos = {x: lib.get(f"{x}_ONCV_PBE-1.0.oncvpsp.upf") for x in ("H", "He")}
+        calc = build_pw(Structure.from_ase(atoms, label="HHe"), pseudos, options)
+        return plan_workflow(calc, ["bse"], spin_post(gw_nbnd=16, gw_check=True), name="HHe")
+
+    def si_soc() -> Workflow:
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.43), label="Si")
+        options = CalcOptions(
+            kspacing=0.8,
+            spin="soc",
+            occupations="fixed",
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get("Si_r.upf")}, options)
+        return plan_workflow(calc, ["bse"], spin_post(gw_nbnd=24), name="Si")
+
     def si_phonons() -> Workflow:
         # DFPT on a 2x2x2 q-mesh: norm-conserving, small cutoff; frequencies within a few cm-1
         s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
@@ -440,6 +482,9 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "al-supercond": al_supercond,
         "si-gw": si_gw,
         "si-exciton": si_gw,  # single excitons of that run
+        "hhe-gw": hhe_spin,
+        "hhe-exciton": hhe_spin,
+        "si-soc-gw": si_soc,
         "si-transport": si_transport,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
@@ -458,7 +503,10 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
     step that only PWGui can add (Wannier90's comparison with the DFT bands, EPW) runs under PWGui's
     supervisor in a directory of the same layout instead."""
     with tempfile.TemporaryDirectory(prefix="pwgui-post-fixture-") as tmp:
-        if any(s.options.get("wannier_compare") or s.kind == "epw" for s in workflow.steps):
+        supervised = any(
+            s.options.get("wannier_compare") or s.kind == "epw" for s in workflow.steps
+        ) or gw.is_polarized(workflow.root)
+        if supervised:
             deck = Path(tmp) / "deck"
             (deck / "pseudo").mkdir(parents=True)
             for info in workflow.root.pseudos.values():
@@ -513,8 +561,9 @@ def run_excitons(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, by
             raise SystemExit(f"{workflow.name}: the workflow failed")
         run = load_exciton_run(job.workdir)
         exciton_weights(run, 1, cfg)
-        hole = hole_position(run.structure, 0, HOLE_DISTANCE_ANG)
-        exciton_wavefunction(run, 1, hole, cfg)
+        if run.qp.down is None:  # one cube is enough
+            hole = hole_position(run.structure, 0, HOLE_DISTANCE_ANG)
+            exciton_wavefunction(run, 1, hole, cfg)
         kept = {}
         for part, pattern in (("weights", "o-*_weights_at_*"), ("wave", "o-*_1.cube")):
             for path in job.workdir.glob(f"excitons/{part}-*/{pattern}"):
@@ -558,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, make in cases(lib).items():
         if args.only and name not in args.only:
             continue
-        run = run_excitons if name == "si-exciton" else run_case
+        run = run_excitons if name.endswith("-exciton") else run_case
         files = run(make(), cfg, spec)
         for member, data in files.items():
             check_private(f"{name}: {member}", data.decode(errors="replace"))

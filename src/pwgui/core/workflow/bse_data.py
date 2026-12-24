@@ -97,11 +97,10 @@ def load_bse(workdir: str | Path) -> BseData:
                 np.asarray(found["energies_ev"], float), np.asarray(found["strengths"], float)
             )
         else:
-            from pwgui.core.qe import gw
             from pwgui.core.workflow.gw_data import energies
 
             qp = energies(found)
-            gap = gw.gap(qp.qp_ev, qp.bands, qp.occupied).direct_ev
+            gap = qp.qp_gap().direct_ev
     return BseData(workflow.name, state, spectrum, excitons, gap, tuple(notes))
 
 

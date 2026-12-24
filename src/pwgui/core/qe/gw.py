@@ -13,6 +13,10 @@ input. Facts these rules rest on, checked with Yambo 5.3.0 and QE 7.5:
 - p2y and yambo exit with status 0 on errors. Success is in their report files.
 - ``%QPkrange`` ends at the last irreducible k-point even if it asks for more, so the number of
   points of the full mesh is a bound that needs no symmetry analysis.
+- **Spin-polarized runs** (M6 WP15): p2y aborts on two Fermi energies (``tot_magnetization``), so
+  the nscf run is smeared with one. Yambo's zero of energy is then the Fermi level: the tables are
+  shifted to the valence band maximum. Up and down can have different numbers of filled bands.
+- **Spin–orbit coupling:** a band holds one electron; numbers of bands to correct are doubled.
 - A stopped run leaves its databases in ``qp/``; the same command continues from them.
 
 The corrections E_QP - E_DFT vary slowly with k, the energies do not: bands along a path are the
@@ -25,12 +29,13 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from pwgui.core.qe.electronic import BandStructure
 from pwgui.core.qe.kpoints import KMesh, mesh_from_spacing
 from pwgui.core.qe.options import PostOptions, build_gw_nscf, occupied_bands
 from pwgui.core.qe.pw_input import PwCalculation
@@ -63,6 +68,57 @@ def valence_count(calc: PwCalculation) -> float:
     return valence - float(calc.get("system", "tot_charge", 0.0) or 0.0)
 
 
+def is_polarized(scf: PwCalculation) -> bool:
+    return int(scf.get("system", "nspin", 1) or 1) == 2
+
+
+def is_spinor(scf: PwCalculation) -> bool:
+    """Noncollinear, with or without spin–orbit coupling: a band holds one electron."""
+    return bool(scf.get("system", "noncolin", False))
+
+
+def _starting_moments(scf: PwCalculation) -> dict[str, float]:
+    start = scf.per_kind.get("starting_magnetization", {})
+    return {k: float(v) for k, v in start.items() if v and k in scf.structure.kinds}
+
+
+def fixed_magnetization(scf: PwCalculation) -> float | None:
+    """``tot_magnetization``, if the input sets it."""
+    value = scf.get("system", "tot_magnetization", None)
+    return None if value is None or float(value) <= -9999 else float(value)
+
+
+def with_magnetization(scf: PwCalculation, total: float) -> PwCalculation:
+    """``scf`` with the magnetization of its finished run, which tells how many bands each spin
+    fills. For counting only: Yambo's runs never get it as an input."""
+    electrons, whole = round(valence_count(scf)), round(total)
+    if abs(total - whole) > 0.05 or (electrons + whole) % 2:
+        raise GwError(
+            f"The magnetization is {total:.2f} μB per cell. An insulator with {electrons} "
+            f"electrons has an {'odd' if electrons % 2 else 'even'} whole number: this is a metal."
+        )
+    params = {name: dict(values) for name, values in scf.params().items()}
+    params["system"]["tot_magnetization"] = whole
+    return replace(scf, parameters=params)
+
+
+def filled(scf: PwCalculation) -> tuple[int, ...]:
+    """Filled bands, of each spin in a spin-polarized calculation. Without a magnetization
+    (:func:`with_magnetization`) it is guessed from the starting moments."""
+    if not is_polarized(scf):
+        return (occupied_bands(scf),)
+    electrons = round(valence_count(scf))
+    total = fixed_magnetization(scf)
+    if total is None:
+        by_kind, start = scf.pseudos, _starting_moments(scf)
+        total = sum(
+            start.get(k, 0.0) * by_kind[k].z_valence for k in scf.structure.kinds if k in by_kind
+        )
+    # the closest value that fills whole bands
+    up = min(max(round((electrons + total) / 2), 0), electrons)
+    return up, electrons - up
+
+
 def mesh_for(scf: PwCalculation, post: PostOptions) -> tuple[int, int, int]:
     s = scf.structure
     return mesh_from_spacing(s.cell, post.gw_kspacing, s.pbc)
@@ -75,15 +131,25 @@ def nbnd_for(scf: PwCalculation, post: PostOptions) -> int:
         return post.gw_nbnd
     volume = abs(float(np.linalg.det(scf.structure.cell)))
     free: float = volume * (DEFAULT_BAND_ENERGY_EV / _HBAR2_2M) ** 1.5 / (6 * math.pi**2)
-    occupied = occupied_bands(scf)
+    occupied = max(filled(scf))
+    if is_spinor(scf):
+        free *= 2
     return max(math.ceil(free), 2 * occupied, occupied + 8)
 
 
 def band_range(scf: PwCalculation, post: PostOptions) -> tuple[int, int]:
-    """First and last corrected band (1-based)."""
-    occupied = occupied_bands(scf)
-    first = max(1, occupied - post.gw_valence + 1)
-    return first, min(occupied + post.gw_conduction, nbnd_for(scf, post))
+    """First and last corrected band (1-based), for both spins."""
+    first, last = window(scf, post.gw_valence, post.gw_conduction)
+    return first, min(last, nbnd_for(scf, post))
+
+
+def window(scf: PwCalculation, valence: int, conduction: int) -> tuple[int, int]:
+    """Bands (1-based) that hold ``valence`` filled and ``conduction`` empty ones of each spin; with
+    spin–orbit coupling twice as many, since each holds one electron."""
+    if is_spinor(scf):
+        valence, conduction = 2 * valence, 2 * conduction
+    occupied = filled(scf)
+    return max(1, min(occupied) - valence + 1), max(occupied) + conduction
 
 
 def slab_axis(structure: Structure) -> int | None:
@@ -123,11 +189,12 @@ def gw_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "PseudoDojo or SG15 (ONCV) files.",
             "pseudos",
         )
-    if int(scf.get("system", "nspin", 1) or 1) != 1 or scf.get("system", "noncolin", False):
+    if is_spinor(scf) and _starting_moments(scf):
         error(
             "spin",
-            "GW is set up for spin-unpolarized calculations only: set Spin treatment to none.",
-            "system.nspin",
+            "GW with noncollinear magnetism is not supported: use a collinear spin-polarized "
+            "calculation, or remove the starting magnetization if the crystal is not magnetic.",
+            "system.noncolin",
         )
     names = [str(scf.get("system", "input_dft", "") or "")]
     if not names[0]:
@@ -148,7 +215,25 @@ def gw_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "hubbard",
         )
     electrons = valence_count(scf)
-    if pseudos and abs(electrons / 2 - round(electrons / 2)) > 1e-6:
+    fixed = fixed_magnetization(scf) if is_polarized(scf) else None
+    if pseudos and is_polarized(scf):
+        if abs(electrons - round(electrons)) > 1e-6:
+            error(
+                "metal",
+                f"{electrons:g} electrons cannot fill whole bands: this is a metal. GW is set up "
+                "for insulators and semiconductors.",
+                "structure",
+            )
+        elif fixed is not None and (
+            abs(fixed - round(fixed)) > 1e-6 or (round(electrons) + round(fixed)) % 2
+        ):
+            error(
+                "magnetization",
+                f"{electrons:g} electrons with a total magnetization of {fixed:g} μB cannot fill "
+                "whole bands of each spin.",
+                "system.tot_magnetization",
+            )
+    elif pseudos and abs(electrons / 2 - round(electrons / 2)) > 1e-6:
         error(
             "metal",
             f"{electrons:g} electrons cannot fill bands in pairs: this is a metal without spin "
@@ -173,8 +258,8 @@ def gw_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
         error("kspacing", "The k-spacing must be positive.", "gw.kspacing")
     if post.gw_valence < 1 or post.gw_conduction < 1:
         error("range", "Correct at least one valence and one conduction band.", "gw.range")
-    occupied = occupied_bands(scf)
-    if nbnd_for(scf, post) < occupied + max(1, post.gw_conduction):
+    occupied = max(filled(scf))
+    if nbnd_for(scf, post) < max(occupied + 1, window(scf, 1, post.gw_conduction)[1]):
         error(
             "bands",
             f"{nbnd_for(scf, post)} bands do not reach the conduction bands to correct "
@@ -219,7 +304,7 @@ class CheckPoint:
 
 def check_points(scf: PwCalculation, post: PostOptions) -> list[CheckPoint]:
     bands, block = nbnd_for(scf, post), post.gw_block_ry
-    least = occupied_bands(scf) + 1
+    least = max(filled(scf)) + 1
     points = [
         CheckPoint(f"gwb{round(100 * f)}", max(least, round(f * bands)), block, "bands")
         for f in CHECK_FRACTIONS
@@ -256,6 +341,11 @@ def screening_lines(bands: int, block_ry: float, field: str) -> list[str]:
     ]
 
 
+def edge_bands(occupied: Sequence[int]) -> tuple[int, int]:
+    """First and last band with the highest filled and the lowest empty one of each spin."""
+    return max(1, min(occupied)), max(occupied) + 1
+
+
 def gw_text(
     scf: PwCalculation,
     post: PostOptions,
@@ -267,8 +357,7 @@ def gw_text(
     convergence check)."""
     bands = nbnd_for(scf, post) if bands is None else bands
     block = post.gw_block_ry if block_ry is None else block_ry
-    occupied = occupied_bands(scf)
-    first, last = (occupied, occupied + 1) if edges_only else band_range(scf, post)
+    first, last = edge_bands(filled(scf)) if edges_only else band_range(scf, post)
     ecutrho = _ecutrho(scf)
     exchange = exchange_ry(scf, post)
     axis = slab_axis(scf.structure)
@@ -317,6 +406,7 @@ class QpTable:
     #: G-vectors of the dielectric matrix: it grows by whole shells, so two cutoffs can give the
     #: same matrix (0: not written)
     block_size: int = 0
+    spin: NDArray[np.int_] | None = None  # 0 up, 1 down; None without spin polarization
 
 
 def read_mesh(xml: str | Path) -> tuple[int, int, int]:
@@ -371,7 +461,9 @@ def read_qp(stepdir: str | Path) -> QpTable:
         raise GwError(f"{path}: the quasiparticle equation has no solution for some states.")
     if z is None:
         z = np.full(len(k), np.nan)
-    return QpTable(k.astype(int), band.astype(int), dft, correction, z, block_size)
+    polarization = column("Spin_Pol")
+    spin = None if polarization is None else np.where(polarization > 0, 0, 1)
+    return QpTable(k.astype(int), band.astype(int), dft, correction, z, block_size, spin)
 
 
 @dataclass(frozen=True, eq=False)
@@ -386,10 +478,22 @@ class QpEnergies:
     z: NDArray[np.float64]
     occupied: int
     mesh: tuple[int, int, int]
+    #: the spin-down energies of a spin-polarized run (this object then has the spin-up ones), on
+    #: the same zero of energy
+    down: QpEnergies | None = None
 
     @property
     def qp_ev(self) -> NDArray[np.float64]:
         return np.asarray(self.dft_ev + self.correction_ev, dtype=float)
+
+    def channels(self) -> tuple[QpEnergies, ...]:
+        return (self,) if self.down is None else (self, self.down)
+
+    def dft_gap(self) -> Gap:
+        return spin_gap([(c.dft_ev, c.bands, c.occupied) for c in self.channels()])
+
+    def qp_gap(self) -> Gap:
+        return spin_gap([(c.qp_ev, c.bands, c.occupied) for c in self.channels()])
 
 
 def arrange(
@@ -398,9 +502,11 @@ def arrange(
     energies_ev: NDArray[np.float64],
     occupied: int,
     mesh: tuple[int, int, int],
+    zero: tuple[float, float] | None = None,
 ) -> QpEnergies:
     """The table on the nscf run's k-points: ``energies_ev`` (k, every band) are pw.x's, which
-    must be the ones Yambo started from."""
+    must be the ones Yambo started from. ``zero``: the valence band maximum among pw.x's energies
+    and in the table, by default this spin's."""
     bands = np.unique(table.band)
     shape = (len(kpoints), len(bands))
     if len(table.k) != shape[0] * shape[1] or int(np.max(table.k)) != shape[0]:
@@ -413,13 +519,64 @@ def arrange(
         np.asarray(a[order], float).reshape(shape)
         for a in (table.dft_ev, table.correction_ev, table.z)
     )
-    reference = energies_ev[:, bands - 1] - np.max(energies_ev[:, occupied - 1])
+    if zero is None:
+        top = dft[:, bands <= occupied]
+        zero = float(np.max(energies_ev[:, occupied - 1])), float(np.max(top)) if top.size else 0.0
+    dft = dft - zero[1]
+    reference = energies_ev[:, bands - 1] - zero[0]
     if np.max(np.abs(reference - dft)) > _MATCH_EV:
         raise GwError(
             "Yambo's DFT energies are not those of the nscf run: its SAVE directory belongs to "
             "another calculation, or the DFT bands have no gap on this mesh."
         )
     return QpEnergies(kpoints, bands, dft, correction, z, occupied, mesh)
+
+
+def filled_bands(bands: BandStructure) -> tuple[int, ...]:
+    """Filled bands of each spin in the nscf run. Raises GwError for a metal."""
+    if bands.nspin == 1:
+        return (round(bands.nelec / (1 if bands.noncollinear else 2)),)
+    if bands.fermi_ev is None:
+        raise GwError("The nscf run has no Fermi energy.")
+    below = np.sum(bands.energies_ev < bands.fermi_ev, axis=2)  # (spin, k)
+    counts = tuple(int(n) for n in below[:, 0])
+    if np.any(below != below[:, :1]) or sum(counts) != round(bands.nelec):
+        raise GwError(
+            "The bands of the two spins have no common gap on this mesh: this is a metal in DFT, "
+            "and G₀W₀ here starts from an insulator."
+        )
+    return counts
+
+
+def arrange_spins(
+    table: QpTable, kpoints: NDArray[np.float64], bands: BandStructure, mesh: tuple[int, int, int]
+) -> QpEnergies:
+    """:func:`arrange` for the nscf run ``bands``, each spin by itself, relative to the valence
+    band maximum of both."""
+    occupied = filled_bands(bands)
+    if (table.spin is None) != (len(occupied) == 1):
+        raise GwError("The quasiparticle table and the nscf run differ in their spin treatment.")
+    if table.spin is None:
+        return arrange(table, kpoints, bands.energies_ev[0], occupied[0], mesh)
+    tops, in_table = [], []
+    for s, n in enumerate(occupied):
+        if n:
+            tops.append(float(np.max(bands.energies_ev[s][:, n - 1])))
+            in_table.append(float(np.max(table.dft_ev[(table.spin == s) & (table.band <= n)])))
+    zero = max(tops), max(in_table)
+    parts = []
+    for s, n in enumerate(occupied):
+        rows = table.spin == s
+        part = QpTable(
+            table.k[rows],
+            table.band[rows],
+            table.dft_ev[rows],
+            table.correction_ev[rows],
+            table.z[rows],
+            table.block_size,
+        )
+        parts.append(arrange(part, kpoints, bands.energies_ev[s], n, mesh, zero))
+    return replace(parts[0], down=parts[1])
 
 
 @dataclass(frozen=True)
@@ -432,6 +589,10 @@ class Gap:
     cbm_k: int
     direct_ev: float  # smallest vertical gap
     direct_k: int
+    #: spin of each edge and of the direct gap (0 up, 1 down), in spin-polarized runs
+    vbm_spin: int = 0
+    cbm_spin: int = 0
+    direct_spin: int = 0
 
     @property
     def gap_ev(self) -> float:
@@ -440,13 +601,27 @@ class Gap:
 
 def gap(energies_ev: NDArray[np.float64], bands: NDArray[np.int_], occupied: int) -> Gap:
     """Edges of ``energies_ev`` (k, band), with ``occupied`` filled bands."""
-    filled, empty = bands <= occupied, bands > occupied
-    if not filled.any() or not empty.any():
+    return spin_gap([(energies_ev, bands, occupied)])
+
+
+def spin_gap(channels: Sequence[tuple[NDArray[np.float64], NDArray[np.int_], int]]) -> Gap:
+    """Edges over every spin's ``(energies, bands, filled bands)``. The gap can lie between
+    different spins; the direct gap keeps the spin, as light does. A spin may have no electrons."""
+    nk = len(channels[0][0])
+    top = np.full((len(channels), nk), -np.inf)
+    bottom = np.full((len(channels), nk), np.inf)
+    for s, (energies, bands, occupied) in enumerate(channels):
+        if (bands <= occupied).any():
+            top[s] = energies[:, bands <= occupied].max(axis=1)
+        if (bands > occupied).any():
+            bottom[s] = energies[:, bands > occupied].min(axis=1)
+    vertical = bottom - top
+    if not np.isfinite(vertical).any():
         raise GwError("A gap needs a valence and a conduction band among the corrected ones.")
-    top = energies_ev[:, filled].max(axis=1)
-    bottom = energies_ev[:, empty].min(axis=1)
-    v, c, d = int(np.argmax(top)), int(np.argmin(bottom)), int(np.argmin(bottom - top))
-    return Gap(float(top[v]), float(bottom[c]), v, c, float((bottom - top)[d]), d)
+    (vs, v), (cs, c), (ds, d) = (
+        divmod(int(i), nk) for i in (np.argmax(top), np.argmin(bottom), np.argmin(vertical))
+    )
+    return Gap(float(top[vs, v]), float(bottom[cs, c]), v, c, float(vertical[ds, d]), d, vs, cs, ds)
 
 
 # ====================================================================== along a path
@@ -536,19 +711,29 @@ __all__ = [
     "QpEnergies",
     "QpTable",
     "arrange",
+    "arrange_spins",
     "band_range",
     "check_points",
+    "edge_bands",
     "error_message",
+    "filled",
+    "filled_bands",
+    "fixed_magnetization",
     "full_mesh",
     "gap",
     "gw_issues",
     "gw_text",
     "interpolate_corrections",
+    "is_polarized",
+    "is_spinor",
     "mesh_for",
     "nbnd_for",
     "nscf_for",
     "read_mesh",
     "read_qp",
     "slab_axis",
+    "spin_gap",
     "symmorphic_rotations",
+    "window",
+    "with_magnetization",
 ]

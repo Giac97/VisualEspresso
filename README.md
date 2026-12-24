@@ -110,7 +110,7 @@ structure), each step in its own directory. More properties use other programs:
 | `eels` | loss function at a momentum q | `turbo_eels.x` | norm-conserving, insulators |
 | `bader` | Bader charges | `bader` | `conda install -c conda-forge bader`; PAW for the all-electron partition |
 | `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
-| `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators; `conda create -n yambo -c conda-forge yambo` |
+| `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators (also collinear magnets, spin–orbit coupling), no Hubbard U; `conda create -n yambo -c conda-forge yambo` |
 | `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
 | `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |
 | `superconductivity` | coupling λ, α²F, T<sub>c</sub>, isotropic or anisotropic gap | `ph.x`, `epw.x` | nonmagnetic metals; μ* is a setting; PAW and ultrasoft files need `ecutrho` = 4 × `ecutwfc`; compare meshes |
