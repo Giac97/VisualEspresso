@@ -65,7 +65,7 @@ locally or on a cluster → analyze the results**, with every step recorded and 
 | Symmetry / k-paths | spglib, **seekpath** | Standardized cells and paths consistent with each other |
 | Persistence | SQLite (SQLAlchemy or plain `sqlite3`) and a job directory tree | Zero-admin, one file per project |
 | Remote | System **OpenSSH with ControlMaster** (or asyncssh) | Respects `~/.ssh/config`, jump hosts and **2FA clusters**: the user authenticates once per session |
-| Packaging | `pyproject.toml`, conda env; later a conda package or AppImage | Conda gets VTK/Qt/MPI consistent |
+| Packaging | `pyproject.toml`, conda env; later one installer per system (decision 55) | Conda gets VTK/Qt/MPI consistent |
 
 **Not recommended for v1:** AiiDA as the backend. Its provenance model is excellent but heavy for a single-user desktop app, and it would put a daemon in front of every interaction. Keep the data model AiiDA-compatible enough that an exporter can be added later. Also skip a web (Jupyter/AiiDAlab) front end: the AiiDAlab QE app already covers that space.
 
@@ -277,7 +277,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M5 | **Mechanical and thermodynamic properties; first codes on QE** | Convergence-test, EOS, elastic constants, DFT+U with `hp.x`; code registry (§10), **ab initio atomistic thermodynamics (phase diagrams)**, **Wannier90**, **turboTDDFT** optics, Bader/critic2 charges, BoltzTraP2 transport, Environ solvation | C<sub>ij</sub> for Si/Al match the literature; convergence plots auto-suggest cutoffs; Wannier-interpolated bands match DFT bands; an O/Pt(111) phase diagram from finished runs reproduces the hand-computed crossings. See [`docs/implementation/M5.md`](docs/implementation/M5.md). | 10–15 |
 | M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** (mobility, T<sub>c</sub>); live progress of every program, retry with changes | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si. See [`docs/implementation/M6.md`](docs/implementation/M6.md). | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets (also "run all phases with identical settings" for phase diagrams); comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures | 5–8 |
-| M8 | **Polish and distribution** | Docs, tutorials, conda package/AppImage, crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
+| M8 | **Polish and distribution** | Docs, tutorials, installers for Linux and macOS (decision 55), crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
 
 **MVP (M0–M2):** about 3–4 months part-time, or 11–16 weeks full-time.
 **Feature parity with the MedeA-VASP core:** roughly M0–M6.
@@ -710,6 +710,15 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     magnetization says how many bands each spin fills, and the run behind Yambo is smeared without a
     fixed magnetization, which p2y refuses. Noncollinear magnets and Hubbard U stay refused, so
     magnetic oxides that need a U cannot be done yet.
+
+55. **One self-contained installer per system** (2026-12-24, for M8, after Environ), built with conda's
+    `constructor`: GUI, codes and MPI in the user's folder, Yambo in its own environment (it needs an
+    older Open MPI). Not a plain AppImage: it is unmounted when the window closes, under jobs that
+    still run. Linux first, then macOS on Apple silicon, where conda-forge has QE only as 7.6 (its
+    schema and tests come first) and no Yambo or BoltzTraP2. **Windows is later work** on a Windows
+    machine, native rather than WSL2: MSYS2 builds QE 7.6 and Wannier90, apparently without MPI; job
+    control and the SSH transport need porting, and Yambo has no known native build. GPU builds
+    can be tried there too. Pseudopotentials stay a download on request.
 
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
