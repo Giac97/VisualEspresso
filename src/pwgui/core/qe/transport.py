@@ -3,10 +3,13 @@
 electronic κ/τ against chemical potential and temperature, from a dense pw.x ``nscf`` run.
 
 BoltzTraP2's Quantum ESPRESSO loader reads ``<outdir>/<prefix>.save/data-file-schema.xml``. It
-needs a symmetry-reduced (irreducible) automatic mesh with the Fermi level in the file, so the
-``nscf`` run keeps pw.x's symmetry and uses smearing. ``btp2 interpolate`` fits the bands (the
-file ``interpolation.bt2``), ``btp2 integrate`` writes ``interpolation.trace`` (the tensors'
-trace) and ``interpolation.condtens`` (all components) for a list of temperatures.
+needs a symmetry-reduced (irreducible) mesh with the Fermi level in the file, so the ``nscf`` run
+keeps pw.x's symmetry and uses smearing. pw.x knows only rotations about its own axes: in a cell
+that lies otherwise it finds fewer than BoltzTraP2 does, which then stops with "inconsistent sets
+of k points" (and it takes no list of k-points). Such cells are refused beforehand.
+``btp2 interpolate`` fits the bands (the file ``interpolation.bt2``), ``btp2 integrate`` writes
+``interpolation.trace`` (the tensors' trace) and ``interpolation.condtens`` (all components) for a
+list of temperatures.
 
 Everything is per relaxation time: σ/τ and κ_e/τ. τ is not computed; the results say so.
 """
@@ -23,6 +26,8 @@ from numpy.typing import NDArray
 from pwgui.core.qe.options import PostOptions, build_nscf, occupied_bands
 from pwgui.core.qe.pw_input import DEFAULT_OUTDIR, DEFAULT_PREFIX, PwCalculation
 from pwgui.core.qe.validate import Issue
+from pwgui.core.structure.model import Structure
+from pwgui.core.structure.symmetry import crystal_rotations
 from pwgui.errors import PwguiError
 from pwgui.units import HA_EV, RY_EV
 
@@ -47,6 +52,14 @@ def transport_issues(scf: PwCalculation, post: PostOptions) -> list[Issue]:
             "periodic",
             "BoltzTraP2 needs a 3D periodic crystal (it interpolates the bands over the whole "
             "Brillouin zone): slabs and molecules are not supported.",
+            "structure",
+        )
+    elif not pw_finds_symmetry(scf.structure):
+        error(
+            "orientation",
+            "pw.x does not see the full symmetry of this crystal, because its cell is turned away "
+            "from the usual axes; BoltzTraP2 then refuses the k-points. Use the standardized "
+            "primitive cell (Build → Supercell / Transform…, or 'pwgui build primitive').",
             "structure",
         )
     if not post.transport_temperatures or min(post.transport_temperatures) <= 0:
@@ -80,6 +93,21 @@ def nscf_for(scf: PwCalculation, post: PostOptions) -> PwCalculation:
             nscf_occupations="smearing",
         ),
     )
+
+
+def pw_finds_symmetry(structure: Structure) -> bool:
+    """Does pw.x find all rotations of the crystal? Its table (``symm_base.f90``) has the cube's,
+    with the edges along x, y, z, and the hexagonal prism's, with the axis along z and an edge
+    along x."""
+    cell = np.asarray(structure.cell)
+    for w in crystal_rotations(structure):
+        r = cell.T @ w @ np.linalg.inv(cell.T)  # Cartesian
+        cube = np.allclose(np.abs(r), np.round(np.abs(r)), atol=1e-4)
+        angle = np.degrees(np.arctan2(r[1, 0], r[0, 0])) / 60
+        prism = abs(abs(r[2, 2]) - 1) < 1e-4 and abs(angle - round(angle)) < 1e-4
+        if not cube and not prism:
+            return False
+    return True
 
 
 def dft_directory(nscf: PwCalculation, nscf_step: str) -> str:

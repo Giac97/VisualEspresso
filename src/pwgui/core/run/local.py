@@ -555,7 +555,13 @@ def collect(run: RunResult, pbc: Sequence[bool] | None = None) -> RunOutcome:
 
 def _first_error_line(text: str) -> str | None:
     """First line of stderr that is not a separator (e.g. Open MPI's ``-----`` banners) or
-    gfortran's list of floating-point flags, which every ``STOP`` prints."""
+    gfortran's list of floating-point flags, which every ``STOP`` prints. A Python program's
+    error is the first line after its traceback, whatever it printed before."""
+    _, traceback, after = text.rpartition("Traceback (most recent call last):\n")
+    if traceback:
+        error = next((ln for ln in after.splitlines() if ln.strip() and not ln[0].isspace()), None)
+        if error is not None:
+            return error.strip()
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("Note: The following floating-point exceptions"):

@@ -14,7 +14,13 @@ from pwgui.config import Config
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import PwCalculation
 from pwgui.core.qe.results import read_pw_xml
-from pwgui.core.run.local import RunSpec, build_command, run_pw, xml_path_for
+from pwgui.core.run.local import (
+    RunSpec,
+    _first_error_line,
+    build_command,
+    run_pw,
+    xml_path_for,
+)
 from pwgui.core.structure.model import Structure
 from pwgui.errors import RunError, ValidationError
 
@@ -193,3 +199,16 @@ def test_no_leftovers_outside_workdir(bindir, calc, tmp_path) -> None:
     before = set(Path.cwd().iterdir())
     run_pw(calc, tmp_path / "w", Config(qe_bin_dir=bindir))
     assert set(Path.cwd().iterdir()) == before
+
+
+def test_a_python_traceback_is_summed_up_by_its_last_line() -> None:
+    """btp2 prints a harmless notice before it, which said nothing about the failure."""
+    text = (
+        "you can install pyfftw to get better FFT performance\n"
+        "Traceback (most recent call last):\n"
+        '  File "/x/bin/btp2", line 11, in <module>\n'
+        "    sys.exit(btp2_main())\n"
+        "ValueError: inconsistent sets of k points\n"
+    )
+    assert _first_error_line(text) == "ValueError: inconsistent sets of k points"
+    assert _first_error_line("a notice\nmore\n") == "a notice"

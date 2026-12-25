@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ase import Atoms
 from ase.build import bulk
 
 from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
@@ -21,6 +22,7 @@ from pwgui.core.qe.transport import (
     transport_issues,
 )
 from pwgui.core.structure.model import Structure
+from pwgui.core.structure.symmetry import standardize
 from pwgui.units import HA_EV, RY_EV
 
 DATA = Path(__file__).parents[2] / "data"
@@ -82,6 +84,47 @@ def test_the_nscf_run_keeps_symmetry(lib) -> None:
     assert nscf.get("system", "nbnd") == 12  # occupied 4 + 8 empty
     assert nscf.kpoints.mesh == (6, 6, 6)  # 2π|b|/0.4 for the fcc primitive cell
     assert nscf_for(si(lib), PostOptions(transport_nbnd=20)).get("system", "nbnd") == 20
+
+
+def turned(atoms, axis=(1.0, 2.0, 3.0), angle=37.0) -> Structure:
+    atoms = atoms.copy()
+    atoms.rotate(angle, axis, rotate_cell=True)
+    return Structure.from_ase(atoms, label="Si")
+
+
+CIF_CELL = Atoms(  # the primitive cell as a CIF gives it: a along x
+    "Si2",
+    cell=[3.84, 3.84, 3.84, 60, 60, 60],
+    pbc=True,
+    scaled_positions=[(0, 0, 0), (0.25, 0.25, 0.25)],
+)
+
+
+def test_a_turned_cell_is_refused(lib) -> None:
+    """pw.x finds only symmetries along its own axes; BoltzTraP2 finds all of them and stops:
+    "inconsistent sets of k points" (seen with QE 7.6 for this silicon)."""
+    for s in (Structure.from_ase(CIF_CELL), turned(bulk("Si", "diamond", a=5.431))):
+        assert codes(transport_issues(si(lib, s), PostOptions())) == {"transport.orientation"}
+        # what the message advises
+        assert not transport_issues(si(lib, standardize(s)), PostOptions())
+
+
+def test_a_turned_cell_without_symmetry_is_fine(lib) -> None:
+    atoms = bulk("Si", "diamond", a=5.431)
+    atoms.positions[1] += (0.1, 0.03, 0.0)  # only the inversion is left
+    assert not transport_issues(si(lib, turned(atoms)), PostOptions())
+
+
+@pytest.mark.parametrize(
+    "atoms",
+    [
+        bulk("Si", "diamond", a=5.431),
+        bulk("Si", "diamond", a=5.431, cubic=True),
+        bulk("Si", "hcp", a=3.8, c=6.3),
+    ],
+)
+def test_the_usual_orientations_are_accepted(lib, atoms) -> None:
+    assert not transport_issues(si(lib, Structure.from_ase(atoms)), PostOptions())
 
 
 def test_command_lines(lib) -> None:
