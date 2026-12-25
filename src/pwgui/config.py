@@ -27,6 +27,10 @@ The file's ``format`` number and :data:`MIGRATIONS` let a new version read an ol
 (:mod:`pwgui.core.settings_format`). Loading never writes; ``save`` keeps the keys this version does
 not know, and copies a file of another format (or an unreadable one) before it replaces it.
 
+An installation made by PWGui's installer (M8 WP2) brings the programs along and names them in
+``<prefix>/share/pwgui/bundle.toml``. They fill in what neither the file nor the environment sets
+(:meth:`Config.with_bundle`), and are never written to the file.
+
 :class:`Config` is immutable: ``with_value`` returns a modified copy. Call ``save`` to persist it.
 """
 
@@ -39,6 +43,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -73,6 +78,8 @@ ENV_RUNS_DIR = "PWGUI_RUNS_DIR"
 ENV_BIN_DIR = "PWGUI_QE_BIN_DIR"
 ENV_MPIRUN = "PWGUI_MPIRUN"
 ENV_PSEUDO_DIRS = "PWGUI_PSEUDO_DIRS"
+#: the bundle's description, relative to the installation (``sys.prefix``)
+BUNDLE_FILE = Path("share") / "pwgui" / "bundle.toml"
 
 
 def default_config_path(env: Mapping[str, str] | None = None) -> Path:
@@ -279,8 +286,9 @@ class Config:
     # ------------------------------------------------------------------ loading / saving
     @classmethod
     def load(cls, path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
-        """File values with environment overrides applied: the effective configuration."""
-        return cls.load_file(path, env).with_env(env)
+        """File values with environment overrides applied, and the bundled programs where nothing
+        is set: the effective configuration."""
+        return cls.load_file(path, env).effective(env)
 
     @classmethod
     def load_file(cls, path: Path | None = None, env: Mapping[str, str] | None = None) -> Config:
@@ -341,6 +349,33 @@ class Config:
                 except ConfigError as exc:
                     unreadable(ConfigError(f"{path}: {exc}"))
         return cls(**values, source=path)
+
+    def effective(self, env: Mapping[str, str] | None = None) -> Config:
+        """What programs run with: :meth:`with_env`, then :meth:`with_bundle`."""
+        return self.with_env(env).with_bundle()
+
+    def with_bundle(self, prefix: Path | None = None) -> Config:
+        """The programs of PWGui's own installation (``prefix``, default ``sys.prefix``) where
+        none are set. Its launcher belongs to its MPI library, so it comes only with its QE, and
+        a code found next to the user's own QE stays that one."""
+        found = _bundle(Path(prefix or sys.prefix))
+        if not found:
+            return self
+        changes: dict[str, Any] = {}
+        if self.qe_bin_dir is None and "qe" in found:
+            changes["qe_bin_dir"] = found["qe"]["bin_dir"]
+            if self.mpirun is None and "mpirun" in found["qe"]:
+                changes["mpirun"] = str(found["qe"]["mpirun"])
+        for name, paths in found.items():
+            if name == "qe" or self.bin_dir(name) is not None:
+                continue
+            if self.qe_bin_dir is not None and all(
+                (exe := self.find_executable(e)) is not None and exe.parent == self.qe_bin_dir
+                for e in CODES[name].executables
+            ):
+                continue
+            changes[CODES[name].config_attr] = paths["bin_dir"]
+        return replace(self, **changes) if changes else self
 
     def with_env(self, env: Mapping[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
@@ -505,6 +540,26 @@ class Config:
                 "mpirun matching your QE build, or leave it empty to run serially."
             )
         return [resolved, *self.mpirun_args]
+
+
+def _bundle(prefix: Path) -> dict[str, dict[str, Path]]:
+    """The programs an installation brings (code -> ``bin_dir`` and maybe ``mpirun``); empty for
+    any other installation. Directories that are gone are left out."""
+    path = prefix / BUNDLE_FILE
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        tables = {"qe": data.get("qe", {}), **data.get("codes", {})}
+        found = {
+            name: {key: prefix / str(value) for key, value in table.items()}
+            for name, table in tables.items()
+            if name in CODES
+        }
+    except (OSError, ValueError, AttributeError) as exc:
+        log.warning("%s: cannot be read (%s); the bundled programs are not used.", path, exc)
+        return {}
+    return {name: t for name, t in found.items() if "bin_dir" in t and t["bin_dir"].is_dir()}
 
 
 @lru_cache(maxsize=32)

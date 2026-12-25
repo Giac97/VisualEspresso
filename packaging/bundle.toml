@@ -1,0 +1,22 @@
+# The programs this installation of PWGui brings along; paths are relative to its folder.
+# PWGui reads this file (Config.with_bundle). Programs set in Preferences come first.
+format = 1
+
+[qe]
+bin_dir = "bin"
+mpirun = "bin/mpirun"
+
+[codes.wannier90]
+bin_dir = "bin"
+
+[codes.bader]
+bin_dir = "bin"
+
+[codes.boltztrap2]
+bin_dir = "bin"
+
+[codes.yambo]
+bin_dir = "envs/yambo/bin"
+
+[codes.environ]
+bin_dir = "opt/environ/bin"

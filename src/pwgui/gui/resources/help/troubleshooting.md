@@ -45,3 +45,11 @@ MPI launcher.
   support it. Everything else works.
 - A panel disappeared: **View → Reset Layout**.
 - The panel **Log** at the bottom shows what PWGui did, with its warnings.
+
+## Something went wrong in PWGui itself
+
+PWGui shows a report that you can copy or save. It sends nothing. **Help → Problem Report…** (or `pwgui report` in
+a terminal) shows the versions and the last crash. Read a report before you pass it on: it can name your files
+and structures.
+
+The log is `logs/pwgui.log` in PWGui's cache folder (on Linux `~/.cache/pwgui`).

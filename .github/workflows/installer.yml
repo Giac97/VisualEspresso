@@ -1,0 +1,46 @@
+name: Installer
+
+# Builds the Linux installer, installs it offline on a clean Ubuntu and a clean Fedora, and runs
+# silicon through every code it brings. By hand, and for version tags.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: build
+          create-args: >-
+            -c conda-forge python=3.12 pip constructor conda-standalone openmpi=5 openmpi-mpifort
+            openmpi-mpicc gfortran_linux-64 gcc_linux-64 make patch m4 fftw blas-devel=*=*openblas
+            patchelf
+      - name: pw.x with Environ
+        run: JOBS=$(nproc) packaging/build_environ.sh "$RUNNER_TEMP/environ-src" "$RUNNER_TEMP/environ"
+      - name: Installer
+        run: python packaging/build_installer.py --out dist --environ "$RUNNER_TEMP/environ"
+      - name: Test pseudopotentials (pinned sha256)
+        run: |
+          pip install -e .
+          python tools/fetch_test_pseudos.py "$RUNNER_TEMP/pseudo"
+      - name: Install and run on clean systems, without network
+        run: |
+          cp packaging/test_installer.sh dist/
+          for image in ubuntu:22.04 fedora:latest; do
+            docker run --rm --network none -v "$PWD/dist:/pkg:ro" -v "$RUNNER_TEMP/pseudo:/pseudo:ro" \
+              "$image" bash -c 'bash /pkg/test_installer.sh /pkg/PWGui-*.sh /pseudo'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PWGui-Linux-x86_64
+          path: |
+            dist/PWGui-*.sh
+            dist/*.txt

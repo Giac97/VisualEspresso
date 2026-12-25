@@ -1067,7 +1067,10 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print(f"# {effective.source or default_config_path()}")
     for name in KEYS:
         value = effective.get(name)
-        note = "   # from environment" if value != file_cfg.get(name) else ""
+        note = ""
+        if value != file_cfg.get(name):
+            from_env = value == file_cfg.with_env().get(name)
+            note = "   # from environment" if from_env else "   # installed with PWGui"
         print(f"{name} = {value!r}{note}")
     dirs = ", ".join(str(d) for d in effective.effective_pseudo_dirs())
     print(f"# pseudopotential directories in use: {dirs}")

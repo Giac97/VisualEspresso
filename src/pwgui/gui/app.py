@@ -131,6 +131,7 @@ def _run(
     for note in _prepare_environment():
         logging.getLogger("pwgui.gui").warning("%s", note)
 
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from pwgui.core import report
@@ -144,6 +145,7 @@ def _run(
     app.setOrganizationName("PWGui")
     app.setApplicationVersion(__version__)
     app.setDesktopFileName("pwgui")
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "resources" / "pwgui.svg")))
 
     handler = CrashHandler(log_dir, lambda: privacy)
     handler.install()

@@ -8,7 +8,7 @@ MedeA-VASP-like functionality: structure builders, calculation setup with smart 
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
 - Current milestone: **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
-  WP1 (QE 7.6) done. Windows and GPU builds are not part of it.
+  WP1 (QE 7.6), WP2 (Linux installer), WP4 (documentation) and WP5 (crash reports) done; WP3 (macOS) needs a Mac. Windows and GPU builds are not part of it.
   **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
   (comparison table), WP3 (MD analysis), WP4 (custom flows), WP5 (workflow editor) and WP6 (interfaces) done ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
   **M6, phonons, NEB and beyond DFT**: WP1–WP5 (phonons, resume, vibrations, F_vib in phase diagrams, NEB), WP7 (Yambo GW), WP8 (Yambo BSE), WP9 (EPW mobility), WP10 (monitor), WP11 (retry), WP12 (Hall, impurities, spin–orbit, slabs in EPW), WP13 (superconductivity), WP14 (single excitons), WP15 (spin and spin–orbit in GW and BSE) and WP6 (Environ) done; converged references open
@@ -34,6 +34,7 @@ pwgui-gui                          # run the desktop app (or: python -m pwgui.gu
 pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|cancel` a remote mirror
 pwgui run S W --properties bands,dos   # a workflow (also `export --properties`); `pwgui workflow show|cancel|resume`
 pwgui run S W --properties hubbard --hubbard Fe-3d=0   # U by linear response (hp.x); prints the HUBBARD card
+pwgui report                       # versions of PWGui and its parts, and the last crash; printed only, never sent
 pwgui codes                        # the codes PWGui runs: programs found, versions (core/codes)
 pwgui thermo P.pwgui --phase A:2 --phase B:2 --reservoir O=O2@REF --reservoir Pt=solid@BULK --temperature 300:900 --pressure 1e-6   # phase diagram of finished runs
 pwgui run S W --insulator --properties phonons   # ph.x, q2r.x, matdyn.x: dispersion, DOS, F_vib; --phonon-qspacing
@@ -452,6 +453,29 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   it with a plain search: keep that test when changing it.
 - pymatgen's `StructureMatcher` cannot tell fcc from faulted stackings: compare distances instead.
 
+## Installer (`packaging/`, M8 WP2)
+- `build_installer.py` (conda's `constructor`) makes one offline `.sh`. Yambo has its own environment (Open MPI 4).
+- `share/pwgui/bundle.toml` names the bundled programs; `Config.with_bundle` uses them where nothing is set and never
+  saves them. Use `Config.load()` or `effective()`, never `with_env()` alone, to run programs.
+- Always test an installer with `test_installer.sh` in a bare container without network: missing ssh, tools and
+  libraries do not show on a developer's machine.
+
+## Documentation (`gui/resources/help/`, `gui/help_viewer.py`, M8 WP4)
+- The Markdown pages are the only copy of the documentation, and `index.md` gives their order. **Bold** marks a label of
+  the GUI and nothing else: `tests/gui/test_help.py` checks that each exists, so renaming one means editing the page.
+- New dialogs that users read the help beside call `leave_help_usable(self)`.
+
+## Crash reports and settings formats (`core/report.py`, `core/settings_format.py`, M8 WP5)
+- Nothing is ever sent. Text that leaves the log for a report goes through `Privacy.clean`; the log itself is raw.
+- `CrashHandler` (installed only by `app.main`) shows one non-modal dialog from the event loop. Never open a
+  dialog inside the hook. The same error is counted, not logged again.
+- `run_in_background` without `on_error` sends unexpected exceptions to `sys.excepthook`: they fail a GUI test.
+- Hard crashes: `SessionTrace` (faulthandler). `take_hard_crash` runs before the session's log opens.
+- `config.toml` and QSettings carry `format`. To change a key, append a step to that file's `MIGRATIONS`; never
+  edit a released one. Loading never writes; `save` copies a file of another format first and keeps
+  `Config.unknown`. Use `GuiSettings.value`/`set_value`, never `q`. Raise `STATE_VERSION` when docks change
+  incompatibly.
+
 ## Bader charges (`core/qe/bader.py`, M5 WP9)
 - Property `bader`: PAW → pp.x `plot_num` 17 (all-electron valence, integrated) and 21
   (valence + core, the `-ref` partition), else `plot_num 0` (valence pseudo-density, approximate
@@ -462,7 +486,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 
 ## Transport (`core/qe/transport.py`, M5 WP10)
 - Property `transport` = SCF → `tnscf` (nscf on a dense **irreducible** mesh: BoltzTraP2 checks the
-  k-set against its own symmetry, so never `nosym`; smearing so the XML has a Fermi level) →
+  k-set against its own symmetry, so never `nosym`, and it accepts automatic meshes only. pw.x finds
+  symmetries only along its own axes: `pw_finds_symmetry` refuses cells turned otherwise, as primitive cells from a CIF; smearing so the XML has a Fermi level) →
   `btp2i` (`btp2 interpolate`, reads `../tnscf/out/<prefix>.save`) → `btp2t` (`btp2 integrate`
   with a temperature *list*). Results are per relaxation time (σ/τ, κe/τ); `N` is positive for
   holes. `btp2` is its own environment: `codes.boltztrap2.bin_dir`.
@@ -532,6 +557,8 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   the `isolated_config` teardown.
 
 ## Conventions
+- **Only free and open-source codes** may be integrated, run or bundled (PLAN decision 62), not even as an option
+  the user installs. Check the licence in the code's own repository first.
 - Python ≥ 3.11, `src/` layout, full type hints, frozen dataclasses for value objects.
 - Every source file starts with `# SPDX-License-Identifier: GPL-3.0-or-later`.
 - **Internal units are Å and eV** (forces eV/Å, stress GPa), as in ASE. Convert only at QE boundaries, with the

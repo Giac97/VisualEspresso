@@ -102,10 +102,19 @@ class PreferencesDialog(QDialog):
         qe = QWidget()
         form = QFormLayout(qe)
         self.bin_dir = QLineEdit(str(config.qe_bin_dir or ""))
-        self.bin_dir.setPlaceholderText("Empty: find pw.x on PATH")
+        bundled = Config().with_bundle()  # what an empty field means in PWGui's own installation
+        self.bin_dir.setPlaceholderText(
+            f"Empty: the installed one, {bundled.qe_bin_dir}"
+            if bundled.qe_bin_dir
+            else "Empty: find pw.x on PATH"
+        )
         form.addRow("Executables directory", _path_row(self.bin_dir, True, self))
         self.mpirun = QLineEdit(config.mpirun or "")
-        self.mpirun.setPlaceholderText("Empty: run serially")
+        self.mpirun.setPlaceholderText(
+            "Empty: the installed one, with the installed pw.x; else run serially"
+            if bundled.mpirun
+            else "Empty: run serially"
+        )
         form.addRow("MPI launcher (mpirun)", _path_row(self.mpirun, False, self))
         self.mpirun_args = QLineEdit(config.get("qe.mpirun_args"))
         self.mpirun_args.setPlaceholderText("e.g. --bind-to core")
@@ -258,7 +267,7 @@ class PreferencesDialog(QDialog):
 
     def _codes_config(self) -> Config | None:
         try:
-            return self.edited_config().with_env()
+            return self.edited_config().effective()
         except Exception as exc:
             self.code_details.setText(f"Error: {exc}")
             return None
@@ -376,7 +385,7 @@ class PreferencesDialog(QDialog):
 
     def check_qe(self) -> None:
         try:
-            cfg = self.edited_config().with_env()
+            cfg = self.edited_config().effective()
         except Exception as exc:
             self._show_check("error", f"Error: {exc}")
             return

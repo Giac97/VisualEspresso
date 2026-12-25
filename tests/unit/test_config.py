@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from pwgui.config import KEYS, Config, default_config_path, qe_default_pseudo_dir
+from pwgui.config import BUNDLE_FILE, KEYS, Config, default_config_path, qe_default_pseudo_dir
+from pwgui.core.codes.registry import CODES
 from pwgui.errors import ConfigError
 
 
@@ -123,3 +124,63 @@ def test_max_parallel(isolated_config) -> None:
     isolated_config.write_text("[run]\nmax_parallel = 0\n")
     with pytest.raises(ConfigError):
         Config.load_file()
+
+
+# ---------------------------------------------------------------- PWGui's own installation (M8)
+@pytest.fixture
+def bundle(tmp_path) -> Path:
+    prefix = tmp_path / "PWGui"
+    for name in ("bin/pw.x", "bin/mpirun", "bin/wannier90.x", "envs/yambo/bin/yambo"):
+        path = prefix / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    manifest = prefix / BUNDLE_FILE
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        'format = 1\n[qe]\nbin_dir = "bin"\nmpirun = "bin/mpirun"\n'
+        '[codes.wannier90]\nbin_dir = "bin"\n[codes.yambo]\nbin_dir = "envs/yambo/bin"\n'
+        '[codes.environ]\nbin_dir = "envs/environ/bin"\n[codes.other]\nbin_dir = "bin"\n'
+    )
+    return prefix
+
+
+def test_bundled_programs_fill_what_is_not_set(bundle) -> None:
+    cfg = Config().with_bundle(bundle)
+    assert cfg.find_executable("pw.x") == bundle / "bin" / "pw.x"
+    assert cfg.mpirun == str(bundle / "bin" / "mpirun")
+    assert cfg.find_executable("yambo") == bundle / "envs" / "yambo" / "bin" / "yambo"
+    assert cfg.environ_bin_dir is None  # not installed: its directory does not exist
+    assert Config().with_bundle(bundle.parent) == Config()  # any other installation
+
+
+def test_the_users_programs_win_over_the_bundled_ones(bundle, tmp_path) -> None:
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "pw.x").write_text("#!/bin/sh\n")
+    (own / "pw.x").chmod(0o755)
+    cfg = Config(qe_bin_dir=own).with_bundle(bundle)
+    assert cfg.qe_bin_dir == own
+    assert cfg.mpirun is None  # the bundled launcher is of another MPI library
+    assert cfg.wannier90_bin_dir == bundle / "bin"  # not next to their QE
+    for name in CODES["wannier90"].executables:
+        (own / name).write_text("#!/bin/sh\n")
+        (own / name).chmod(0o755)
+    assert Config(qe_bin_dir=own).with_bundle(bundle).wannier90_bin_dir is None
+    assert Config(yambo_bin_dir=own).with_bundle(bundle).yambo_bin_dir == own
+    assert Config(mpirun="srun").with_bundle(bundle).mpirun == "srun"
+
+
+def test_the_bundle_is_used_on_load_and_never_saved(bundle, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("sys.prefix", str(bundle))
+    path = tmp_path / "config.toml"
+    path.write_text("[qe]\ndefault_nprocs = 2\n")
+    assert Config.load(path, {}).qe_bin_dir == bundle / "bin"
+    assert Config.load_file(path, {}).qe_bin_dir is None
+    assert Config.load(path, {"PWGUI_QE_BIN_DIR": "/opt/qe"}).qe_bin_dir == Path("/opt/qe")
+
+
+def test_a_damaged_bundle_file_is_ignored(bundle, caplog) -> None:
+    (bundle / BUNDLE_FILE).write_text("[qe\n")
+    assert Config().with_bundle(bundle) == Config()
+    assert "bundled programs are not used" in caplog.text

@@ -833,7 +833,7 @@ class MainWindow(QMainWindow):
         except ConfigError as exc:
             log.error("%s Using default settings for this session.", exc)
             QMessageBox.warning(self, "Configuration error", f"{exc}\n\nUsing default settings.")
-            return Config().with_env()
+            return Config().effective()
 
     def _update_qe_status(self) -> None:
         """Locate pw.x and read its version in the background; show the result in the status bar."""
