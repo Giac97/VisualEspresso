@@ -49,6 +49,13 @@ A study runs the same calculation several times. They are at the end of **Calcul
   **Use These Values…** starts a calculation with them.
 - **Equation of State…** gives the equilibrium volume and the bulk modulus.
 - **Elastic Constants…** gives the stiffness matrix and the moduli.
+- **Phonons by Displacements…** gives phonons from the forces in larger cells with one atom moved
+  (phonopy). Use it for what **Phonons (DFPT)…** refuses, such as hybrid functionals. Relax the structure first, or
+  choose a relaxation under **Start from**. The result is in **Analysis → Phonons**. Check that a larger supercell
+  gives the same frequencies.
+- **Thermal Expansion…** repeats those phonons at several volumes. It gives the expansion, the bulk modulus and the
+  heat capacity against temperature, in **Analysis → Thermal Expansion**. If the temperatures end early, scan larger
+  volumes. The expansion needs a high cutoff and dense k-points: repeat it with better ones and compare. It is slow: with 7 volumes, seven times the runs of the phonons.
 - **Transition State (NEB)…** finds the path and the barrier between two structures.
 
 ## From finished runs

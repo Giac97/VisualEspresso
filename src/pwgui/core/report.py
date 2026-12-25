@@ -62,6 +62,7 @@ _PACKAGES = (
     "ase",
     "spglib",
     "pymatgen",
+    "phonopy",
 )
 
 Info = tuple[tuple[str, str], ...]

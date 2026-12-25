@@ -89,3 +89,12 @@ def test_noisy_data() -> None:
 def test_impossible_fits(volumes, energies, match) -> None:
     with pytest.raises(ValueError, match=match):
         fit_birch_murnaghan(volumes, energies, nat=1)
+
+
+def test_a_vanishing_cubic_term_keeps_the_digits() -> None:
+    """B' = 4 has no cubic term: the root of the derivative must not lose digits for it."""
+    volumes = 40.0 * np.linspace(0.95, 1.05, 7)
+    energies = 9 * 40.0 * 0.6 / 8 * ((40.0 / volumes) ** (2 / 3) - 1) ** 2
+    fit = fit_birch_murnaghan(volumes.tolist(), energies.tolist(), 2)
+    assert fit.v0 == pytest.approx(40.0, rel=1e-9)
+    assert fit.b_prime == pytest.approx(4.0, abs=1e-3)

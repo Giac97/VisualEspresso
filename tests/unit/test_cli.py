@@ -676,6 +676,33 @@ def test_run_elastic_study(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_run_phonons_by_displacements(
+    capsys, data_dir, monkeypatch, tmp_path, fake_qe, post_run
+) -> None:
+    pytest.importorskip("phonopy")
+    from ase.build import bulk
+
+    monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
+    monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))
+    xyz = tmp_path / "si.xyz"
+    bulk("Si", "diamond", a=5.431).write(xyz)
+    cell = ["--supercell", "2", "2", "2", "--insulator"]
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-phonopy")))
+    code, out, err = run(capsys, "run", str(xyz), str(tmp_path / "w"), "--study", "phonopy", *cell)
+    assert code == 0, err
+    assert "Phonons (phonopy, 2x2x2 supercell): " in out
+    assert "zero-point energy 121.6" in out
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-qha")))
+    bulk("Si", "diamond", a=5.48).write(xyz)
+    volumes = ["--volume-range", "0.04", "--volume-points", "5"]
+    code, out, err = run(
+        capsys, "run", str(xyz), str(tmp_path / "q"), "--study", "qha", *cell, *volumes
+    )
+    assert code == 0, err
+    assert "Thermal expansion (5 volumes, 2x2x2 supercells):" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 def test_run_hubbard_u(capsys, data_dir, monkeypatch, tmp_path, fake_qe) -> None:
     monkeypatch.setenv("PWGUI_PSEUDO_DIRS", str(data_dir / "pseudos"))
     monkeypatch.setenv("PWGUI_QE_BIN_DIR", str(fake_qe))

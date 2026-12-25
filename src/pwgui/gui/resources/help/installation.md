@@ -33,7 +33,7 @@ code:
 ```bash
 conda env create -f environment.yml
 conda activate pwgui
-pip install -e ".[gui,builders]"
+pip install -e ".[gui,builders,phonons]"
 pwgui-gui
 ```
 

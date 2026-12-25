@@ -20,7 +20,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -43,6 +43,9 @@ from pwgui.core.workflow.model import Step, Study, Workflow
 from pwgui.core.workflow.neb_data import NebData, load_neb
 from pwgui.core.workflow.variants import VariantOptions
 from pwgui.errors import StructureError, WorkflowError
+
+if TYPE_CHECKING:
+    from pwgui.core.workflow.quasiharmonic import QhaData
 
 #: factors of the calculation's ecutwfc in a default cutoff scan (rounded to 5 Ry)
 ECUT_FACTORS = (0.6, 0.8, 1.2, 1.4, 1.6, 2.0)
@@ -149,6 +152,14 @@ def plan_study(calc: PwCalculation, options: CalcOptions, name: str = "") -> Wor
         return _plan_eos(calc, options, label)
     if study == "elastic":
         return _plan_elastic(calc, options, label)
+    if study == "phonopy":
+        from pwgui.core.workflow import displacements
+
+        return displacements.plan(calc, options, label)
+    if study == "qha":
+        from pwgui.core.workflow import quasiharmonic
+
+        return quasiharmonic.plan(calc, options, label)
     return _plan_neb(calc, options, label)
 
 
@@ -641,7 +652,9 @@ def load_elastic(workdir: str | Path) -> ElasticData:
     )
 
 
-def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData | NebData:
+def load_study(
+    workdir: str | Path,
+) -> ConvergenceData | EosData | ElasticData | NebData | QhaData:
     """The study in a workflow folder, by its kind. Raises WorkflowError for a workflow
     without a study (or one whose results cannot be shown yet)."""
     kind = study_kind(workdir)
@@ -653,6 +666,10 @@ def load_study(workdir: str | Path) -> ConvergenceData | EosData | ElasticData |
         return load_elastic(workdir)
     if kind == "neb":
         return load_neb(workdir)
+    if kind == "qha":
+        from pwgui.core.workflow import quasiharmonic
+
+        return quasiharmonic.load(workdir)
     raise WorkflowError(
         f"{workdir}: not a study" if kind is None else f"{workdir}: {kind} results come later."
     )

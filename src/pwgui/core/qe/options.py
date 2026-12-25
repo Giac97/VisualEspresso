@@ -84,7 +84,7 @@ Property = Literal[
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 #: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
-StudyKind = Literal["convergence", "eos", "elastic", "neb"]
+StudyKind = Literal["convergence", "eos", "elastic", "neb", "phonopy", "qha"]
 STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
 #: what a convergence test scans
 ScanParameter = Literal["ecutwfc", "ecutrho", "kspacing"]
@@ -337,6 +337,11 @@ class ScanOptions:
     neb: NebOptions = field(default_factory=NebOptions)
     neb_final: Structure | None = None
     neb_keep_order: bool = False
+    #: phonons by finite displacements (core.workflow.displacements): repeats of the cell (None:
+    #: as many as make it ``phonon_width`` Å wide in every direction), and the displacement (Å)
+    phonon_supercell: tuple[int, int, int] | None = None
+    phonon_width: float = 10.0
+    phonon_displacement: float = 0.01
 
 
 @dataclass(frozen=True)

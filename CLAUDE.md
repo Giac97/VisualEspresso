@@ -7,7 +7,8 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
+- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy) done.
+  **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
   WP1 (QE 7.6), WP2 (Linux installer), WP4 (documentation) and WP5 (crash reports) done; WP3 (macOS) needs a Mac. Windows and GPU builds are not part of it.
   **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
   (comparison table), WP3 (MD analysis), WP4 (custom flows), WP5 (workflow editor) and WP6 (interfaces) done ([`docs/implementation/M7.md`](docs/implementation/M7.md)).
@@ -28,7 +29,7 @@ results analysis.
 ## Commands
 ```bash
 conda env create -f environment.yml && conda activate pwgui   # dev env (conda-forge)
-pip install -e ".[dev,gui,builders]"
+pip install -e ".[dev,gui,builders,phonons]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|cancel` a remote mirror
@@ -58,6 +59,7 @@ pwgui build interface SUB OUT --film F [--list] [--match N] [--max-strain %]   #
 pwgui flow list|show|save|settings   # custom workflows (JSON); `run S W --flow NAME|FILE`, also `export`, `batch run`
 pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
+pwgui run S W --study phonopy --supercell 2 2 2   # phonons from forces in displaced supercells (phonopy); `--study qha` = thermal expansion
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
@@ -290,6 +292,20 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   vector), played by `gui/widgets/mode_view.py`; tests call `advance()`. The documents own a 3D
   view: dispose them.
 - GUI document `gui/documents/phonons.py`: tests read `band_plot`, `dos_plot`, `thermo_plot`.
+
+## Finite displacements (`core/workflow/displacements.py`, `quasiharmonic.py`, M9 WP1)
+- Studies `phonopy` and `qha`; the displaced supercells are variant steps. phonopy is imported only in `_phonopy()`/`_model()`.
+  Results are `PhononData` (`supercell=True`): `phonon_data` dispatches on the study's kind, and `open_study` opens
+  the phonon document.
+- A supercell needs its extensive settings multiplied and its meshes divided (`variants._repeat_settings`): a new such pw.x
+  variable needs a rule there.
+- Forces need `conv_thr` ≈ 1e-15 Ry per atom, in the root too: its residual forces are subtracted.
+- With GGAs the forces need a finer density grid than ph.x: compare at a higher `ecutrho` before suspecting the code.
+- phonopy orders a supercell's atoms its own way: always map through `_order`.
+- `qha` sums over a mesh's modes (`mesh_modes`), never over a DOS: its bins make α noisy. A low cutoff makes E(V) noisy; the
+  check of B against the stress says so.
+- `qha` never extrapolates: temperatures end where V(T) leaves the scanned volumes. GUI document
+  `gui/documents/quasiharmonic.py` (no 3D view): tests read `plot`, `table`, `notes`.
 
 ## Transition states (`core/qe/neb.py`, M6 WP5)
 - Study `neb` = `initial` → `final` (the root's calculation on `options["structure"]`) → `neb`

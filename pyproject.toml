@@ -36,6 +36,9 @@ dependencies = [
 builders = [
     "pymatgen>=2025.1",   # surface slabs (M3 decision D1)
 ]
+phonons = [
+    "phonopy>=2.30",      # phonons by finite displacements (M9 WP1)
+]
 gui = [
     "PySide6>=6.6",
     "pyvista>=0.43",
@@ -111,7 +114,7 @@ module = ["pwgui.core.*", "pwgui.units", "pwgui.config", "pwgui.errors", "pwgui.
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["ase.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*", "pyqtgraph.*", "scipy.*"]
+module = ["ase.*", "phonopy.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*", "pyqtgraph.*", "scipy.*"]
 ignore_missing_imports = true
 
 # --------------------------------------------------------------------------- pytest

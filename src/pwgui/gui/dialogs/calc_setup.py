@@ -131,6 +131,7 @@ from pwgui.core.run.workflow import WorkflowJob
 from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.core.structure.path import match_final
+from pwgui.core.workflow.displacements import MANY_ATOMS, supercell_for
 from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.recipes import (
     plan_from_options,
@@ -166,6 +167,8 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("eos", "Equation of state (volume scan, Birch–Murnaghan fit)", None),
     ("elastic", "Elastic constants (strain patterns, stress–strain fit)", None),
     ("phonons", "Phonons (an SCF, then DFPT)", None),
+    ("phonopy", "Phonons by finite displacements (supercells, phonopy)", None),
+    ("qha", "Thermal expansion (phonons at several volumes, phonopy)", None),
     ("vibrations", "Vibrations of a molecule (an SCF, then DFPT)", None),
     ("neb", "Transition state (NEB, two structures)", None),
 ]
@@ -232,9 +235,11 @@ STUDY_TYPES: dict[str, StudyKind] = {
     "eos": "eos",
     "elastic": "elastic",
     "neb": "neb",
+    "phonopy": "phonopy",
+    "qha": "qha",
 }
 #: studies of a structure at its equilibrium: they may start from a relaxation
-EQUILIBRIUM_STUDIES = {"eos", "elastic"}
+EQUILIBRIUM_STUDIES = {"eos", "elastic", "phonopy", "qha"}
 #: what such a study starts from (its root calculation)
 STUDY_STARTS = [
     ("scf", "This structure as it is (scf)"),
@@ -677,6 +682,37 @@ class CalculationSetupDialog(QDialog):
                 "strain: the C_ij matrix, bulk and shear moduli, and Born stability."
             )
         )
+        self.phonopy_box = QGroupBox("Phonons by finite displacements")
+        phonopy_form = QFormLayout(self.phonopy_box)
+        self.phonon_auto = QCheckBox("Choose the supercell by its width")
+        self.phonon_auto.setChecked(True)
+        phonopy_form.addRow("", self.phonon_auto)
+        self.phonon_width = _dspin(3, 50, ScanOptions().phonon_width, 1, 1, self)
+        self.phonon_width.setSuffix(" Å")
+        phonopy_form.addRow("Width at least", self.phonon_width)
+        self.phonon_repeats = tuple(_ispin(1, 20, 2, self) for _ in range(3))
+        row = QHBoxLayout()
+        for axis, repeat in zip("abc", self.phonon_repeats, strict=True):
+            repeat.setAccessibleName(f"Repeats along {axis}")
+            row.addWidget(repeat)
+        phonopy_form.addRow("Repeats a, b, c", row)
+        self.phonon_displacement = _dspin(
+            0.001, 0.1, ScanOptions().phonon_displacement, 0.005, 3, self
+        )
+        self.phonon_displacement.setSuffix(" Å")
+        phonopy_form.addRow("Displacement", self.phonon_displacement)
+        self.phonon_size = self._note("")
+        phonopy_form.addRow("", self.phonon_size)
+        phonopy_form.addRow(
+            self._note(
+                "Moves one atom at a time in a supercell and reads the forces. Works with every "
+                "functional, also the hybrids and meta-GGAs that ph.x refuses."
+            )
+        )
+        self.phonon_auto.toggled.connect(self._update_phonopy)
+        self.phonon_width.valueChanged.connect(self._update_phonopy)
+        for repeat in self.phonon_repeats:
+            repeat.valueChanged.connect(self._update_phonopy)
         self.neb_box = QGroupBox("Transition state")
         neb_form = QFormLayout(self.neb_box)
         self.neb_final = QComboBox(self)
@@ -729,10 +765,13 @@ class CalculationSetupDialog(QDialog):
         panel.addWidget(self.eos_box)
         panel.addWidget(self.elastic_box)
         panel.addWidget(self.neb_box)
+        panel.addWidget(self.phonopy_box)
+        self._update_phonopy()
         self._field(form, "", self.study_panel, "study")
         for box in (self.study_panel, self.scan_box, self.start_box, self.eos_box):
             box.setVisible(False)
         self.elastic_box.setVisible(False)
+        self.phonopy_box.setVisible(False)
         self.neb_box.setVisible(False)
         self.title_edit = QLineEdit(label)
         self._field(form, "Title", self.title_edit)
@@ -2047,9 +2086,12 @@ class CalculationSetupDialog(QDialog):
         self.study_panel.setVisible(study is not None)
         self.scan_box.setVisible(study == "convergence")
         self.start_box.setVisible(study in EQUILIBRIUM_STUDIES)
-        self.eos_box.setVisible(study == "eos")
+        self.eos_box.setVisible(study in ("eos", "qha"))
+        self.eos_box.setTitle("Volumes" if study == "qha" else "Equation of state")
         self.elastic_box.setVisible(study == "elastic")
         self.neb_box.setVisible(study == "neb")
+        self.phonopy_box.setVisible(study in ("phonopy", "qha"))
+        self.study_relax.setEnabled(study != "phonopy")  # its runs never relax
         if study is not None:
             self.calc_type_note.setText(
                 "One workflow: both ends of the path, then neb.x between them."
@@ -2150,7 +2192,33 @@ class CalculationSetupDialog(QDialog):
             ),
             neb_final=self.final_structure(),
             neb_keep_order=self.neb_keep_order.isChecked(),
+            phonon_supercell=None if self.phonon_auto.isChecked() else self._repeats(),
+            phonon_width=round(self.phonon_width.value(), 6),
+            phonon_displacement=round(self.phonon_displacement.value(), 6),
         )
+
+    def _repeats(self) -> tuple[int, int, int]:
+        a, b, c = (box.value() for box in self.phonon_repeats)
+        return a, b, c
+
+    def _update_phonopy(self) -> None:
+        """Show the supercell that the width gives, and its size."""
+        auto = self.phonon_auto.isChecked()
+        self.phonon_width.setEnabled(auto)
+        for box in self.phonon_repeats:
+            box.setEnabled(not auto)
+        if auto:
+            wanted = supercell_for(self.structure, self.phonon_width.value())
+            for box, n in zip(self.phonon_repeats, wanted, strict=True):
+                box.blockSignals(True)
+                box.setValue(n)
+                box.blockSignals(False)
+        a, b, c = self._repeats()
+        atoms = a * b * c * self.structure.nat
+        text = f"Each run has {atoms} atoms."
+        if atoms > MANY_ATOMS:
+            text += " Warning: that is large; consider a cluster or a smaller supercell."
+        self.phonon_size.setText(text)
 
     # ------------------------------------------------------------------ the other end of a path
     def final_structure(self) -> Structure | None:
@@ -2440,6 +2508,11 @@ class CalculationSetupDialog(QDialog):
         self.neb_keep_order.setChecked(scan.neb_keep_order)
         if scan.neb_final is not None:
             self.set_final_structure(scan.neb_final)
+        self.phonon_auto.setChecked(scan.phonon_supercell is None)
+        self.phonon_width.setValue(scan.phonon_width)
+        self.phonon_displacement.setValue(scan.phonon_displacement)
+        for repeat, n in zip(self.phonon_repeats, scan.phonon_supercell or (), strict=False):
+            repeat.setValue(n)
         self.eos_range.setValue(scan.volume_range * 100)
         self.eos_points.setValue(scan.volume_points)
         ions = "auto" if scan.relax_ions is None else "yes" if scan.relax_ions else "no"

@@ -21,7 +21,7 @@ from pwgui.core.batch import (
 )
 from pwgui.core.project.store import Project, ProjectError
 from pwgui.core.qe.kpoints import KList, KMesh
-from pwgui.core.qe.options import CalcOptions, build_pw
+from pwgui.core.qe.options import CalcOptions, ScanOptions, build_pw
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.qe.pw_input import HubbardSpec
 from pwgui.core.run.local import RunSpec
@@ -257,3 +257,16 @@ def test_cli(capsys, tmp_path, monkeypatch, fake_qe) -> None:
     write(tmp_path / "au.cif", bulk("Au"))
     assert main(["batch", "run", str(tmp_path / "au.cif"), *project]) == 1
     assert "batch.pseudo" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("study", ["phonopy", "qha"])
+def test_a_supercell_becomes_a_width(lib, study) -> None:
+    from pwgui.core.workflow.displacements import supercell_for
+
+    template = silicon()
+    options = CalcOptions(study=study, scan=ScanOptions(phonon_supercell=(2, 2, 2)))
+    calc = build_pw(template, {"Si": lib.get("Si_ONCV_PBE-1.2.upf")}, options)
+    scan = batch_options(options, calc).scan
+    assert scan.phonon_supercell is None
+    assert supercell_for(template, scan.phonon_width) == (2, 2, 2)
+    assert supercell_for(silicon(12.0), scan.phonon_width) == (1, 1, 1)

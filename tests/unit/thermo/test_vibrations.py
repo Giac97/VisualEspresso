@@ -11,7 +11,7 @@ from ase.build import bulk
 
 from pwgui.config import Config
 from pwgui.core.project.store import Project
-from pwgui.core.qe.options import CalcOptions, PostOptions, build_pw
+from pwgui.core.qe.options import CalcOptions, PostOptions, ScanOptions, build_pw
 from pwgui.core.qe.phonon import CM1_EV, PhononDos
 from pwgui.core.qe.pseudos import PseudoLibrary
 from pwgui.core.run.local import RunSpec
@@ -29,7 +29,7 @@ from pwgui.core.thermo.phases import (
     build_system,
 )
 from pwgui.core.workflow.phonon_data import load_phonons
-from pwgui.core.workflow.recipes import plan_workflow
+from pwgui.core.workflow.recipes import plan_from_options, plan_workflow
 from pwgui.units import K_BOLTZMANN_EV
 
 DATA = Path(__file__).parents[2] / "data"
@@ -197,3 +197,40 @@ def test_a_gas_reference_with_vibrations_has_its_zero_point_energy(
     # μ_O = μ(H2O) − 2 μ_H: the whole zero-point energy goes to O
     shift = evaluate(static).omega - evaluate(full).omega
     assert np.allclose(shift, reference.zero_point_ev)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
+def test_phonons_by_displacements_count_too(tmp_path, fake_qe, post_run, monkeypatch) -> None:
+    """The study's own SCF has them; its displaced supercells are no phases."""
+    pytest.importorskip("phonopy")
+    monkeypatch.setenv("PWGUI_FAKE_STEPS", str(post_run("si-phonopy")))
+    lib = PseudoLibrary([DATA / "pseudos"])
+    lib.refresh()
+    s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+    options = CalcOptions(
+        occupations="fixed", study="phonopy", scan=ScanOptions(phonon_supercell=(2, 2, 2))
+    )
+    calc = build_pw(s, {"Si": lib.get("Si.pbe-n-kjpaw_psl.1.0.0.UPF")}, options)
+    cfg = Config(qe_bin_dir=fake_qe, mpirun=str(fake_qe / "mpirun"))
+    with Project.create(tmp_path / "p") as p:
+        wid = p.add_workflow(plan_from_options(calc, options, "Si"), "Si")
+        job = submit_workflow(p.load_workflow(wid, lib), p.workflow_dir(wid), cfg, RunSpec())
+        assert job.wait(timeout_s=60) == "done"
+        _, check_ = check_workflow(p.workflow_dir(wid))
+        assert check_ is not None
+        p.record_workflow(wid, check_)
+        steps = {c.step: c for c in p.workflow_steps(wid)}
+        scf, moved = steps["scf"], steps["disp_001"]
+        spec = PhaseDiagramSpec(
+            "Si",
+            (PhaseSpec(scf.id), PhaseSpec(moved.id)),
+            (ReservoirSpec("Si", "free", scf.id),),
+            (AxisSpec("T", 100.0, 900.0, 3),),
+            norm="cell",
+            vibrations=True,
+        )
+        built = build_system(p, spec)
+    assert scf.energy_ev is not None
+    (phase,) = built.phases
+    assert phase.free_energy(0.0) - scf.energy_ev == pytest.approx(0.1216, abs=1e-3)
+    assert [i for i, _ in built.missing] == [moved.id]  # a displaced supercell is no phase

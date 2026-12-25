@@ -628,6 +628,10 @@ def charge_sum(directory: Path) -> float | None:
     return None
 
 
+#: modes below this (cm⁻¹) are the crystal's translations: they have no free energy
+MIN_MODE_CM1 = 1e-3
+
+
 @dataclass(frozen=True, eq=False)
 class Thermodynamics:
     """Harmonic vibrational thermodynamics per cell (eV, eV/K) at ``temperatures`` (K)."""
@@ -660,16 +664,27 @@ def thermodynamics(dos: PhononDos, temperatures: ArrayLike) -> Thermodynamics:
 
     Raises PhononError when more than :data:`MAX_IMAGINARY_WEIGHT` of the modes are imaginary:
     the harmonic crystal is then unstable and has no free energy."""
-    share = imaginary_weight(dos)
+    weights = dos.total * _weights(dos.frequencies)
+    imaginary_weight(dos)  # refuses an empty DOS
+    return mode_thermodynamics(dos.frequencies, weights, dos.partial.shape[1], temperatures)
+
+
+def mode_thermodynamics(
+    frequencies_cm1: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    nat: int,
+    temperatures: ArrayLike,
+) -> Thermodynamics:
+    """The same from modes and their weights, for example those of a mesh of q-points."""
+    share = float(weights[frequencies_cm1 < IMAGINARY_CM1].sum() / weights.sum())
     if share > MAX_IMAGINARY_WEIGHT:
         raise PhononError(
             f"{100 * share:.1f} % of the phonon modes are imaginary: the structure is not at a "
             "minimum, so it has no harmonic free energy. Relax it (or lower its symmetry)."
         )
-    keep = (dos.frequencies > 0) & (dos.total > 0)
-    energy = dos.frequencies[keep] * CM1_EV
-    modes = (dos.total * _weights(dos.frequencies))[keep]
-    modes = modes * (3 * dos.partial.shape[1] / modes.sum())
+    keep = (frequencies_cm1 > MIN_MODE_CM1) & (weights > 0)
+    energy = frequencies_cm1[keep] * CM1_EV
+    modes = weights[keep] * (3 * nat / weights[keep].sum())
     zero_point = float((modes * energy).sum() / 2)
     t = np.atleast_1d(np.asarray(temperatures, float))
     f, u, s, c = (np.zeros(len(t)) for _ in range(4))

@@ -116,6 +116,7 @@ from pwgui.core.workflow.model import Workflow
 from pwgui.core.workflow.neb_data import NebData
 from pwgui.core.workflow.optics_data import OpticsData, load_optics
 from pwgui.core.workflow.phonon_data import PhononData, load_phonons
+from pwgui.core.workflow.quasiharmonic import QhaData
 from pwgui.core.workflow.revise import RetryPlan
 from pwgui.core.workflow.solvation_data import SolvationData, load_solvation
 from pwgui.core.workflow.studies import (
@@ -123,6 +124,7 @@ from pwgui.core.workflow.studies import (
     ElasticData,
     EosData,
     load_study,
+    study_kind,
     suggested_options,
 )
 from pwgui.core.workflow.supercond_data import SupercondData, load_supercond
@@ -164,6 +166,7 @@ from pwgui.gui.documents.neb import NebDocument
 from pwgui.gui.documents.optics import OpticsDocument
 from pwgui.gui.documents.phase_diagram import PhaseDiagramDocument
 from pwgui.gui.documents.phonons import PhononDocument
+from pwgui.gui.documents.quasiharmonic import QuasiHarmonicDocument
 from pwgui.gui.documents.results import ResultsDocument, ResultsSource
 from pwgui.gui.documents.solvation import SolvationDocument
 from pwgui.gui.documents.structure import StructureDocument
@@ -533,6 +536,11 @@ class MainWindow(QMainWindow):
             tip="C_ij and moduli of the elastic-constant study selected in the project tree or "
             "monitored",
         )
+        self.act_qha_results = self._action(
+            "Thermal E&xpansion",
+            self.show_study,
+            tip="Thermal expansion of the study selected in the project tree or monitored",
+        )
         self.act_neb_results = self._action(
             "&Transition State",
             self.show_study,
@@ -765,6 +773,20 @@ class MainWindow(QMainWindow):
         self.act_elastic.triggered.connect(
             partial(self.new_calculation, calculation_type="elastic")
         )
+        self.act_phonopy = workflows.addAction("Phonons by &Displacements…")
+        self.act_phonopy.setToolTip(
+            "Phonons from the forces in supercells with one atom moved (phonopy): for hybrids, "
+            "meta-GGAs and others that ph.x cannot do"
+        )
+        self.act_phonopy.triggered.connect(
+            partial(self.new_calculation, calculation_type="phonopy")
+        )
+        self.act_qha = workflows.addAction("Thermal E&xpansion…")
+        self.act_qha.setToolTip(
+            "Phonons at several volumes (phonopy, quasi-harmonic): thermal expansion, bulk "
+            "modulus and heat capacity against temperature"
+        )
+        self.act_qha.triggered.connect(partial(self.new_calculation, calculation_type="qha"))
         self.act_neb = workflows.addAction("&Transition State (NEB)…")
         self.act_neb.setToolTip(
             "The minimum-energy path between this structure and another one, and its barrier"
@@ -776,6 +798,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_convergence_results)
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
+        analysis.addAction(self.act_qha_results)
         analysis.addAction(self.act_neb_results)
         analysis.addAction(self.act_hubbard_results)
         analysis.addAction(self.act_wannier_results)
@@ -973,7 +996,9 @@ class MainWindow(QMainWindow):
             if isinstance(w := self.documents.widget(i), ElectronicDocument)
         ]
 
-    def study_documents(self) -> list[StudyDocument | EosDocument | ElasticDocument | NebDocument]:
+    def study_documents(
+        self,
+    ) -> list[StudyDocument | EosDocument | ElasticDocument | NebDocument | QuasiHarmonicDocument]:
         return [
             w
             for i in range(self.documents.count())
@@ -996,12 +1021,15 @@ class MainWindow(QMainWindow):
     def open_study(self, workdir: Path, name: str) -> None:
         """The results of the study in ``workdir`` (read in the background; an open one is
         read again, since more runs may have finished)."""
+        if study_kind(workdir) == "phonopy":  # the same results as ph.x's
+            self.open_phonons(workdir, name)
+            return
         for doc in self.study_documents():
             if doc.workdir == workdir:
                 self.close_tab(self.documents.indexOf(doc))
 
-        def shown(data: ConvergenceData | EosData | ElasticData | NebData) -> None:
-            doc: StudyDocument | EosDocument | ElasticDocument | NebDocument
+        def shown(data: ConvergenceData | EosData | ElasticData | NebData | QhaData) -> None:
+            doc: StudyDocument | EosDocument | ElasticDocument | NebDocument | QuasiHarmonicDocument
             if isinstance(data, NebData):
                 if data.band is None:
                     why = data.notes[0] if data.notes else "no path yet"
@@ -1012,6 +1040,13 @@ class MainWindow(QMainWindow):
                     lambda s: self.open_structure(s, "image of a reaction path")
                 )
                 title = f"NEB: {name}"
+            elif isinstance(data, QhaData):
+                if not data.points:
+                    why = data.notes[0] if data.notes else "no run has finished yet"
+                    self.statusBar().showMessage(f"{name}: nothing to show yet ({why})", 15000)
+                    return
+                doc = QuasiHarmonicDocument(data, workdir, self)
+                title = f"Thermal expansion: {name}"
             elif isinstance(data, ElasticData):
                 if not data.points:
                     why = data.notes[0] if data.notes else "no run has finished yet"

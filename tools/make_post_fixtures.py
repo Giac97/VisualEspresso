@@ -123,7 +123,7 @@ KEEP = (
 #: steps whose XML is kept
 KEEP_XML = (
     *("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands"),
-    *("solvvac", "solvent"),
+    *("solvvac", "solvent", "disp_001"),
 )
 
 
@@ -392,6 +392,34 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_workflow(calc, ["phonons"], post, name="Si")
 
+    def si_phonopy() -> Workflow:
+        # finite displacements in 2x2x2 cells: the frequencies of ph.x on a 2x2x2 q-mesh
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.431), label="Si")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.55,
+            study="phonopy",
+            scan=ScanOptions(phonon_supercell=(2, 2, 2)),
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_from_options(calc, options, "Si")
+
+    def si_qha() -> Workflow:
+        # thermal expansion: phonons of 2x2x2 cells at five volumes around PBE's
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.48), label="Si")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.55,
+            study="qha",
+            scan=ScanOptions(phonon_supercell=(2, 2, 2), volume_points=5, volume_range=0.04),
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
+        return plan_from_options(calc, options, "Si")
+
     def si_mobility() -> Workflow:
         # EPW on 2x2x2 q, 4x4x4 k and 13x13x13 fine points: far too coarse, but every table is
         # there. The LDA file, because the ONCV one has no atomic wavefunctions to project on
@@ -512,6 +540,8 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "h2o-solvation": h2o_solvation,
         "al-solvation": al_solvation,
         "si-phonons": si_phonons,
+        "si-phonopy": si_phonopy,
+        "si-qha": si_qha,
         "si-mobility": si_mobility,
         "al-supercond": al_supercond,
         "si-gw": si_gw,
@@ -569,7 +599,7 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
                 paths = {p for p in paths if p.suffix != ".bt2"}
             if step.kind == "bader":  # the cubes it copied in are the pp.x steps' own files
                 paths = {p for p in paths if p.suffix != ".cube"}
-            if step.name in KEEP_XML:
+            if step.name in KEEP_XML or step.name.startswith("V_"):
                 paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
             for path in sorted(paths):
                 data = path.read_bytes()

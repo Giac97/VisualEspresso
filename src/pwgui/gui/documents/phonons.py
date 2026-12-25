@@ -56,7 +56,12 @@ THERMO = [
 def phonon_summary(data: PhononData) -> str:
     parts: list[str] = []
     if data.q_mesh:
-        parts.append(f"DFPT on {'×'.join(map(str, data.q_mesh))} q-points")
+        mesh = "×".join(map(str, data.q_mesh))
+        parts.append(
+            f"finite displacements in {mesh} cells (phonopy)"
+            if data.supercell
+            else f"DFPT on {mesh} q-points"
+        )
     if data.dispersion is not None:
         low, high = data.dispersion.range_cm1
         parts.append(f"highest frequency {high:.1f} cm⁻¹")
@@ -72,6 +77,7 @@ def phonon_summary(data: PhononData) -> str:
         parts.append(f"zero-point energy {1000 * data.thermo.zero_point:.1f} meV/cell")
     if data.error:
         parts.append(data.error)
+    parts += [f"Note: {note}" for note in data.notes]
     return "  ·  ".join(parts)
 
 

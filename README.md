@@ -37,7 +37,7 @@ ready-to-run input decks for use on other machines.
 ```bash
 conda env create -f environment.yml      # conda-forge: Python, ASE, spglib, PySide6, VTK, test tools
 conda activate pwgui
-pip install -e ".[dev,gui,builders]"
+pip install -e ".[dev,gui,builders,phonons]"
 ```
 
 Quantum ESPRESSO is not bundled. Install it separately: your own build, a module on your cluster, or
@@ -89,6 +89,7 @@ pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands
 pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id prefix; `workflow cancel`, `workflow resume`
 pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order
 pwgui run al.cif --study convergence|eos|elastic   # scans: cutoffs and k, E(V), elastic constants
+pwgui run si.cif --study phonopy|qha --supercell 2 2 2   # phonons from displaced supercells; thermal expansion
 pwgui run a.cif --study neb --final b.cif          # transition state between two structures
 pwgui run si.cif --properties wannier,optics,transport   # codes beyond pw.x (see below)
 pwgui codes                          # which of them are installed, with versions
@@ -135,6 +136,8 @@ Preferences → Codes. Yambo has its own MPI library, so it is started with the 
 Studies (`--study`) run scans as variant steps of one workflow: `convergence` (cutoff and
 k-spacing), `eos` (E(V), Birch–Murnaghan fit) and `elastic` (C₍ᵢⱼ₎, moduli, stability). `neb` relaxes
 the structure and `--final`, then finds the path and barrier between them with `neb.x`.
+`phonopy` gets phonons from the forces in supercells with one atom moved, also for hybrids and meta-GGAs, and
+`qha` the thermal expansion from such phonons at several volumes (both need the `phonons` extra).
 
 A deck runs unchanged with `bash deck/run.sh` on the machine that wrote it. Elsewhere, override the
 defaults (`PW=pw.x MPIRUN=mpirun NP=8 bash run.sh`), or edit the lines marked `EDIT` in `job.slurm` and

@@ -70,6 +70,10 @@ class PhononData:
     thermo: Thermodynamics | None
     thermo_note: str = ""
     error: str = ""
+    #: what to keep in mind about the result
+    notes: tuple[str, ...] = ()
+    #: by finite displacements: ``q_mesh`` is then the supercell
+    supercell: bool = False
 
     def partial_by_kind(self) -> dict[str, NDArray[np.float64]]:
         """The DOS of each kind's atoms, summed."""
@@ -96,6 +100,8 @@ def phonon_parents(workdir: str | Path) -> set[str]:
         workflow = Workflow.load(Path(workdir) / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
+    if workflow.study is not None and workflow.study.kind == "phonopy":
+        return {workflow.root_step.name}
     found = set()
     for step in workflow.steps:
         if step.kind != "ph":
@@ -140,6 +146,10 @@ def load_modes(workdir: str | Path, dispersion: Dispersion, index: int) -> QPoin
     workdir = Path(workdir)
     try:
         workflow = Workflow.load(workdir / WORKFLOW_FILE)
+        if workflow.study is not None and workflow.study.kind == "phonopy":
+            from pwgui.core.workflow import displacements
+
+            return displacements.load_modes(workdir, dispersion.q[index])
         step = _find(workflow, False)
         if step is None:
             raise WorkflowError(f"{workflow.name}: no phonon dispersion.")
@@ -171,6 +181,10 @@ def load_phonons(workdir: str | Path) -> PhononData:
         workflow = Workflow.load(workdir / WORKFLOW_FILE)
     except (OSError, ValueError, KeyError) as exc:
         raise WorkflowError(f"{workdir}: no workflow can be read ({exc}).") from None
+    if workflow.study is not None and workflow.study.kind == "phonopy":
+        from pwgui.core.workflow import displacements
+
+        return displacements.load(workdir)
     bands, dos_step = _find(workflow, False), _find(workflow, True)
     if bands is None and dos_step is None:
         raise WorkflowError(f"{workflow.name}: no phonon (matdyn.x) step.")

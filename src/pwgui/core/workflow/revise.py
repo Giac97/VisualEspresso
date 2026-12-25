@@ -137,6 +137,20 @@ def _scan_options(workflow: Workflow, explicit: bool) -> ScanOptions:
             volume_points=len(factors),
             relax_ions=bool(data["relax_ions"]),
         )
+    if study.kind in ("phonopy", "qha"):
+        a, b, c = (int(n) for n in data["supercell"])
+        scan = ScanOptions(
+            phonon_supercell=(a, b, c), phonon_displacement=float(data["displacement"])
+        )
+        if study.kind == "phonopy":
+            return scan
+        factors = [float(f) for _, f, _ in data["volumes"]]
+        return dataclasses.replace(
+            scan,
+            volume_range=round(1 - min(factors), 6),
+            volume_points=len(factors),
+            relax_ions=bool(data["relax_ions"]),
+        )
     relaxed = set(data["relax_ions"].values())
     return ScanOptions(
         strain_magnitudes=tuple(sorted({abs(float(m)) for _, _, m in data["points"]})),

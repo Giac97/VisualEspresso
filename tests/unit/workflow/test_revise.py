@@ -77,6 +77,10 @@ OPTIONS = [CalcOptions(occupations="fixed", properties=(p,)) for p in PROPERTIES
     CalcOptions(study="convergence", scan=ScanOptions(ecutwfc_ry=(20, 33), kspacings=(0.5, 0.21))),
     CalcOptions(study="eos", precision="high", scan=ScanOptions(volume_range=0.05)),
     CalcOptions(study="elastic", scan=ScanOptions(strain_magnitudes=(0.004,))),
+    CalcOptions(
+        study="phonopy", scan=ScanOptions(phonon_supercell=(2, 2, 2), phonon_displacement=0.02)
+    ),
+    CalcOptions(study="qha", scan=ScanOptions(phonon_supercell=(1, 1, 1), volume_points=5)),
 ]
 
 

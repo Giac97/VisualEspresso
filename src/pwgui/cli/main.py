@@ -529,12 +529,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--study",
-        choices=["convergence", "eos", "elastic", "neb"],
+        choices=["convergence", "eos", "elastic", "neb", "phonopy", "qha"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
         "mesh; the dual too with --scan) prints the suggested values; eos (volumes around the "
         "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit; "
         "elastic (strain patterns of the Laue class in the standard frame) prints Cij and moduli; "
-        "neb (a transition state between the structure and --final, with neb.x) prints the barrier",
+        "neb (a transition state between the structure and --final, with neb.x) prints the barrier;"
+        " phonopy (phonons from the forces in displaced supercells, for what ph.x cannot do: "
+        "hybrids, meta-GGA) prints frequencies and the vibrational free energy; qha (the same "
+        "phonons at the volumes of an equation of state) prints the thermal expansion",
     )
     properties.add_argument(
         "--final", type=Path, metavar="FILE", help="neb: structure at the other end of the path"
@@ -567,6 +570,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="neb: pair the atoms of the two ends by their order, not by distance",
     )
     properties.add_argument(
+        "--supercell",
+        type=int,
+        nargs=3,
+        metavar=("A", "B", "C"),
+        help="phonopy, qha: repeats of the cell (default: see --supercell-width)",
+    )
+    properties.add_argument(
+        "--supercell-width",
+        type=float,
+        default=10.0,
+        metavar="L",
+        help="phonopy, qha: without --supercell, repeat the cell until it is this wide, Å (10)",
+    )
+    properties.add_argument(
+        "--displacement",
+        type=float,
+        default=0.01,
+        metavar="D",
+        help="phonopy: how far one atom is moved, Å (0.01)",
+    )
+    properties.add_argument(
         "--strains",
         metavar="LIST",
         default="0.005,0.01",
@@ -577,10 +601,10 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.06,
         metavar="F",
-        help="eos: volumes V x (1 +/- F) (0.06)",
+        help="eos, qha: volumes V x (1 +/- F) (0.06)",
     )
     properties.add_argument(
-        "--volume-points", type=int, default=7, metavar="N", help="eos: number of volumes (7)"
+        "--volume-points", type=int, default=7, metavar="N", help="eos, qha: number of volumes (7)"
     )
     properties.add_argument(
         "--scan",
@@ -1995,6 +2019,9 @@ def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
             volume_range=args.volume_range,
             volume_points=args.volume_points,
             strain_magnitudes=tuple(_numbers(args.strains, "--strains")),
+            phonon_supercell=tuple(args.supercell) if args.supercell else None,
+            phonon_width=args.supercell_width,
+            phonon_displacement=args.displacement,
             neb=NebOptions(
                 images=args.images,
                 climbing=not args.no_climbing,
@@ -2075,6 +2102,10 @@ def _run_workflow(
         _print_elastic(job.workdir)
     elif workflow.study is not None and workflow.study.kind == "neb":
         _print_neb(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "phonopy":
+        _print_phonons(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "qha":
+        _print_expansion(job.workdir)
     if any(s.kind == "hp" for s in workflow.steps):
         _print_hubbard(job.workdir)
     if any(s.kind == "matdyn" for s in workflow.steps):
@@ -2130,7 +2161,8 @@ def _print_phonons(workdir: Path) -> None:
     if data.dispersion is not None:
         mesh = "x".join(map(str, data.q_mesh)) if data.q_mesh else "?"
         low, high = data.dispersion.range_cm1
-        print(f"Phonons (ph.x, {mesh} q-points): {low:.1f} to {high:.1f} cm-1")
+        how = f"phonopy, {mesh} supercell" if data.supercell else f"ph.x, {mesh} q-points"
+        print(f"Phonons ({how}): {low:.1f} to {high:.1f} cm-1")
         if data.dispersion.imaginary:
             print("  imaginary modes (negative): the structure is not at a minimum")
         if data.dispersion.epsilon is not None:
@@ -2147,6 +2179,30 @@ def _print_phonons(workdir: Path) -> None:
             )
     elif data.thermo_note:
         print(f"note: {data.thermo_note}", file=sys.stderr)
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
+
+
+def _print_expansion(workdir: Path) -> None:
+    from pwgui.core.workflow.quasiharmonic import load
+
+    data = load(workdir)
+    result = data.result
+    if result is None:
+        print(f"Thermal expansion: {data.error}", file=sys.stderr)
+    else:
+        cells = "x".join(map(str, data.supercell))
+        print(f"Thermal expansion ({len(data.points)} volumes, {cells} supercells):")
+        print(f"  without vibrations: V {result.static_volume:.4f} A^3/cell")
+        print("      T (K)   V (A^3)   alpha_V (1e-6/K)   B (GPa)   Cp (meV/K)")
+        for i, t in enumerate(result.temperatures):
+            if t in (0, 100, 300, 600, 1000):
+                print(
+                    f"  {t:9g}   {result.volume[i]:7.4f}   {1e6 * result.expansion[i]:16.3f}"
+                    f"   {result.bulk_modulus[i]:7.2f}   {1000 * result.heat_capacity_p[i]:10.4f}"
+                )
+    for note in data.notes:
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _print_mobility(workdir: Path) -> None:

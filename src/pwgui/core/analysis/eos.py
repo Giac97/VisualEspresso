@@ -86,6 +86,8 @@ def fit_birch_murnaghan(volumes: Sequence[float], energies: Sequence[float], nat
             "equilibrium. Center it on a relaxed structure or widen it."
         )
     x0 = min(candidates, key=lambda r: abs(r - x_best))
+    for _ in range(3):  # with B′ near 4 the cubic term vanishes, and roots() loses digits
+        x0 -= float(g1(x0) / g2(x0))
     v0 = float(x0 ** (-1.5))
     # derivatives of x(V) = V^(-2/3) at V₀
     d1 = -2.0 / 3.0 * v0 ** (-5.0 / 3.0)

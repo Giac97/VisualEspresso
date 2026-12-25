@@ -22,6 +22,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from pwgui.config import Config
 from pwgui.core.qe.families import default_family, family_issues, load_family
 from pwgui.core.qe.kpoints import KList, KMesh
@@ -114,6 +116,15 @@ def batch_options(options: CalcOptions, template: PwCalculation) -> CalcOptions:
                 "batch.kpoints",
             )
         options = dataclasses.replace(options, kpoints=None, kspacing=spacing)
+    repeats = options.scan.phonon_supercell
+    if options.study in ("phonopy", "qha") and repeats is not None:  # as wide for every cell
+        s = template.structure
+        faces = 1 / np.linalg.norm(np.linalg.inv(s.cell), axis=0)
+        width = min(n * w for n, w, p in zip(repeats, faces, s.pbc, strict=True) if p)
+        scan = dataclasses.replace(
+            options.scan, phonon_supercell=None, phonon_width=round(float(width), 3)
+        )
+        options = dataclasses.replace(options, scan=scan)
     automatic = dataclasses.replace(options, ecutwfc_ry=None, ecutrho_ry=None)
     wfc, rho, _missing = cutoffs(template.pseudos, automatic)
     if _same(options.ecutwfc_ry, wfc) and _same(options.ecutrho_ry, rho):

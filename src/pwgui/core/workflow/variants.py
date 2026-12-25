@@ -18,9 +18,9 @@ from typing import Any
 
 import numpy as np
 
-from pwgui.core.qe.kpoints import KGamma, KMesh, mesh_from_spacing
+from pwgui.core.qe.kpoints import KGamma, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.pw_input import PwCalculation
-from pwgui.core.structure import edit
+from pwgui.core.structure import build, edit
 from pwgui.core.structure.model import Structure
 from pwgui.errors import StructureError, WorkflowError
 from pwgui.units import RY_BOHR_TO_EV_ANG
@@ -28,6 +28,9 @@ from pwgui.units import RY_BOHR_TO_EV_ANG
 #: force threshold (eV/Å) of a variant's ionic relaxation: tight, because stresses and energies
 #: of strained cells are compared to each other (§0 of M5: Si at 0.005 eV/Å)
 DEFAULT_VARIANT_FMAX = 0.005
+#: electronic convergence (Ry) per atom of a run with a displaced atom. The forces are tiny: 1e-10
+#: for 16 atoms of Si left a phonon at L 1 cm⁻¹ off, 1e-14 gives ph.x's frequencies to 0.05.
+DISPLACED_CONV_THR_RY = 1e-15
 #: control variables of the parent that a variant sets itself
 _MANAGED_CONTROL = frozenset(
     {"calculation", "forc_conv_thr", "etot_conv_thr", "nstep", "dt", "tstress", "tprnfor"}
@@ -58,6 +61,11 @@ class VariantOptions:
     kspacing: float | None = None
     relax_ions: bool = False
     fmax_ev_ang: float = DEFAULT_VARIANT_FMAX
+    #: repeats of the cell; the k-mesh is divided by them
+    supercell: tuple[int, int, int] | None = None
+    #: atom of the parent's cell (one image of it moves) and its displacement (Å, Cartesian)
+    displaced_atom: int | None = None
+    displacement: tuple[float, float, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON values (a step's ``options``); unchanged fields are left out."""
@@ -66,7 +74,9 @@ class VariantOptions:
             value = getattr(self, f.name)
             if value is None or value == f.default:
                 continue
-            out[f.name] = [list(row) for row in value] if f.name == "strain" else value
+            if f.name == "strain":
+                value = [list(row) for row in value]
+            out[f.name] = list(value) if isinstance(value, tuple) else value
         return out
 
     @classmethod
@@ -84,6 +94,13 @@ class VariantOptions:
             if eps.shape != (3, 3):
                 raise WorkflowError("A variant's strain is a 3×3 tensor or a Voigt 6-vector.")
             values["strain"] = _tensor(eps)
+        for name, kind in (("supercell", int), ("displacement", float)):
+            if (row := values.get(name)) is not None:
+                if len(row) != 3:
+                    raise WorkflowError(f"A variant's {name} has three values, not {len(row)}.")
+                values[name] = tuple(kind(x) for x in row)
+        if (values.get("displacement") is None) != (values.get("displaced_atom") is None):
+            raise WorkflowError("A displacement needs an atom, and an atom a displacement.")
         return cls(**values)
 
 
@@ -94,7 +111,46 @@ def variant_structure(structure: Structure, options: VariantOptions) -> Structur
         out = edit.strained(out, options.strain)
     if options.volume_scale is not None:
         out = edit.volume_scaled(out, options.volume_scale)
+    unit = out
+    if options.supercell is not None:
+        out = build.supercell(out, options.supercell)
+    if options.displaced_atom is not None and options.displacement is not None:
+        if not 0 <= options.displaced_atom < unit.nat:
+            raise WorkflowError(f"There is no atom {options.displaced_atom + 1} to displace.")
+        index = image_of(unit, out, options.displaced_atom)
+        out = edit.translate(out, [index], options.displacement)
     return out
+
+
+def image_of(unit: Structure, supercell: Structure, atom: int) -> int:
+    """The atom of ``supercell`` that is where ``atom`` of ``unit`` is."""
+    target = unit.positions[atom] @ np.linalg.inv(supercell.cell)
+    delta = supercell.scaled_positions - target
+    delta -= np.round(delta)
+    return int(np.argmin(np.linalg.norm(delta @ supercell.cell, axis=1)))
+
+
+def _repeat_settings(
+    system: dict[str, Any], kpoints: KPoints, repeats: tuple[int, int, int]
+) -> KPoints:
+    """Settings of the cell made those of its supercell: extensive values are multiplied, FFT
+    grids left to pw.x, meshes in reciprocal space divided (rounded up)."""
+    n = int(np.prod(repeats))
+    for name in ("nbnd", "tot_charge", "tot_magnetization"):
+        value = system.get(name)
+        if value is not None and not (name == "tot_magnetization" and value < 0):  # -1: free
+            system[name] = value * n
+    for axis, repeat in enumerate(repeats, start=1):
+        for name in (f"nr{axis}", f"nr{axis}s"):
+            system.pop(name, None)
+        if f"nqx{axis}" in system:
+            system[f"nqx{axis}"] = -(-int(system[f"nqx{axis}"]) // repeat)
+    if isinstance(kpoints, KMesh):
+        mesh = [-(-m // r) for m, r in zip(kpoints.mesh, repeats, strict=True)]
+        return KMesh((mesh[0], mesh[1], mesh[2]), kpoints.shift)
+    if isinstance(kpoints, KGamma):
+        return kpoints
+    raise WorkflowError("A supercell needs a k-point mesh, not a list of k-points.")
 
 
 def variant_calculation(
@@ -126,7 +182,15 @@ def variant_calculation(
         system["ecutwfc"] = float(options.ecutwfc_ry)
     if options.ecutrho_ry is not None:
         system["ecutrho"] = float(options.ecutrho_ry)
+    if options.displacement is not None:  # small forces: they need a tight convergence
+        electrons = params.setdefault("electrons", {})
+        conv_thr = electrons.get("conv_thr")
+        needed = float(f"{DISPLACED_CONV_THR_RY * deformed.nat:.2g}")
+        if not isinstance(conv_thr, int | float) or conv_thr > needed:
+            electrons["conv_thr"] = needed
     kpoints = parent.kpoints
+    if options.supercell is not None:
+        kpoints = _repeat_settings(system, kpoints, options.supercell)
     if options.kspacing is not None:
         if options.kspacing <= 0:
             raise WorkflowError("A variant's k-spacing must be positive (Å⁻¹).")
@@ -156,6 +220,11 @@ def describe(options: VariantOptions | Mapping[str, Any]) -> str:
         parts.append(f"k-spacing {options.kspacing:g} Å⁻¹")
     if options.relax_ions:
         parts.append("ions relaxed")
+    if options.supercell is not None:
+        parts.append("{}×{}×{} cells".format(*options.supercell))
+    if options.displaced_atom is not None and options.displacement is not None:
+        shift = ", ".join(f"{x:+.4f}" for x in options.displacement)
+        parts.append(f"atom {options.displaced_atom + 1} moved by ({shift}) Å")
     return ", ".join(parts) or "unchanged"
 
 
