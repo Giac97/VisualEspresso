@@ -278,6 +278,7 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
 | M6 | **Phonons, NEB and beyond DFT** | DFPT recipe (with q-point parallel split), dispersion and DOS, mode animation, thermodynamics (F<sub>vib</sub> feeds the phase diagrams of M5 WP6a); NEB recipe and viewer; **Yambo GW and BSE**; **EPW** (mobility, T<sub>c</sub>); live progress of every program, retry with changes | Si phonon dispersion; NEB of vacancy migration; GW gap and BSE spectrum of a small semiconductor converged against references; EPW mobility of Si. See [`docs/implementation/M6.md`](docs/implementation/M6.md). | 12–17 |
 | M7 | **Workflow editor and high-throughput** | Visual flowchart editor; batch over structure sets (also "run all phases with identical settings" for phase diagrams); comparison tables; MD analysis | A user builds a custom flow graphically and runs it over 20 structures. See [`docs/implementation/M7.md`](docs/implementation/M7.md). | 5–8 |
 | M8 | **Polish and distribution** | Docs, tutorials, installers for Linux and macOS (decision 55), crash reporting, settings migration | A new user installs and completes a tutorial unaided | 3–4 |
+| M9 | **More codes** | phonopy, phono3py, Packmol, xTB, IFermi, KCW, spin in Wannier90, WannierBerri, WannierTools and Z2Pack, icet, PyXtal, critic2, DFT-D4, xspectra.x, GIPAW | Each has a result checked against a reference. See [`docs/implementation/M9.md`](docs/implementation/M9.md). | open |
 
 **MVP (M0–M2):** about 3–4 months part-time, or 11–16 weeks full-time.
 **Feature parity with the MedeA-VASP core:** roughly M0–M6.
@@ -741,9 +742,19 @@ Effort is in person-weeks of focused work for one developer. These are rough, ±
     epsilon.x gives a susceptibility four times too large without spin; PWGui corrects exactly that version
     and notes it, instead of refusing it or shipping a patched build.
 
+61. **M9 adds more codes** (2026-12-24), chosen by the user from a list: lattice (phonopy, phono3py), molecules
+    (xTB, Packmol), electronic structure (IFermi, KCW, WannierBerri, WannierTools, Z2Pack), spectra and bonds
+    (xspectra.x, GIPAW, critic2), structures (icet, PyXtal) and DFT-D4. Machine-learned potentials were
+    offered and not chosen.
+
+62. **Only free and open-source codes** (2026-12-24, user). PWGui integrates, runs and bundles nothing else, not
+    even as an optional program the user installs. LOBSTER was dropped for this reason.
+
+63. **Crash reports stay on the user's computer** (2026-12-24, M8 WP5): no telemetry, no upload. Settings files carry
+    a format number; an older PWGui reads a newer file as far as it can and copies it before writing.
+
 ### Still open (not needed for M0)
 - **Property priority:** elastic constants and EOS (M5) before phonons and NEB (M6)? This is the current default.
-- **Phonons:** DFPT is built (42); also phonopy finite displacements (hybrids, meta-GGA)?
 - **Final project name:** "PWgui" clashes with QE's Tcl/Tk tool. The Python package name `pwgui` is a working name;
   renaming before the first public release is cheap, after it's expensive.
 
@@ -851,7 +862,7 @@ them):
 | M6 | **Yambo BSE** (absorption, excitons) | 2–3 weeks | Reuses GW's setup and screening |
 | M6 | **EPW** (mobility, T<sub>c</sub>) | 3–4 weeks | Needs M6's phonons and M5's Wannier90 |
 
-Later: KCW, xspectra.x, WannierTools and Z2Pack. GW and BSE are costly. While runs are local
+KCW, xspectra.x, WannierTools and Z2Pack are in M9. GW and BSE are costly. While runs are local
 only, they suit small cells, and they raise M4's priority (remote execution).
 
 **Decisions (2026-12-16):**
