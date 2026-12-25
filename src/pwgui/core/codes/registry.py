@@ -165,6 +165,29 @@ CODES: Mapping[str, Code] = {
             "a second Quantum ESPRESSO 7.x whose pw.x was built with Environ 3.x "
             "(configure --with-environ)",
         ),
+        # builders use these two directly (core/structure): no workflow step runs them
+        Code(
+            "packmol",
+            "Packmol",
+            ("packmol",),
+            "https://github.com/m3g/packmol",
+            "MIT",
+            "L. Martínez et al., J. Comput. Chem. 30, 2157 (2009)",
+            "Packmol, e.g. 'conda install -c conda-forge packmol'",
+            probe_args=("--version",),
+            version_pattern=r"(?:[Vv]ersion|packmol)\s+(\d\S*)",
+        ),
+        Code(
+            "tblite",
+            "tblite (GFN-xTB)",
+            ("tblite",),
+            "https://github.com/tblite/tblite",
+            "LGPL-3.0-or-later",
+            "C. Bannwarth et al., WIREs Comput. Mol. Sci. 11, e1493 (2021)",
+            "tblite, e.g. 'conda install -c conda-forge tblite'",
+            probe_args=("--version",),
+            version_pattern=r"tblite version\s+(\S+)",
+        ),
     )
 }
 

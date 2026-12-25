@@ -274,6 +274,8 @@ class Config:
     boltztrap2_bin_dir: Path | None = None
     yambo_bin_dir: Path | None = None
     environ_bin_dir: Path | None = None  # its pw.x is built with Environ
+    packmol_bin_dir: Path | None = None
+    tblite_bin_dir: Path | None = None
     #: launchers of codes with an MPI library of their own (Code.own_mpi)
     yambo_mpirun: str | None = None
     #: remote clusters, by name (M4); stored as ``[clusters.<name>]`` tables

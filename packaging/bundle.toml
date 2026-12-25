@@ -15,6 +15,12 @@ bin_dir = "bin"
 [codes.boltztrap2]
 bin_dir = "bin"
 
+[codes.packmol]
+bin_dir = "bin"
+
+[codes.tblite]
+bin_dir = "bin"
+
 [codes.yambo]
 bin_dir = "envs/yambo/bin"
 

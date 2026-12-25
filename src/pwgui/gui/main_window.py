@@ -144,8 +144,10 @@ from pwgui.gui.dialogs.builders import (
     DefectDialog,
     InterfaceDialog,
     MoleculeDialog,
+    PackDialog,
     SlabDialog,
     SupercellDialog,
+    XtbDialog,
 )
 from pwgui.gui.dialogs.calc_setup import CalculationSetupDialog
 from pwgui.gui.dialogs.database_search import DatabaseSearchDialog
@@ -220,7 +222,7 @@ def tab_label(text: str) -> str:
 
 VOLUME_KINDS = frozenset({"pp"})
 #: Build menu entries that make a structure from nothing
-NO_PARENT_BUILDERS = frozenset({"crystal", "molecule"})
+NO_PARENT_BUILDERS = frozenset({"crystal", "molecule", "pack"})
 STATE_VERSION = 1
 _T = TypeVar("_T")
 PROJECT_FILTER = "PWGui projects (*.pwgui)"
@@ -430,6 +432,16 @@ class MainWindow(QMainWindow):
                     "Another slab or layer on top of this one, in a cell that fits both",
                 ),
                 ("defect", "&Defect…", "A vacancy or substitution, in a supercell"),
+                (
+                    "pack",
+                    "&Fill with Molecules…",
+                    "A liquid or gas in a box, or molecules around this structure (Packmol)",
+                ),
+                (
+                    "xtb",
+                    "&Quick Relaxation (xTB)…",
+                    "A better start for DFT in seconds to minutes, with a semi-empirical method",
+                ),
             ]
         }
         self._update_build_actions(False)
@@ -3207,8 +3219,12 @@ class MainWindow(QMainWindow):
             dialog: BuilderDialog = CrystalDialog(self)
         elif kind == "molecule":
             dialog = MoleculeDialog(self)
+        elif kind == "pack":
+            dialog = PackDialog(self.config, None if doc is None else doc.structure, self)
         elif doc is None:
             return None
+        elif kind == "xtb":
+            dialog = XtbDialog(self.config, doc.structure, self)
         elif kind == "interface":
             dialog = InterfaceDialog(doc.structure, self._film_candidates(doc), self)
         else:
@@ -3221,22 +3237,15 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted or dialog.built is None:
             return None
         built = dialog.built
-        if (
-            doc is not None
-            and kind not in NO_PARENT_BUILDERS
-            and self.project is not None
-            and doc.modified
-        ):
+        # molecules may go around the current structure or into a box of their own
+        child = kind not in NO_PARENT_BUILDERS or built.provenance.get("parent") is not None
+        if doc is not None and child and self.project is not None and doc.modified:
             self.save_structure(doc)
         if isinstance(dialog, InterfaceDialog):
             film = dialog.film_structure()
             if film is not None and self.project is not None:  # the result names it
                 self._project_call(lambda p: p.add_structure(film))
-        parent = (
-            ""
-            if doc is None or kind in NO_PARENT_BUILDERS
-            else doc.structure.label or doc.structure.formula
-        )
+        parent = "" if doc is None or not child else doc.structure.label or doc.structure.formula
         self.open_structure(
             built,
             f"Built ({built.provenance.get('op', kind)})" + (f" from {parent}" if parent else ""),

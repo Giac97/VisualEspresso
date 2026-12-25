@@ -83,6 +83,8 @@ pwgui build supercell zno.cif big.cif --matrix 2,2,1 --project Study   # also pr
 pwgui build slab pt.cif slab.cif --miller 111 --layers 4 --vacuum 15 --list   # terminations; builders extra
 pwgui build adsorbate slab.cif slab-O.cif --adsorbate O --site 3   # --list: top, bridge, hollows
 pwgui build vacancy big.cif v.cif --site 1   # --list: inequivalent sites; also substitute --element
+pwgui build pack water.xyz --molecule H2O:32 --density 1   # a liquid (Packmol); --box, or --around slab.cif
+pwgui build xtb water.xyz start.xyz  # quick GFN-xTB relaxation (tblite), a better start for DFT
 pwgui search --elements Pt --nelements 1     # Materials Project, Alexandria, COD (OPTIMADE)
 pwgui search --provider mp --get mp-126 -o pt.cif   # fetch one entry
 pwgui run si.cif --project Study --properties bands,dos,pdos   # SCF, then bands, DOS and PDOS
@@ -128,6 +130,9 @@ structure), each step in its own directory. More properties use other programs:
 | `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |
 | `superconductivity` | coupling λ, α²F, T<sub>c</sub>, isotropic or anisotropic gap | `ph.x`, `epw.x` | nonmagnetic metals; μ* is a setting; PAW and ultrasoft files need `ecutrho` = 4 × `ecutwfc`; compare meshes |
 | `solvation` | solvation energy, work function in the solvent, potential of zero charge | a second `pw.x` built with [Environ](https://environ.readthedocs.io) (`codes.environ.bin_dir`) | molecules in a cubic box, neutral slabs |
+
+Two builders use programs too: Packmol (boxes of molecules) and tblite (quick relaxation), both from
+`conda install -c conda-forge packmol tblite`.
 
 Other codes are found, never installed: set `codes.<name>.bin_dir` (`pwgui config keys`) or use
 Preferences → Codes. Yambo has its own MPI library, so it is started with the `mpirun` next to it, or

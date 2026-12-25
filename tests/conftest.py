@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -309,6 +310,68 @@ def eam_qe(tmp_path) -> Path:
     script = Path(__file__).parent / "fakes" / "eam" / "pw_eam.py"
     _script(d / "pw.x", f'exec "{sys.executable}" "{script}" "$@"\n')
     return d
+
+
+FAKE_PACKMOL = r"""
+import os, sys, time
+if sys.argv[1:]:
+    print("packmol 100.4.0")
+    sys.exit(0)
+text = sys.stdin.read()
+time.sleep(float(os.environ.get("PWGUI_FAKE_SLEEP", 0)))
+if os.environ.get("PWGUI_FAKE_FAIL") == "packmol":
+    print("  WARNING: packing did not converge after 5 loops (best f = 3.4994e+04)")
+    open("packed.xyz", "w").write("0\n\n")
+    sys.exit(173)
+rows, placed = [], 0
+for line in text.splitlines():
+    words = line.split()
+    if words[:1] == ["structure"]:
+        name, fixed, count = words[1], False, 0
+    elif words[:1] == ["number"]:
+        count = int(words[1])
+    elif words[:1] == ["fixed"]:
+        fixed = True
+    elif words[:2] == ["end", "structure"]:
+        atoms = [a.split() for a in open(name).read().splitlines()[2:]]
+        for _ in range(count):
+            shift = 0.0 if fixed else 3.0 * placed
+            placed += not fixed
+            rows += [f"{a[0]} {a[1]} {a[2]} {float(a[3]) + shift:.5f}" for a in atoms]
+open("packed.xyz", "w").write("\n".join([str(len(rows)), "Built with Packmol", *rows]) + "\n")
+"""
+FAKE_TBLITE = r"""
+import json, os, sys, time
+if "--version" in sys.argv:
+    print("tblite version 0.8.0")
+    sys.exit(0)
+time.sleep(float(os.environ.get("PWGUI_FAKE_SLEEP", 0)))
+if os.environ.get("PWGUI_FAKE_FAIL") == "tblite":
+    print("No support for elements with Z >86.")
+    sys.exit(1)
+lines = open(sys.argv[-1]).read().splitlines()
+n = int(lines[0].split()[0])
+z = [float(x.split()[4]) / 0.529177 for x in lines[2 : 2 + n]]
+k, z0 = 0.2, 5.0 / 0.529177  # springs along z to 5 Å
+gradient = [g for x in z for g in (0.0, 0.0, k * (x - z0))]
+energy = sum(0.5 * k * (x - z0) ** 2 for x in z)
+out = sys.argv[sys.argv.index("--json") + 1]
+json.dump({"version": "0.8.0", "energy": energy, "gradient": gradient}, open(out, "w"))
+"""
+
+
+@pytest.fixture
+def fake_builders(tmp_path) -> Path:
+    """A directory with fake ``packmol`` (stacks the molecules along z) and ``tblite`` (springs
+    that pull every atom to z = 5 Å). ``PWGUI_FAKE_FAIL`` names the one that fails, as the real
+    one does; ``PWGUI_FAKE_SLEEP`` makes each run last that many seconds."""
+    bin_dir = tmp_path / "builders-bin"
+    bin_dir.mkdir()
+    for name, text in (("packmol", FAKE_PACKMOL), ("tblite", FAKE_TBLITE)):
+        path = bin_dir / name
+        path.write_text(f"#!{sys.executable}\n{text}", encoding="utf-8")
+        path.chmod(0o755)
+    return bin_dir
 
 
 @pytest.fixture

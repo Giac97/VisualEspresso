@@ -1034,3 +1034,27 @@ def test_codes(capsys, fake_qe, monkeypatch, tmp_path) -> None:
     assert "Wannier90: found" in quick
     _, keys, _ = run(capsys, "config", "keys")
     assert "codes.wannier90.bin_dir" in keys
+
+
+def test_build_pack_and_xtb(tmp_path, fake_builders, monkeypatch, capsys) -> None:
+    from pwgui.core.structure.io import read_structure
+
+    config = Config(packmol_bin_dir=fake_builders, tblite_bin_dir=fake_builders)
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: config))
+    box = tmp_path / "box.xyz"
+    pack = ["build", "pack", str(box), "--molecule", "H2O:3"]
+    assert main([*pack, "--box", "10,10,10", "--project", str(tmp_path / "P")]) == 0
+    assert read_structure(box).nat == 9
+    assert "3 H2O: H6O3, 9 atoms" in capsys.readouterr().out
+    assert main([*pack, "--density", "-1"]) == 1
+    assert main([*pack, "--density", "1", "--heights", "2,5"]) != 0
+    assert "--around" in capsys.readouterr().err
+    more = tmp_path / "more.xyz"
+    around = ["build", "pack", str(more), "--molecule", "CO:1", "--around", str(box)]
+    assert main([*around, "--heights", "0,9"]) == 0
+    assert read_structure(more).nat == 11
+    relaxed = tmp_path / "relaxed.xyz"
+    assert main(["build", "xtb", str(box), str(relaxed)]) == 0
+    assert all(abs(z - 5) < 0.05 for z in read_structure(relaxed).positions[:, 2])
+    assert main(["build", "xtb", str(box), str(relaxed), "--steps", "1", "--fmax", "0.001"]) == 0
+    assert "Not converged" in capsys.readouterr().err

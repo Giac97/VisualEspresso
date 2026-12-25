@@ -979,6 +979,34 @@ def build_parser() -> argparse.ArgumentParser:
     bint.add_argument("--flip", action="store_true", help="turn the film upside down")
     bint.add_argument("--vacuum", type=float, default=15.0, help="vacuum in Å (default 15)")
     bint.add_argument("--superlattice", action="store_true", help="no vacuum: the slabs alternate")
+    bpack = bsub.add_parser(
+        "pack", parents=[built], help="fill a box, or the space around a structure, with molecules"
+    )
+    bpack.add_argument("output", type=Path, help="file to write (.cif, .xyz, POSCAR, …)")
+    bpack.add_argument(
+        "--molecule",
+        action="append",
+        required=True,
+        metavar="M:N",
+        help="N copies of a molecule: a name (H2O:32) or a file (ethanol.xyz:4); repeatable",
+    )
+    where = bpack.add_mutually_exclusive_group(required=True)
+    where.add_argument("--density", type=float, help="a cubic box of this density in g/cm³")
+    where.add_argument("--box", help="edges of the box in Å, e.g. 12,12,20")
+    where.add_argument("--around", type=Path, help="fill the space around this structure")
+    bpack.add_argument("--heights", metavar="LOW,HIGH", help="with --around: only here, Å along z")
+    bpack.add_argument("--distance", type=float, default=2.0, help="shortest, in Å (default 2)")
+    bpack.add_argument("--seed", type=int, default=1, help="another number, another arrangement")
+    bxtb = bsub.add_parser(
+        "xtb",
+        parents=[from_file, built],
+        help="relax the atoms quickly with GFN-xTB (tblite), as a start for DFT",
+    )
+    bxtb.add_argument("--method", choices=["gfn1", "gfn2"], default="gfn1")
+    bxtb.add_argument("--charge", type=int, default=0)
+    bxtb.add_argument("--unpaired", type=int, help="unpaired electrons (default 0, or 1 if odd)")
+    bxtb.add_argument("--fmax", type=float, default=0.1, help="largest force in eV/Å (0.1)")
+    bxtb.add_argument("--steps", type=int, default=200, help="most steps (200)")
     for name, text in [
         ("primitive", "the standardized primitive cell"),
         ("conventional", "the standardized conventional cell"),
@@ -1151,6 +1179,28 @@ def _cmd_build(args: argparse.Namespace) -> int:
         spec = b.CrystalSpec(args.spacegroup, tuple(sites), lattice)
         issues = b.crystal_issues(spec)
         result = None if any(i.level == "error" for i in issues) else b.build_crystal(spec)
+    elif args.action == "pack":
+        from pwgui.core.structure import packing
+
+        parent = None if args.around is None else read_structure(args.around)
+        box = None if args.box is None else _numbers(args.box, "--box")
+        heights = None if args.heights is None else _numbers(args.heights, "--heights")
+        if box is not None and len(box) != 3:
+            raise PwguiError(f"--box {args.box!r}: give three lengths, e.g. 12,12,20.")
+        if heights is not None and (len(heights) != 2 or parent is None):
+            raise PwguiError("--heights: give two heights, e.g. 12,25, together with --around.")
+        filling = packing.PackSpec(
+            packing.parse_components(args.molecule),
+            box=None if box is None else (box[0], box[1], box[2]),
+            density=args.density,
+            around=parent,
+            z_range=None if heights is None else (heights[0], heights[1]),
+            tolerance=args.distance,
+            seed=args.seed,
+        )
+        issues = packing.pack_issues(filling)
+        ok = not any(i.level == "error" for i in issues)
+        result = packing.pack(filling, Config.load()) if ok else None
     else:
         parent = read_structure(args.structure, format=args.format)
         if args.action == "slab":
@@ -1205,6 +1255,25 @@ def _cmd_build(args: argparse.Namespace) -> int:
                 issues = interface.interface_issues(parent, film, join, matches)
                 ok = not any(i.level == "error" for i in issues)
             result = interface.build_interface(parent, film, join, matches) if ok else None
+        elif args.action == "xtb":
+            from pwgui.core.structure import tightbinding
+
+            config = Config.load()
+            electrons = int(sum(parent.numbers)) - args.charge
+            xtb = tightbinding.options_for(
+                config,
+                method=args.method,
+                charge=args.charge,
+                unpaired=electrons % 2 if args.unpaired is None else args.unpaired,
+                fmax_ev_ang=args.fmax,
+                max_steps=args.steps,
+            )
+            issues = tightbinding.xtb_issues(parent, xtb)
+            result = None
+            if not any(i.level == "error" for i in issues):
+                relaxed = tightbinding.relax(parent, xtb, config)
+                issues = [*issues, *relaxed.issues()]
+                result = relaxed.structure
         elif args.action == "supercell":
             matrix = _numbers(args.matrix, "--matrix")
             issues = b.supercell_issues(parent, matrix)
@@ -1221,7 +1290,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         return 1
     if args.label:
         result = dataclasses.replace(result, label=args.label)
-    elif parent is not None and parent.label and args.action not in ("slab", "interface"):
+    elif parent is not None and parent.label and args.action not in ("slab", "interface", "pack"):
         result = dataclasses.replace(result, label=parent.label)
     write_structure(result, args.output)
     print(

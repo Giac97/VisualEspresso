@@ -25,8 +25,26 @@ All builders are in the menu **Build**. Each shows the result in 3D before you p
 | **Adsorbate…** | an atom or molecule on a slab |
 | **Interface…** | two slabs or layers on each other, in a cell that fits both |
 | **Defect…** | a missing or replaced atom |
+| **Fill with Molecules…** | a liquid or gas in a box, or molecules around the current structure |
+| **Quick Relaxation (xTB)…** | the current structure with its atoms relaxed by a fast method |
 
-All except the first two start from the structure in the current tab, so open one first.
+Most start from the structure in the current tab, so open one first. The first two do not, and
+**Fill with Molecules…** needs one only to put molecules around it.
+
+### Liquids and solvents
+
+**Fill with Molecules…** places molecules with Packmol. Choose them and their numbers, or take one from a
+file, and give the density or the edges of the box, or fill the space around the current structure. **Pack**
+starts it. If there is no room, use a larger box or fewer molecules. The molecules do not touch, but this is
+no equilibrated liquid: relax it, then run molecular dynamics.
+
+**Quick Relaxation (xTB)…** relaxes the atoms in seconds to minutes with GFN-xTB, a fast approximate method.
+Press **Relax**, then **Build**. Use it on packed boxes and hand-made molecules before a DFT relaxation. It
+does not replace DFT, so PWGui shows no energies from it. The cell stays as it is, and small crystal cells
+give unreliable forces.
+
+Both need a program of their own (Packmol, tblite). The page **Codes** of the preferences shows whether PWGui
+finds them.
 
 ## Look and measure
 

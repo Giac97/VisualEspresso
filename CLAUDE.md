@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy) done.
+- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy) and WP3 (Packmol, xTB) done.
   **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
   WP1 (QE 7.6), WP2 (Linux installer), WP4 (documentation) and WP5 (crash reports) done; WP3 (macOS) needs a Mac. Windows and GPU builds are not part of it.
   **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
@@ -56,6 +56,8 @@ pwgui workflow retry W --fix --set electrons.mixing_beta=0.3 --option gw_nbnd=20
 pwgui batch run A.cif B.cif --project P   # one setup over many structures (options of `run`); --dry-run; `batch show|continue`
 pwgui compare P [--batch B] [--sort KEY] [--reference ID] [--csv F]   # runs side by side: ΔE, formation energies, gaps; --list
 pwgui build interface SUB OUT --film F [--list] [--match N] [--max-strain %]   # two slabs in a common cell
+pwgui build pack OUT --molecule H2O:32 --density 1 | --box a,b,c | --around SLAB   # molecules in a box (Packmol)
+pwgui build xtb IN OUT   # quick relaxation with GFN-xTB (tblite); a start for DFT, no energies
 pwgui flow list|show|save|settings   # custom workflows (JSON); `run S W --flow NAME|FILE`, also `export`, `batch run`
 pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
@@ -63,8 +65,8 @@ pwgui run S W --study phonopy --supercell 2 2 2   # phonons from forces in displ
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
-                                   # `-m wannier90|bader|boltztrap2|yambo|environ` select tests that need those codes (each skips without its program;
-                                   # PWGUI_TEST_YAMBO=<bin dir>, PWGUI_TEST_ENVIRON=<dir of Environ's pw.x>)
+                                   # `-m wannier90|bader|boltztrap2|yambo|environ|molecules` select tests that need those codes (each skips without its program;
+                                   # PWGUI_TEST_YAMBO=<bin dir>, PWGUI_TEST_ENVIRON=<dir of Environ's pw.x>, PWGUI_TEST_MOLECULES=<bin dir of packmol and tblite>)
 pwgui cluster connect NAME; PWGUI_TEST_CLUSTER=NAME PWGUI_TEST_PSEUDO_DIR=DIR pytest -m cluster   # M4 acceptance on a real Slurm cluster (interactive login, minutes to hours)
 pytest tests/gui/test_calc_setup.py -k ecutrho   # single test
 ruff check . && ruff format .      # lint + format
@@ -468,6 +470,16 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `find_matches` keeps one of each set of equivalent cells (`_fold`: twists modulo the slabs' symmetry). Tests compare
   it with a plain search: keep that test when changing it.
 - pymatgen's `StructureMatcher` cannot tell fcc from faulted stackings: compare distances instead.
+
+## Packed boxes and xTB (`core/structure/packing.py`, `tightbinding.py`, M9 WP3)
+- Both run a program through `structure/_program.py` (`run`: time limit, stop). They are builders, not workflow steps:
+  a `Code` in the registry, no `Program`. Never call them on the GUI thread (`ProgramDialog` runs them).
+- Packmol refuses fixed atoms outside the cell (`packmol_input` wraps them; the result keeps the original positions),
+  fills rectangular cells only, keeps the distance to a few percent, and exits 173 without room.
+- **Never use the `xtb` program for periodic cells:** its optimizer changes the cell (10 → 4900 Å, "converged") and it
+  refuses GFN1/2 there without `--tblite`. tblite gives energy and forces, ASE moves the atoms.
+- xTB energies are never stored or shown (decision G4). tblite uses only the Γ point: `xtb.gamma` warns.
+- Tests use the `fake_builders` fixture; `PWGUI_FAKE_FAIL=packmol|tblite`.
 
 ## Installer (`packaging/`, M8 WP2)
 - `build_installer.py` (conda's `constructor`) makes one offline `.sh`. Yambo has its own environment (Open MPI 4).

@@ -11,11 +11,11 @@ errors; after ``exec()`` the result is :attr:`BuilderDialog.built`.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from fractions import Fraction
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -42,13 +42,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pwgui.config import Config
+from pwgui.core.codes.detect import missing_message
 from pwgui.core.qe.validate import LEVEL_PREFIX, Issue
-from pwgui.core.structure import build, interface, sites, surface
+from pwgui.core.structure import build, interface, packing, sites, surface, tightbinding
 from pwgui.core.structure.io import read_structure
 from pwgui.core.structure.model import Structure
 from pwgui.errors import PwguiError
 from pwgui.gui.help_viewer import leave_help_usable
 from pwgui.gui.viewer3d.structure_view import StructureView
+from pwgui.gui.workers import run_in_background
 
 _SEVERITY = {"info": 0, "warning": 1, "error": 2}
 REFRESH_MS = 150
@@ -1018,3 +1021,328 @@ __all__ = [
     "SlabDialog",
     "SupercellDialog",
 ]
+
+
+# =========================================================================== with a program
+class ProgramDialog(BuilderDialog):
+    """A builder whose result comes from a program: the fields only describe the run, a button
+    starts it in the background, and Build takes the result while it still fits the fields.
+
+    Subclasses give :meth:`spec` (compared with ``==``), :meth:`check` and :meth:`work`."""
+
+    progress = Signal(object)  # from the worker's thread
+
+    def __init__(self, title: str, program: str, run_text: str, cfg: Config, parent: Any) -> None:
+        super().__init__(title, parent)
+        self.cfg = cfg
+        self.program = program
+        self._run = 0  # the current run; an older one's result is dropped
+        self.running = False
+        self._stop: list[bool] = [False]
+        self._done: tuple[Any, list[Issue], Structure | None] | None = None
+        self.run_button = QPushButton(run_text)
+        self.stop_button = QPushButton("Stop")
+        for button in (self.run_button, self.stop_button):
+            button.setAutoDefault(False)
+        self.run_button.clicked.connect(self.start)
+        self.stop_button.clicked.connect(self.stop)
+        self.progress.connect(self.show_progress)
+        self.finished.connect(lambda _code: self.stop())
+
+    def add_run_row(self) -> None:
+        """The buttons, below the fields."""
+        row = QWidget()
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(self.run_button)
+        box.addWidget(self.stop_button)
+        box.addStretch(1)
+        self.form.addRow("", row)
+
+    def spec(self) -> Any:
+        raise NotImplementedError
+
+    def check(self, spec: Any) -> list[Issue]:
+        raise NotImplementedError
+
+    def work(self, spec: Any, stopped: Callable[[], bool]) -> tuple[list[Issue], Structure]:
+        """The run, off the GUI thread."""
+        raise NotImplementedError
+
+    def show_progress(self, value: object) -> None:
+        """A message of the running program (GUI thread)."""
+
+    def compute(self) -> tuple[list[Issue], Structure | None]:
+        spec = self.spec()
+        issues = self.check(spec)
+        if self.cfg.find_executable(self.program) is None:
+            text = missing_message(self.cfg, self.program)
+            issues = [*issues, Issue("error", "codes.missing", text)]
+        ready = not any(i.level == "error" for i in issues)
+        self.run_button.setEnabled(ready and not self.running)
+        self.stop_button.setEnabled(self.running)
+        if ready and self._done is not None and self._done[0] == spec:
+            return [*issues, *self._done[1]], self._done[2]
+        return issues, None
+
+    def start(self) -> None:
+        self.refresh()
+        if not self.run_button.isEnabled():
+            return
+        spec, stop = self.spec(), [False]
+        self._run += 1
+        run, self._stop, self.running, self._done = self._run, stop, True, None
+
+        def done(result: tuple[list[Issue], Structure]) -> None:
+            self._finish(run, (spec, result[0], result[1]))
+
+        def failed(exc: BaseException) -> None:
+            self._finish(run, (spec, [Issue("error", f"{self.program}.failed", str(exc))], None))
+
+        run_in_background(lambda: self.work(spec, lambda: stop[0]), done, failed, owner=self)
+        self.refresh()
+        self.summary.setText("Running…")
+
+    def _finish(self, run: int, outcome: tuple[Any, list[Issue], Structure | None]) -> None:
+        if run != self._run:
+            return
+        self.running, self._done = False, outcome
+        self.refresh()
+
+    def stop(self) -> None:
+        """End the run and forget it."""
+        self._stop[0] = True
+        if self.running:
+            self._run += 1
+            self.running = False
+            if self.isVisible():
+                self.refresh()
+
+
+class PackDialog(ProgramDialog):
+    """Molecules in a box of their own or in the space around a structure (Packmol)."""
+
+    MODES = (
+        ("New box, from the density", "density"),
+        ("New box, from its edges", "box"),
+        ("Around the current structure", "around"),
+    )
+
+    def __init__(self, cfg: Config, around: Structure | None, parent: QWidget | None = None):
+        super().__init__("Fill with Molecules", "packmol", "Pack", cfg, parent)
+        from ase.collections import g2
+
+        self.around = around
+        self._names = ["H2O", *(n for n in sorted(g2.names) if n != "H2O")]
+        self._molecules: dict[str, Structure] = {}
+        self.table = QTableWidget(0, 2)
+        self.table.setAccessibleName("Molecules")
+        self.table.setHorizontalHeaderLabels(["Molecule", "Number"])
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setFixedHeight(120)
+        self.field("Molecules", self.table, "components")
+        row = QWidget()
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.add_button = QPushButton("Add")
+        self.file_button = QPushButton("File…")
+        self.remove_button = QPushButton("Remove")
+        for button, slot in (
+            (self.add_button, lambda: self.add_molecule("H2O", 1)),
+            (self.file_button, self._open_molecule),
+            (self.remove_button, self._remove),
+        ):
+            button.setAutoDefault(False)
+            button.clicked.connect(slot)
+            box.addWidget(button)
+        self.file_button.setToolTip("A molecule from a file, e.g. XYZ")
+        self.form.addRow("", row)
+        self.mode = QComboBox()
+        for text, value in self.MODES:
+            if value != "around" or around is not None:
+                self.mode.addItem(text, value)
+        self.mode.currentIndexChanged.connect(self._show_mode)
+        self.field("Where", self.mode, "around")
+        self.density = _dspin(0.001, 30.0, 1.0, 3, " g/cm³")
+        self.field("Density", self.density, "density", "Water: 1. The box is a cube.")
+        edges = QWidget()
+        box = QHBoxLayout(edges)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.edges = [_dspin(1.0, 200.0, 10.0, 2, " Å") for _ in range(3)]
+        for spin, axis in zip(self.edges, "abc", strict=True):
+            spin.setAccessibleName(f"Edge {axis}")
+            box.addWidget(spin)
+        self.field("Edges", edges, "box")
+        heights = QWidget()
+        box = QHBoxLayout(heights)
+        box.setContentsMargins(0, 0, 0, 0)
+        top = 10.0 if around is None else float(around.cell[2, 2])
+        self.heights = [_dspin(0.0, 500.0, 0.0, 2, " Å"), _dspin(0.0, 500.0, top, 2, " Å")]
+        for spin, name in zip(self.heights, ("Lowest", "Highest"), strict=True):
+            spin.setAccessibleName(f"{name} height")
+            box.addWidget(spin)
+        self.field("Heights", heights, "z_range", "Molecules stay between these heights along z.")
+        self._top = self.heights[1].value()
+        self.tolerance = _dspin(0.5, 10.0, packing.DEFAULT_TOLERANCE, 2, " Å")
+        self.field(
+            "Shortest distance",
+            self.tolerance,
+            "tolerance",
+            "Between atoms of different molecules.",
+        )
+        self.seed = _spin(1, 999999, 1)
+        self.field("Arrangement", self.seed, None, "Each number gives another random arrangement.")
+        self.add_run_row()
+        self.watch(self.mode, self.density, *self.edges, *self.heights, self.tolerance, self.seed)
+        self.add_molecule("H2O", 16)
+        self._show_mode()
+        self.resize(1050, 720)
+        self.refresh()
+
+    def _show_mode(self, *_args: object) -> None:
+        mode = self.mode.currentData()
+        self.density.setEnabled(mode == "density")
+        for spin in self.edges:
+            spin.setEnabled(mode == "box")
+        for spin in self.heights:
+            spin.setEnabled(mode == "around")
+
+    def add_molecule(self, name: str, count: int, molecule: Structure | None = None) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        names = QComboBox()
+        names.setAccessibleName(f"Molecule {row + 1}")
+        names.addItems(self._names)
+        if molecule is not None:
+            self._molecules[name] = molecule
+            names.insertItem(0, name)
+        names.setCurrentText(name)
+        number = _spin(0, 9999, count)
+        number.setAccessibleName(f"Number of molecule {row + 1}")
+        self.table.setCellWidget(row, 0, names)
+        self.table.setCellWidget(row, 1, number)
+        self.watch(names, number)
+        self.changed()
+
+    def _remove(self) -> None:
+        row = self.table.currentRow()
+        self.table.removeRow(row if row >= 0 else self.table.rowCount() - 1)
+        self.changed()
+
+    def ask_file(self) -> str:
+        """A file with one molecule (tests patch this)."""
+        path, _ = QFileDialog.getOpenFileName(self, "Molecule")
+        return path
+
+    def _open_molecule(self) -> None:
+        path = self.ask_file()
+        if not path:
+            return
+        try:
+            molecule = packing.molecule_from_file(path)
+        except (PwguiError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot read the molecule", str(exc))
+            return
+        self.add_molecule(packing.Component(molecule, 1).name, 1, molecule)
+
+    def _molecule(self, name: str) -> Structure:
+        if name not in self._molecules:
+            self._molecules[name] = packing.molecule(name)
+        return self._molecules[name]
+
+    def spec(self) -> packing.PackSpec:
+        parts = []
+        for row in range(self.table.rowCount()):
+            names, number = self.table.cellWidget(row, 0), self.table.cellWidget(row, 1)
+            assert isinstance(names, QComboBox)
+            assert isinstance(number, QSpinBox)
+            parts.append(packing.Component(self._molecule(names.currentText()), number.value()))
+        mode = self.mode.currentData()
+        low, high = (spin.value() for spin in self.heights)
+        whole = low == 0 and high == self._top
+        a, b, c = (spin.value() for spin in self.edges)
+        return packing.PackSpec(
+            tuple(parts),
+            box=(a, b, c) if mode == "box" else None,
+            density=self.density.value() if mode == "density" else None,
+            around=self.around if mode == "around" else None,
+            z_range=(low, high) if mode == "around" and not whole else None,
+            tolerance=self.tolerance.value(),
+            seed=self.seed.value(),
+        )
+
+    def check(self, spec: Any) -> list[Issue]:
+        return packing.pack_issues(spec)
+
+    def work(self, spec: Any, stopped: Callable[[], bool]) -> tuple[list[Issue], Structure]:
+        return [], packing.pack(spec, self.cfg, cancelled=stopped)
+
+    def describe(self, result: Structure) -> str:
+        return f"{super().describe(result)} Density: {packing.density(result):.3f} g/cm³."
+
+
+class XtbDialog(ProgramDialog):
+    """A quick relaxation with GFN-xTB before DFT. No energy is shown: it is not a DFT energy."""
+
+    def __init__(self, cfg: Config, structure: Structure, parent: QWidget | None = None) -> None:
+        super().__init__("Quick Relaxation (xTB)", "tblite", "Relax", cfg, parent)
+        self.start_structure = structure
+        self._moved = 0.0
+        name = QLabel(structure.label or structure.formula)
+        name.setWordWrap(True)
+        self.field("Structure", name)
+        self.method = QComboBox()
+        for value, text in tightbinding.METHODS.items():
+            self.method.addItem(text, value)
+        self.method.setCurrentIndex(self.method.findData(tightbinding.XtbOptions().method))
+        self.field("Method", self.method)
+        self.charge = _spin(-20, 20, 0)
+        self.field("Charge", self.charge, "charge")
+        odd = int(sum(structure.numbers)) % 2
+        self.unpaired = _spin(0, 200, odd)
+        self.field("Unpaired electrons", self.unpaired, "unpaired")
+        self.fmax = _dspin(0.001, 5.0, tightbinding.XtbOptions().fmax_ev_ang, 3, " eV/Å")
+        self.field("Largest force", self.fmax, "fmax", "The relaxation ends below this.")
+        self.steps = _spin(1, 10000, tightbinding.XtbOptions().max_steps)
+        self.field("Most steps", self.steps, "steps")
+        note = QLabel(
+            "The cell and fixed atoms stay. The result is a start for a DFT relaxation, and "
+            "replaces none."
+        )
+        note.setWordWrap(True)
+        note.setProperty("role", "muted")
+        self.form.addRow("", note)
+        self.add_run_row()
+        self.watch(self.method, self.charge, self.unpaired, self.fmax, self.steps)
+        self.preview.set_atoms(structure.to_ase())
+        self.refresh()
+
+    def spec(self) -> tightbinding.XtbOptions:
+        return tightbinding.options_for(
+            self.cfg,
+            method=self.method.currentData(),
+            charge=self.charge.value(),
+            unpaired=self.unpaired.value(),
+            fmax_ev_ang=self.fmax.value(),
+            max_steps=self.steps.value(),
+        )
+
+    def check(self, spec: Any) -> list[Issue]:
+        return tightbinding.xtb_issues(self.start_structure, spec)
+
+    def work(self, spec: Any, stopped: Callable[[], bool]) -> tuple[list[Issue], Structure]:
+        result = tightbinding.relax(
+            self.start_structure, spec, self.cfg, self.progress.emit, stopped
+        )
+        self._moved = result.largest_move
+        return result.issues(), result.structure
+
+    def show_progress(self, value: object) -> None:
+        if self.running and isinstance(value, tightbinding.XtbProgress):
+            self.summary.setText(
+                f"Running… step {value.step}, largest force {value.fmax_ev_ang:.2f} eV/Å"
+            )
+
+    def describe(self, result: Structure) -> str:
+        return f"{super().describe(result)} An atom moved by up to {self._moved:.2f} Å."

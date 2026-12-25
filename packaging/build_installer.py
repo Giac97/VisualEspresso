@@ -42,6 +42,8 @@ BASE = (
     "bader=1.0.5",
     "boltztrap2",
     "phonopy>=2.30",
+    "packmol",
+    "tblite",
 )
 #: Yambo is built with Open MPI 4, QE with Open MPI 5: they cannot share an environment
 YAMBO = ("yambo=5.3.0=double*",)
