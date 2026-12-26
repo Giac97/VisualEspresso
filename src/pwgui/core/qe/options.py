@@ -73,6 +73,7 @@ Property = Literal[
     "eels",
     "bader",
     "transport",
+    "fermi_surface",
     "phonons",
     "vibrations",
     "gw",
@@ -241,6 +242,10 @@ class PostOptions:
     transport_window_ev: float = 4.0  # bands within ± this of E_F are interpolated
     transport_temperatures: tuple[float, ...] = (300.0, 500.0, 700.0)
     transport_scissor_ev: float | None = None  # open the gap to this value (eV)
+    #: Fermi surface (core.qe.fermi): the dense nscf mesh and IFermi's interpolation
+    fermi_kspacing: float = 0.15
+    fermi_nbnd: int | None = None  # None: as for the DOS
+    fermi_interpolation: float = 5.0  # interpolated k-points per DFT point
     #: phonons (core.qe.phonon): ph.x's q-mesh and threshold (Ry²), the acoustic sum rule, and
     #: the interpolated mesh and frequency step of the DOS; the path is ``path_density``/``path``
     phonon_qspacing: float = 0.5  # Å⁻¹ incl. 2π

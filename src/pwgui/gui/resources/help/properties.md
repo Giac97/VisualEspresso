@@ -36,6 +36,7 @@ finds.
 | **Wannier Functions…** | Wannier90 | not for magnetic materials |
 | **Bader Charges…** | bader | best with PAW files |
 | **Transport (BoltzTraP2)…** | BoltzTraP2 | per relaxation time, which it does not compute |
+| **Fermi Surface…** | IFermi | metals; opens in **Analysis → Fermi Surface** |
 | **Quasiparticle Bands (GW)…** | Yambo | better gaps; insulators, norm-conserving files |
 | **Absorption with Excitons (BSE)…** | Yambo | adds the GW steps |
 | **Implicit Solvation (Environ)…** | Environ | molecules and neutral slabs |

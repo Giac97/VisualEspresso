@@ -42,7 +42,7 @@ locally or on a cluster → analyze the results**, with every step recorded and 
 | Transition states | `neb.x` (CI-NEB) | Endpoint mapping, interpolation (IDPP), energy profile |
 | Quasi-harmonic thermodynamics | Phonons at several volumes | QHA recipe (later) |
 | Surface and bulk phase diagrams (ab initio atomistic thermodynamics) | Energies of finished `pw.x` runs; molecule references in a box | Choose phases, reservoirs (gas T, p / bulk / free μ) and ranges; Ω lines, crossings and region maps (M5 WP6a; vibrational terms M6; batch M7) |
-| Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool or critic2 | Bader/critic2 in M5 (§10); Fermi surface later |
+| Fermi surface, Bader | `fs.x` (bxsf), `pp.x` → cube and the external `bader` tool or critic2 | Bader/critic2 in M5 (§10); Fermi surface with IFermi (M9 WP4) |
 | Wannier functions | `wannier90.x` + `pw2wannier90.x` | Recipe with SCDM projections; interpolated bands (M5, §10) |
 | GW, BSE (beyond DFT) | Yambo (`p2y`, `yambo`) | Recipes for QP gaps, corrected bands and optical spectra (M6, §10) |
 | Electron–phonon | `ph.x` → `epw.x` | Mobility and T<sub>c</sub> recipes (M6, §10) |

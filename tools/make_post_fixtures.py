@@ -123,7 +123,7 @@ KEEP = (
 #: steps whose XML is kept
 KEEP_XML = (
     *("scf", "bands", "wbands", "tnscf", "initial", "final", "gwnscf", "gwbands"),
-    *("solvvac", "solvent", "disp_001"),
+    *("solvvac", "solvent", "disp_001", "fsnscf"),
 )
 
 
@@ -442,6 +442,18 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_LDA)}, options)
         return plan_workflow(calc, ["mobility"], post, name="Si")
 
+    def al_fermi() -> Workflow:
+        # a 9x9x9 mesh: coarse, but it holds 3.0 electrons
+        s = Structure.from_ase(bulk("Al", "fcc", a=4.05), label="Al")
+        options = CalcOptions(
+            precision="low",
+            occupations="smearing",
+            kspacing=0.3,
+            overrides={"system": {"ecutwfc": 30.0, "ecutrho": 120.0}},
+        )
+        calc = build_pw(s, {"Al": lib.get(ALUMINIUM)}, options)
+        return plan_workflow(calc, ["fermi_surface"], PostOptions(fermi_kspacing=0.3), name="Al")
+
     def al_supercond() -> Workflow:
         # EPW on 3x3x3 q, 6x6x6 k, 18x18x18 and 9x9x9 fine points: far too coarse. EPW needs
         # ecutrho = 4 ecutwfc with PAW files
@@ -550,6 +562,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "hhe-exciton": hhe_spin,
         "si-soc-gw": si_soc,
         "si-transport": si_transport,
+        "al-fermi": al_fermi,
         "na2o-bader": na2o_bader,
         "ch4-tddfpt": ch4_tddfpt,
         "si-eels": si_eels,

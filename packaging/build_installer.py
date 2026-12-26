@@ -42,6 +42,7 @@ BASE = (
     "bader=1.0.5",
     "boltztrap2",
     "phonopy>=2.30",
+    "ifermi>=0.3.9",
     "packmol",
     "tblite",
 )

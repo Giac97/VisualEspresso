@@ -173,6 +173,9 @@ def plan_workflow(
         steps += _bader_steps(scf, calc, post)
     if "transport" in wanted:
         steps += _transport_steps(scf, calc, post)
+    if "fermi_surface" in wanted:
+        options = _pick(post_options, "fermi_kspacing", "fermi_nbnd", "fermi_interpolation")
+        steps.append(Step("fsnscf", "nscf", scf, {"fermi": True, **options}))
     if "optics" in wanted:
         options = _pick(
             post_options,
@@ -290,6 +293,8 @@ def step_properties(step: Step) -> tuple[Property, ...]:
     if step.kind == "nscf":
         if step.options.get("optics"):
             return ("optics",)
+        if step.options.get("fermi"):
+            return ("fermi_surface",)
         return ("wannier",) if step.options.get("wannier") else ("dos", "pdos")
     if step.kind in ("w90pp", "pw2wan", "w90"):
         return ("wannier",)
@@ -391,6 +396,7 @@ PROPERTY_PROGRAMS: Mapping[Property, tuple[str, ...]] = {
     "optics": ("pw.x", "epsilon.x"),
     "bader": ("pw.x", "pp.x", "bader"),
     "transport": ("pw.x", "btp2"),
+    "fermi_surface": ("pw.x",),  # and IFermi, a Python library, when it is shown
     "tddfpt": ("pw.x", "turbo_lanczos.x", "turbo_spectrum.x"),
     "eels": ("pw.x", "turbo_eels.x", "turbo_spectrum.x"),
     "phonons": ("pw.x", "ph.x", "q2r.x", "matdyn.x"),
@@ -437,6 +443,8 @@ ALIASES: Mapping[str, Property] = {
     "boltztrap": "transport",
     "boltztrap2": "transport",
     "btp2": "transport",
+    "fermi": "fermi_surface",
+    "ifermi": "fermi_surface",
     "absorption": "tddfpt",
     "lanczos": "tddfpt",
     "turbo_eels": "eels",

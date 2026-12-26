@@ -194,6 +194,7 @@ PROPERTY_TEXT: dict[Property, str] = {
     "eels": "Electron energy loss of a solid at a momentum q (turbo_eels.x, norm-conserving)",
     "bader": "Bader charges per atom (bader program; PAW gives the all-electron partition)",
     "transport": "Seebeck coefficient, σ/τ and κe/τ against μ and T (BoltzTraP2, constant τ)",
+    "fermi_surface": "Fermi surface of a metal in 3D, colored by the electrons' speed (IFermi)",
     "phonons": "Phonon dispersion, DOS and harmonic free energy by DFPT (ph.x)",
     "vibrations": "Vibrations and infrared spectrum of a molecule by DFPT (ph.x, Γ only)",
     "gw": "Quasiparticle gap and bands, G₀W₀ (Yambo, norm-conserving, insulators)",
@@ -1259,6 +1260,21 @@ class CalculationSetupDialog(QDialog):
             )
         )
         self.tr_form = form
+        fermi = QGroupBox("Fermi surface")
+        column = QVBoxLayout(fermi)
+        self._property_check(column, "fermi_surface")
+        form = QFormLayout()
+        self.fs_kspacing = _dspin(0.03, 1.0, defaults.fermi_kspacing, 0.01, 3, self)
+        self.fs_kspacing.setToolTip("Spacing of the dense nscf mesh (Å⁻¹, with 2π).")
+        self._field(form, "k-spacing (Å⁻¹)", self.fs_kspacing)
+        column.addLayout(form)
+        column.addWidget(
+            self._note(
+                "For metals: runs an nscf calculation on a dense mesh. IFermi, an optional part of "
+                "PWGui (conda install -c conda-forge ifermi), makes the surface when you open it."
+            )
+        )
+        self.fs_form = form
         bader = QGroupBox("Bader charges")
         column = QVBoxLayout(bader)
         self._property_check(column, "bader")
@@ -1592,6 +1608,7 @@ class CalculationSetupDialog(QDialog):
             optics,
             bader,
             transport,
+            fermi,
             phonons,
             solvation,
             tddfpt,
@@ -2143,6 +2160,7 @@ class CalculationSetupDialog(QDialog):
             (self.solvent_form, ("solvation",)),
             (self.td_form, ("tddfpt", "eels")),
             (self.tr_form, ("transport",)),
+            (self.fs_form, ("fermi_surface",)),
             (self.gw_form, ("gw", "bse")),  # the BSE runs on the GW step
             (self.bse_form, ("bse",)),
             (self.mob_form, ("mobility",)),
@@ -2340,6 +2358,7 @@ class CalculationSetupDialog(QDialog):
             bse_wmax_ev=self.bse_wmax.value(),
             bse_broadening_ev=self.bse_broadening.value(),
             transport_kspacing=self.tr_kspacing.value(),
+            fermi_kspacing=self.fs_kspacing.value(),
             transport_multiplier=self.tr_multiplier.value(),
             transport_window_ev=self.tr_window.value(),
             transport_temperatures=self._temperatures(self.tr_temperatures),
@@ -2622,6 +2641,7 @@ class CalculationSetupDialog(QDialog):
         self.bse_wmax.setValue(post.bse_wmax_ev)
         self.bse_broadening.setValue(post.bse_broadening_ev)
         self.tr_kspacing.setValue(post.transport_kspacing)
+        self.fs_kspacing.setValue(post.fermi_kspacing)
         self.tr_multiplier.setValue(post.transport_multiplier)
         self.tr_window.setValue(post.transport_window_ev)
         self.tr_temperatures.setText(format_temperatures(post.transport_temperatures))

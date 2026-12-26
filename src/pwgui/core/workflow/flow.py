@@ -98,6 +98,7 @@ _PROPERTY_FIELDS: Mapping[str, tuple[str, ...]] = {
     "eels": ("tddfpt_", "eels_"),
     "bader": ("bader_",),
     "transport": ("transport_",),
+    "fermi_surface": ("fermi_",),
     "phonons": ("phonon_", *_PATH),
     "vibrations": ("phonon_tr2", "phonon_mixing"),
     "gw": ("gw_", *_PATH),

@@ -181,7 +181,7 @@ def system_for(prop):
         atoms = bulk("Si", "diamond", a=5.43)
     if prop == "spin_density":
         base = dataclasses.replace(base, spin="collinear")
-    if prop in ("superconductivity", "hubbard_u", "work_function"):
+    if prop in ("superconductivity", "hubbard_u", "work_function", "fermi_surface"):
         base = dataclasses.replace(base, occupations="smearing")
     s = Structure.from_ase(atoms)
     return s, files(library, s), base, settings

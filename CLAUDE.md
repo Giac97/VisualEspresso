@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy) and WP3 (Packmol, xTB) done.
+- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy), WP3 (Packmol, xTB) and WP4 (IFermi) done.
   **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
   WP1 (QE 7.6), WP2 (Linux installer), WP4 (documentation) and WP5 (crash reports) done; WP3 (macOS) needs a Mac. Windows and GPU builds are not part of it.
   **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
@@ -29,7 +29,7 @@ results analysis.
 ## Commands
 ```bash
 conda env create -f environment.yml && conda activate pwgui   # dev env (conda-forge)
-pip install -e ".[dev,gui,builders,phonons]"
+pip install -e ".[dev,gui,builders,phonons,fermi]"
 
 pwgui-gui                          # run the desktop app (or: python -m pwgui.gui)
 pwgui jobs list [--project P]      # detached/remote runs; `jobs sync|fetch|cancel` a remote mirror
@@ -42,6 +42,7 @@ pwgui run S W --insulator --properties phonons   # ph.x, q2r.x, matdyn.x: disper
 pwgui run S W --properties vibrations   # a molecule's modes and infrared intensities (ph.x at Γ)
 pwgui run S W --properties optics   # epsilon.x spectra (norm-conserving only)
 pwgui run S W --properties transport --transport-temperatures 300,600   # BoltzTraP2: S, σ/τ, κe/τ
+pwgui run S W --properties fermi_surface   # dense nscf mesh; then `pwgui fermi W [--energy EV] [--interpolation N] [--csv F]` (IFermi)
 pwgui run S W --properties bader   # Bader charges (the bader program; PAW = all-electron partition)
 pwgui run S W --properties tddfpt   # molecular absorption (Γ); `eels --eels-q 0.5 0 0` for the loss function
 pwgui run S W --properties wannier   # SCDM Wannier functions (Wannier90 + pw2wannier90.x); --wannier-mode isolated|erfc|projections
@@ -470,6 +471,17 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
 - `find_matches` keeps one of each set of equivalent cells (`_fold`: twists modulo the slabs' symmetry). Tests compare
   it with a plain search: keep that test when changing it.
 - pymatgen's `StructureMatcher` cannot tell fcc from faulted stackings: compare distances instead.
+
+## Fermi surfaces (`core/qe/fermi.py`, `core/workflow/fermi_data.py`, M9 WP4)
+- Property `fermi_surface` = SCF → `fsnscf` (irreducible automatic mesh, `tetrahedra_opt`). IFermi is a library, not a step: the
+  surface is made on load (`load_fermi`, tens of seconds, off the GUI thread) and stored beside the XML, keyed by its md5.
+- IFermi unfolds the mesh with spglib's symmetry, not pw.x's: `compute` compares the number of points. Species of one element go in as
+  moments (`_labels`), and turned cells are refused, as for BoltzTraP2.
+- Its dimensionality words mean the opposite of what they seem to: "3D" is closed, "quasi-3D" is open along all directions.
+- Band kinks at zone boundaries spoil velocities there; check against a smooth model band, never against free electrons.
+- A coarse mesh breaks small sheets into pieces, and the electron count does not always show it.
+- GUI document `gui/documents/fermi.py` (owns a 3D view: dispose it): tests read `table`, `notes`, `view.drawn`. VTK's font has no
+  Γ and no superscripts.
 
 ## Packed boxes and xTB (`core/structure/packing.py`, `tightbinding.py`, M9 WP3)
 - Both run a program through `structure/_program.py` (`run`: time limit, stop). They are builders, not workflow steps:

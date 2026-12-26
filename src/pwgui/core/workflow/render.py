@@ -25,6 +25,7 @@ from pwgui.core.qe import (
     bse,
     environ,
     epw,
+    fermi,
     gw,
     neb,
     optics,
@@ -199,6 +200,8 @@ class _Renderer:
                 calc = build_bands(parent, path.to_klist(), post)
             elif step.kind == "nscf" and step.options.get("transport"):
                 calc = transport.nscf_for(parent, _post(step.options))
+            elif step.kind == "nscf" and step.options.get("fermi"):
+                calc = fermi.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("optics"):
                 calc = optics.nscf_for(parent, _post(step.options))
             elif step.kind == "nscf" and step.options.get("gw"):
@@ -340,6 +343,11 @@ class _Renderer:
         issues: list[Issue] = []
         if step.kind == "nscf" and step.options.get("optics") and step.parent is not None:
             found = optics.optics_issues(self.calculation(step.parent), _post(step.options))
+            issues += found
+            if has_errors(found):
+                return RenderedStep(step, None, tuple(issues), None)
+        if step.kind == "nscf" and step.options.get("fermi") and step.parent is not None:
+            found = fermi.fermi_issues(self.calculation(step.parent), _post(step.options))
             issues += found
             if has_errors(found):
                 return RenderedStep(step, None, tuple(issues), None)

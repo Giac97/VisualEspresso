@@ -202,6 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
         "optics (epsilon.x: ε(ω) of a solid, norm-conserving pseudopotentials only), "
         "tddfpt (absorption of a molecule, turbo_lanczos.x), eels (loss function at --eels-q), "
         "bader (Bader charges per atom), transport (BoltzTraP2: S, σ/τ, κe/τ), "
+        "fermi_surface (IFermi; see 'pwgui fermi'), "
         "phonons (ph.x: dispersion, DOS, harmonic free energy), "
         "vibrations (of a molecule: ph.x at Γ, infrared intensities), "
         "gw (Yambo G0W0: quasiparticle gap and bands, norm-conserving pseudopotentials only), "
@@ -421,6 +422,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.25,
         metavar="D",
         help="transport: k-spacing of the dense nscf mesh in 1/Å incl. 2π (0.25)",
+    )
+    properties.add_argument(
+        "--fermi-kspacing",
+        type=float,
+        default=0.15,
+        metavar="D",
+        help="fermi_surface: k-spacing of the dense nscf mesh in 1/Å incl. 2π (0.15)",
     )
     properties.add_argument(
         "--eels-q",
@@ -1082,6 +1090,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="download wheels on this computer and upload them (no PyPI on the cluster)",
     )
     from pwgui.cli import compare as compare_cli
+    from pwgui.cli import fermi as fermi_cli
     from pwgui.cli import flow as flow_cli
     from pwgui.cli import md as md_cli
     from pwgui.cli import report as report_cli
@@ -1091,6 +1100,7 @@ def build_parser() -> argparse.ArgumentParser:
     flow_cli.add_parser(sub)
     compare_cli.add_parser(sub)
     md_cli.add_parser(sub)
+    fermi_cli.add_parser(sub)
     report_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
@@ -1991,6 +2001,7 @@ def _post_options(args: argparse.Namespace) -> PostOptions:
         phonon_mixing=args.phonon_mixing,
         phonon_asr=args.phonon_asr,
         transport_kspacing=args.transport_kspacing,
+        fermi_kspacing=args.fermi_kspacing,
         gw_kspacing=args.gw_kspacing,
         gw_nbnd=args.gw_bands,
         gw_block_ry=args.gw_block,
@@ -3232,6 +3243,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             from pwgui.cli import thermo as thermo_cli
 
             return thermo_cli.run(args)
+        if args.command == "fermi":
+            from pwgui.cli import fermi as fermi_cli
+
+            return fermi_cli.run(args)
         if args.command == "md":
             from pwgui.cli import md as md_cli
 

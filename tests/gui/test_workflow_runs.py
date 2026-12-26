@@ -216,6 +216,7 @@ def test_workflow_menu_opens_the_setup_on_properties(window, monkeypatch) -> Non
         "Electron Energy Loss (TDDFPT)",
         "Bader Charges",
         "Transport (BoltzTraP2)",
+        "Fermi Surface",
         "Phonons (DFPT)",
         "Molecular Vibrations (DFPT)",
         "Quasiparticle Bands (GW)",

@@ -37,7 +37,7 @@ ready-to-run input decks for use on other machines.
 ```bash
 conda env create -f environment.yml      # conda-forge: Python, ASE, spglib, PySide6, VTK, test tools
 conda activate pwgui
-pip install -e ".[dev,gui,builders,phonons]"
+pip install -e ".[dev,gui,builders,phonons,fermi]"
 ```
 
 Quantum ESPRESSO is not bundled. Install it separately: your own build, a module on your cluster, or
@@ -94,6 +94,7 @@ pwgui run al.cif --study convergence|eos|elastic   # scans: cutoffs and k, E(V),
 pwgui run si.cif --study phonopy|qha --supercell 2 2 2   # phonons from displaced supercells; thermal expansion
 pwgui run a.cif --study neb --final b.cif          # transition state between two structures
 pwgui run si.cif --properties wannier,optics,transport   # codes beyond pw.x (see below)
+pwgui run al.cif --properties fermi_surface        # then `pwgui fermi DIR`: the Fermi surface, band by band
 pwgui codes                          # which of them are installed, with versions
 pwgui cluster add lab --host login.example.org   # a Slurm cluster over SSH; `cluster connect lab`
                                      # then Run on it from the GUI; `jobs sync|fetch|cancel` from the CLI
@@ -125,6 +126,7 @@ structure), each step in its own directory. More properties use other programs:
 | `eels` | loss function at a momentum q | `turbo_eels.x` | norm-conserving, insulators |
 | `bader` | Bader charges | `bader` | `conda install -c conda-forge bader`; PAW for the all-electron partition |
 | `transport` | Seebeck, σ/τ, κe/τ (per relaxation time) | BoltzTraP2 `btp2` | its own environment |
+| `fermi_surface` | Fermi surface in 3D with velocities, areas, shapes; `pwgui fermi DIR` | [IFermi](https://fermisurfaces.github.io/IFermi/) (the `fermi` extra) | metals; compare `--fermi-kspacing` |
 | `gw` | G₀W₀ gap and quasiparticle bands | Yambo `p2y`, `yambo` | norm-conserving files, insulators (also collinear magnets, spin–orbit coupling), no Hubbard U; `conda create -n yambo -c conda-forge yambo` |
 | `bse` | absorption with excitons, binding energy | Yambo `yambo`, `ypp` | as `gw`, whose steps it adds |
 | `mobility` | electron and hole mobilities limited by phonons (and ionized impurities), Hall mobility | `ph.x`, `epw.x` | nonmagnetic semiconductors and slabs, with or without spin–orbit; adds the phonon steps; compare meshes |

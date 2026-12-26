@@ -65,6 +65,7 @@ KIND_TEXT: Mapping[str, str] = {
     "eels": "Electron energy loss",
     "bader": "Bader charges",
     "transport": "Transport",
+    "fermi_surface": "Fermi surface",
     "phonons": "Phonons",
     "vibrations": "Molecular vibrations",
     "gw": "Quasiparticles (GW)",

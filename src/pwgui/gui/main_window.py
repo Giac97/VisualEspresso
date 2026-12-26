@@ -99,6 +99,7 @@ from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.bse_data import BseData, load_bse
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.exciton import ExcitonRun, load_exciton_run
+from pwgui.core.workflow.fermi_data import FermiData, load_fermi
 from pwgui.core.workflow.flow import EXAMPLES as FLOW_EXAMPLES
 from pwgui.core.workflow.flow import (
     Flow,
@@ -159,6 +160,7 @@ from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.compare import CompareDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.exciton import ExcitonDocument
+from pwgui.gui.documents.fermi import FermiDocument
 from pwgui.gui.documents.flow import FlowDocument
 from pwgui.gui.documents.gw import GwDocument
 from pwgui.gui.documents.hubbard import HubbardDocument
@@ -594,6 +596,11 @@ class MainWindow(QMainWindow):
             tip="Seebeck coefficient, σ/τ and κe/τ (BoltzTraP2) of the workflow selected in the "
             "project tree or monitored",
         )
+        self.act_fermi_results = self._action(
+            "&Fermi Surface",
+            self.show_fermi,
+            tip="Fermi surface (IFermi) of the workflow selected in the project tree or monitored",
+        )
         self.act_phonon_results = self._action(
             "&Phonons",
             self.show_phonons,
@@ -750,6 +757,7 @@ class MainWindow(QMainWindow):
             ("Electron &Energy Loss (TDDFPT)…", ("eels",)),
             ("&Bader Charges…", ("bader",)),
             ("&Transport (BoltzTraP2)…", ("transport",)),
+            ("&Fermi Surface…", ("fermi_surface",)),
             ("&Phonons (DFPT)…", ("phonons",)),
             ("&Molecular Vibrations (DFPT)…", ("vibrations",)),
             ("&Quasiparticle Bands (GW)…", ("gw",)),
@@ -818,6 +826,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_tddfpt_results)
         analysis.addAction(self.act_bader_results)
         analysis.addAction(self.act_transport_results)
+        analysis.addAction(self.act_fermi_results)
         analysis.addAction(self.act_phonon_results)
         analysis.addAction(self.act_vibration_results)
         analysis.addAction(self.act_gw_results)
@@ -1332,6 +1341,48 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
         run_in_background(lambda: load_transport(workdir), shown, failed, self)
+
+    def fermi_documents(self) -> list[FermiDocument]:
+        return [
+            w
+            for i in range(self.documents.count())
+            if isinstance(w := self.documents.widget(i), FermiDocument)
+        ]
+
+    def show_fermi(self) -> None:
+        """Analysis → Fermi Surface: of the workflow selected in the project tree (or a step of
+        it), or the one whose monitor is shown."""
+        target = self._workflow_target()
+        if target is None:
+            self.statusBar().showMessage(
+                "Select a workflow with a Fermi surface step in the project tree, or show its "
+                "monitor.",
+                10000,
+            )
+            return
+        self.open_fermi(*target)
+
+    def open_fermi(self, workdir: Path, name: str) -> None:
+        """The Fermi surface of the workflow in ``workdir`` (made in the background)."""
+        for doc in self.fermi_documents():
+            if doc.workdir == workdir:
+                self.close_tab(self.documents.indexOf(doc))
+        self.statusBar().showMessage(f"{name}: computing the Fermi surface…")
+
+        def shown(data: FermiData) -> None:
+            if not data.ready:
+                self.statusBar().showMessage(f"{name}: {data.error}", 15000)
+                return
+            self.statusBar().clearMessage()
+            doc = FermiDocument(data, workdir, self)
+            index = self.documents.addTab(doc, tab_label(f"Fermi surface: {name}"))
+            self.documents.setTabToolTip(index, str(workdir))
+            self.documents.setCurrentIndex(index)
+
+        def failed(exc: BaseException) -> None:
+            self.statusBar().showMessage(f"{name}: {exc}", 15000)
+
+        run_in_background(lambda: load_fermi(workdir), shown, failed, self)
 
     def phonon_documents(self) -> list[PhononDocument]:
         return [
@@ -2164,6 +2215,7 @@ class MainWindow(QMainWindow):
                 VolumeDocument,
                 WannierDocument,
                 ExcitonDocument,
+                FermiDocument,
                 PhononDocument,
                 VibrationDocument,
                 NebDocument,
@@ -3528,6 +3580,9 @@ class MainWindow(QMainWindow):
         if info is not None and info.kind == "hp" and info.state == "done":
             self.open_hubbard(job.workdir, job.name)
             return
+        if info is not None and info.name == "fsnscf" and info.state == "done":
+            self.open_fermi(job.workdir, job.name)
+            return
         if info is not None and info.kind == "btp2t" and info.state == "done":
             self.open_transport(job.workdir, job.name)
             return
@@ -3736,6 +3791,8 @@ class MainWindow(QMainWindow):
             tddfpt.restyle()
         for transport in self.transport_documents():
             transport.restyle()
+        for fermi in self.fermi_documents():
+            fermi.restyle()
         for phonons in self.phonon_documents():
             phonons.restyle()
         for quasiparticles in self.gw_documents():
@@ -3849,6 +3906,8 @@ class MainWindow(QMainWindow):
             wannier.dispose()
         for exciton in self.exciton_documents():
             exciton.dispose()
+        for fermi in self.fermi_documents():
+            fermi.dispose()
         for phonons in self.phonon_documents():
             phonons.dispose()
         for vibrations in self.vibration_documents():
