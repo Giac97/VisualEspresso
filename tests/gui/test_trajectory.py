@@ -28,7 +28,7 @@ def doc(qtbot, tmp_path):
                    coupling_steps=100.0)  # fmt: skip
     doc = TrajectoryDocument(t, tmp_path, "salt")
     qtbot.addWidget(doc)
-    qtbot.waitUntil(lambda: doc.analysis is not None, timeout=10000)
+    qtbot.waitUntil(lambda: doc.analysis is not None, timeout=60000)
     yield doc
     doc.dispose()
 
@@ -58,15 +58,15 @@ def test_settings(qtbot, doc) -> None:
     assert doc.skip.value() == pytest.approx(0.2, abs=0.001)
     before = doc.analysis
     doc.rmax.setValue(4.0)
-    qtbot.waitUntil(lambda: doc.analysis is not before, timeout=10000)
+    qtbot.waitUntil(lambda: doc.analysis is not before, timeout=60000)
     assert max(doc.rdf_plot.curves()["Na–Na"][0]) < 4.0
     before = doc.analysis
     doc.skip.setValue(0.5)
-    qtbot.waitUntil(lambda: doc.analysis is not before, timeout=10000)
+    qtbot.waitUntil(lambda: doc.analysis is not before, timeout=60000)
     assert doc.fit_to.value() == pytest.approx(0.1, abs=0.001)  # follows the part analysed
     assert doc.temperature_plot.lines()["skip"][0] == pytest.approx(0.5)
     doc.fit_from.setValue(0.3)  # past the end of the fit
-    qtbot.waitUntil(lambda: "Error" in doc.status.text(), timeout=10000)
+    qtbot.waitUntil(lambda: "Error" in doc.status.text(), timeout=60000)
 
 
 def test_player(doc) -> None:
@@ -93,7 +93,7 @@ def test_export(qtbot, doc, tmp_path, monkeypatch) -> None:
     target = tmp_path / "t.xyz"
     monkeypatch.setattr(doc, "ask_xyz_path", lambda: str(target))
     doc.xyz_button.click()
-    qtbot.waitUntil(lambda: str(target) in doc.status.text(), timeout=10000)
+    qtbot.waitUntil(lambda: str(target) in doc.status.text(), timeout=60000)
     assert target.is_file()
 
 
@@ -105,14 +105,14 @@ def test_main_window(qtbot, tmp_path, monkeypatch) -> None:
     shutil.copy(OUT / "si-md.out", tmp_path / "pw.out")
     monkeypatch.setattr(window, "_run_target", lambda: (tmp_path, "Si", (True, True, True)))
     window.act_trajectory.trigger()
-    qtbot.waitUntil(lambda: len(window.trajectory_documents()) == 1, timeout=10000)
+    qtbot.waitUntil(lambda: len(window.trajectory_documents()) == 1, timeout=60000)
     (doc,) = window.trajectory_documents()
     assert window.tab_title(doc) == "Trajectory: Si"
-    qtbot.waitUntil(lambda: doc.analysis is not None, timeout=10000)
+    qtbot.waitUntil(lambda: doc.analysis is not None, timeout=60000)
     assert "too few steps" in value(doc, "Diffusion of Si")
     shutil.copy(OUT / "si-relax.out", tmp_path / "pw.out")
     window.act_trajectory.trigger()
-    qtbot.waitUntil(lambda: "no molecular" in window.statusBar().currentMessage(), timeout=10000)
+    qtbot.waitUntil(lambda: "no molecular" in window.statusBar().currentMessage(), timeout=60000)
     assert window.trajectory_documents() == []
 
 

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from pwgui.core.qe.kpoints import KGamma, KMesh, KPoints, mesh_from_spacing
 from pwgui.core.qe.pw_input import PwCalculation
@@ -31,6 +32,8 @@ DEFAULT_VARIANT_FMAX = 0.005
 #: electronic convergence (Ry) per atom of a run with a displaced atom. The forces are tiny: 1e-10
 #: for 16 atoms of Si left a phonon at L 1 cm⁻¹ off, 1e-14 gives ph.x's frequencies to 0.05.
 DISPLACED_CONV_THR_RY = 1e-15
+#: the same with every atom displaced: larger forces, fitted by least squares
+RANDOM_CONV_THR_RY = 1e-14
 #: control variables of the parent that a variant sets itself
 _MANAGED_CONTROL = frozenset(
     {"calculation", "forc_conv_thr", "etot_conv_thr", "nstep", "dt", "tstress", "tprnfor"}
@@ -66,6 +69,9 @@ class VariantOptions:
     #: atom of the parent's cell (one image of it moves) and its displacement (Å, Cartesian)
     displaced_atom: int | None = None
     displacement: tuple[float, float, float] | None = None
+    #: every atom moved this far (Å) in a random direction (:func:`random_displacements`)
+    random_distance: float | None = None
+    random_seed: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON values (a step's ``options``); unchanged fields are left out."""
@@ -101,6 +107,8 @@ class VariantOptions:
                 values[name] = tuple(kind(x) for x in row)
         if (values.get("displacement") is None) != (values.get("displaced_atom") is None):
             raise WorkflowError("A displacement needs an atom, and an atom a displacement.")
+        if (values.get("random_distance") is None) != (values.get("random_seed") is None):
+            raise WorkflowError("Random displacements need a distance and a seed.")
         return cls(**values)
 
 
@@ -119,7 +127,17 @@ def variant_structure(structure: Structure, options: VariantOptions) -> Structur
             raise WorkflowError(f"There is no atom {options.displaced_atom + 1} to displace.")
         index = image_of(unit, out, options.displaced_atom)
         out = edit.translate(out, [index], options.displacement)
+    if options.random_distance is not None and options.random_seed is not None:
+        moves = random_displacements(out.nat, options.random_distance, options.random_seed)
+        out = out.replace(op="displaced", positions=out.positions + moves)
     return out
+
+
+def random_displacements(nat: int, distance: float, seed: int) -> NDArray[np.float64]:
+    """``distance`` in a random direction for each atom. The same seed gives the same displacements
+    with every version of numpy: ``RandomState`` is frozen, the newer generators are not."""
+    vectors = np.random.RandomState(seed).normal(size=(nat, 3))
+    return np.asarray(distance * vectors / np.linalg.norm(vectors, axis=1)[:, None])
 
 
 def image_of(unit: Structure, supercell: Structure, atom: int) -> int:
@@ -182,12 +200,15 @@ def variant_calculation(
         system["ecutwfc"] = float(options.ecutwfc_ry)
     if options.ecutrho_ry is not None:
         system["ecutrho"] = float(options.ecutrho_ry)
-    if options.displacement is not None:  # small forces: they need a tight convergence
+    if (
+        options.displacement is not None or options.random_distance is not None
+    ):  # small forces: they need a tight convergence
         electrons = params.setdefault("electrons", {})
         conv_thr = electrons.get("conv_thr")
-        needed = float(f"{DISPLACED_CONV_THR_RY * deformed.nat:.2g}")
-        if not isinstance(conv_thr, int | float) or conv_thr > needed:
-            electrons["conv_thr"] = needed
+        per_atom = DISPLACED_CONV_THR_RY if options.displacement is not None else RANDOM_CONV_THR_RY
+        if isinstance(conv_thr, int | float):  # the parent's belongs to its number of atoms
+            per_atom = min(per_atom, conv_thr / structure.nat)
+        electrons["conv_thr"] = float(f"{per_atom * deformed.nat:.2g}")
     kpoints = parent.kpoints
     if options.supercell is not None:
         kpoints = _repeat_settings(system, kpoints, options.supercell)
@@ -225,6 +246,10 @@ def describe(options: VariantOptions | Mapping[str, Any]) -> str:
     if options.displaced_atom is not None and options.displacement is not None:
         shift = ", ".join(f"{x:+.4f}" for x in options.displacement)
         parts.append(f"atom {options.displaced_atom + 1} moved by ({shift}) Å")
+    if options.random_distance is not None:
+        parts.append(
+            f"all atoms moved by {options.random_distance:g} Å (seed {options.random_seed})"
+        )
     return ", ".join(parts) or "unchanged"
 
 

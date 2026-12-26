@@ -38,6 +38,8 @@ builders = [
 ]
 phonons = [
     "phonopy>=2.30",      # phonons by finite displacements (M9 WP1)
+    "phono3py>=4.10",     # lattice thermal conductivity (M9 WP2)
+    "symfc>=1.5",
 ]
 fermi = [
     "ifermi>=0.3.9",      # Fermi surfaces (M9 WP4); brings BoltzTraP2
@@ -118,7 +120,7 @@ module = ["pwgui.core.*", "pwgui.units", "pwgui.config", "pwgui.errors", "pwgui.
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["ase.*", "phonopy.*", "ifermi.*", "BoltzTraP2.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*", "pyqtgraph.*", "scipy.*"]
+module = ["ase.*", "phonopy.*", "phono3py.*", "symfc.*", "ifermi.*", "BoltzTraP2.*", "spglib.*", "pyvista.*", "pyvistaqt.*", "vtkmodules.*", "pyqtgraph.*", "scipy.*"]
 ignore_missing_imports = true
 
 # --------------------------------------------------------------------------- pytest

@@ -137,6 +137,13 @@ def _scan_options(workflow: Workflow, explicit: bool) -> ScanOptions:
             volume_points=len(factors),
             relax_ions=bool(data["relax_ions"]),
         )
+    if study.kind == "phono3py":
+        a, b, c = (int(n) for n in data["supercell"])
+        return ScanOptions(
+            phonon_supercell=(a, b, c),
+            conductivity_displacement=float(data["displacement"]),
+            conductivity_runs=len(data["points"]),
+        )
     if study.kind in ("phonopy", "qha"):
         a, b, c = (int(n) for n in data["supercell"])
         scan = ScanOptions(

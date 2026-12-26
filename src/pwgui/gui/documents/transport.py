@@ -11,17 +11,23 @@ import numpy as np
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from pwgui.core.workflow.conductivity import ConductivityData
+from pwgui.core.workflow.figure_of_merit import figure_of_merit, lattice_at, load_lattice
 from pwgui.core.workflow.transport_data import TransportData
 from pwgui.gui.plots import Curve, CurvesPlot
+from pwgui.gui.workers import run_in_background
 
 QUANTITIES = [
     ("seebeck", "Seebeck coefficient S (µV/K)"),
@@ -29,7 +35,11 @@ QUANTITIES = [
     ("kappa", "Electronic thermal conductivity κe/τ (W/(m K s))"),
     ("power", "Power factor S²σ/τ (W/(m K² s))"),
     ("n", "Carriers N (e/cell, positive: holes)"),
+    ("zt", "Figure of merit ZT"),
 ]
+#: assumptions that ZT starts from; both are the user's to replace
+DEFAULT_TAU_FS = 10.0
+DEFAULT_LATTICE = 1.0
 DIRECTIONS = [("mean", "Average"), ("0", "xx"), ("1", "yy"), ("2", "zz")]
 COLUMNS = ["T (K)", "μ − E_F (eV)", "S (µV/K)", "σ/τ (1/(Ω m s))", "κe/τ (W/(m K s))"]
 
@@ -52,6 +62,7 @@ class TransportDocument(QWidget):
         super().__init__(parent)
         self.data = data
         self.workdir = Path(workdir)
+        self.study: np.ndarray | None = None  # lattice conductivity (temperature, 3)
         title = QLabel(data.name, self)
         title.setProperty("role", "heading")
         self.summary = QLabel(transport_summary(data), self)
@@ -78,6 +89,40 @@ class TransportDocument(QWidget):
         row.addWidget(QLabel("Direction", self))
         row.addWidget(self.direction)
         row.addStretch(1)
+        self.tau = QDoubleSpinBox(self)
+        self.tau.setRange(0.01, 100000)
+        self.tau.setDecimals(2)
+        self.tau.setValue(DEFAULT_TAU_FS)
+        self.tau.setSuffix(" fs")
+        self.tau.setToolTip("Relaxation time of the carriers: an assumption, for ZT only")
+        self.lattice = QDoubleSpinBox(self)
+        self.lattice.setRange(0, 10000)
+        self.lattice.setDecimals(3)
+        self.lattice.setValue(DEFAULT_LATTICE)
+        self.lattice.setSuffix(" W/(m·K)")
+        self.lattice_button = QPushButton("From Study…", self)
+        self.lattice_button.setToolTip(
+            "Take the lattice conductivity at each temperature from a finished thermal "
+            "conductivity study"
+        )
+        self.lattice_text = QLabel(self)
+        self.lattice_text.setProperty("role", "muted")
+        self.zt_row = QWidget(self)
+        merit = QHBoxLayout(self.zt_row)
+        merit.setContentsMargins(0, 0, 0, 0)
+        for widget in (
+            QLabel("Relaxation time", self),
+            self.tau,
+            QLabel("Lattice conductivity", self),
+            self.lattice,
+            self.lattice_button,
+            self.lattice_text,
+        ):
+            merit.addWidget(widget)
+        merit.addStretch(1)
+        self.tau.valueChanged.connect(self._draw)
+        self.lattice.valueChanged.connect(self._use_number)
+        self.lattice_button.clicked.connect(self.use_study)
         note = QLabel(
             "The table lists the values at charge neutrality (intrinsic μ); dope the material "
             "by reading the curves at the μ with the carrier count N you want.",
@@ -89,6 +134,7 @@ class TransportDocument(QWidget):
         column.addWidget(title)
         column.addWidget(self.summary)
         column.addLayout(row)
+        column.addWidget(self.zt_row)
         column.addWidget(self.plot, 1)
         column.addWidget(self.table)
         column.addWidget(note)
@@ -108,6 +154,11 @@ class TransportDocument(QWidget):
         }
         if key == "n":
             return d.n
+        if key == "zt" and d.sigma is not None:
+            fixed = self.lattice.value()
+            raw["zt"] = figure_of_merit(
+                d, self.tau.value() * 1e-15, fixed if self.study is None else self.study
+            )
         array = raw.get(key)
         if array is None:
             return None
@@ -134,7 +185,40 @@ class TransportDocument(QWidget):
             for c, text in enumerate(cells):
                 self.table.setItem(t, c, QTableWidgetItem(text))
 
+    def _use_number(self) -> None:
+        self.study = None
+        self.lattice_text.setText("")
+        self._draw()
+
+    def ask_study(self) -> str:
+        """The directory of a thermal conductivity study (tests patch this)."""
+        return QFileDialog.getExistingDirectory(
+            self, "Folder of a thermal conductivity study", str(self.workdir.parent)
+        )
+
+    def use_study(self) -> None:
+        folder = self.ask_study()
+        temperatures = self.data.temperatures
+        if not folder or temperatures is None:
+            return
+        self.lattice_button.setEnabled(False)
+        self.lattice_text.setText("Reading…")
+
+        def done(data: ConductivityData) -> None:
+            self.lattice_button.setEnabled(True)
+            assert data.result is not None
+            self.study = lattice_at(data.result, temperatures)
+            self.lattice_text.setText(f"from {data.name}")
+            self._draw()
+
+        def failed(exc: BaseException) -> None:
+            self.lattice_button.setEnabled(True)
+            self.lattice_text.setText(str(exc))
+
+        run_in_background(lambda: load_lattice(folder, self.workdir), done, failed, self)
+
     def _draw(self) -> None:
+        self.zt_row.setVisible(self.current_key() == "zt")
         d = self.data
         values = self.values(self.current_key())
         if d.mu_ev is None or d.temperatures is None or values is None:

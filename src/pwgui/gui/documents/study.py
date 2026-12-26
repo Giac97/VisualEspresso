@@ -44,6 +44,7 @@ from pwgui.core.qe.options import ScanParameter
 from pwgui.core.structure.model import Structure
 from pwgui.core.workflow.studies import ConvergenceData, ElasticData, EosData, eos_structure
 from pwgui.errors import PwguiError
+from pwgui.gui.documents.conductivity import ConductivityDocument
 from pwgui.gui.documents.neb import NebDocument
 from pwgui.gui.documents.quasiharmonic import QuasiHarmonicDocument
 from pwgui.gui.plots import Curve, CurvesPlot, SeriesPlot
@@ -511,6 +512,7 @@ STUDY_DOCUMENTS = (
     ElasticDocument,
     NebDocument,
     QuasiHarmonicDocument,
+    ConductivityDocument,
 )
 
 __all__ = [

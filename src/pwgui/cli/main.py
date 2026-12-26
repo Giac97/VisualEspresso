@@ -537,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     properties.add_argument(
         "--study",
-        choices=["convergence", "eos", "elastic", "neb", "phonopy", "qha"],
+        choices=["convergence", "eos", "elastic", "neb", "phonopy", "qha", "phono3py"],
         help="run a scan of the calculation instead: convergence (ecutwfc, and the k-point "
         "mesh; the dual too with --scan) prints the suggested values; eos (volumes around the "
         "structure, ions relaxed when symmetry leaves them free) prints the Birch-Murnaghan fit; "
@@ -545,7 +545,9 @@ def build_parser() -> argparse.ArgumentParser:
         "neb (a transition state between the structure and --final, with neb.x) prints the barrier;"
         " phonopy (phonons from the forces in displaced supercells, for what ph.x cannot do: "
         "hybrids, meta-GGA) prints frequencies and the vibrational free energy; qha (the same "
-        "phonons at the volumes of an equation of state) prints the thermal expansion",
+        "phonons at the volumes of an equation of state) prints the thermal expansion; "
+        "phono3py (random displacements in supercells) prints the lattice thermal conductivity, "
+        "see also 'pwgui conductivity'",
     )
     properties.add_argument(
         "--final", type=Path, metavar="FILE", help="neb: structure at the other end of the path"
@@ -582,21 +584,26 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         nargs=3,
         metavar=("A", "B", "C"),
-        help="phonopy, qha: repeats of the cell (default: see --supercell-width)",
+        help="phonopy, qha, phono3py: repeats of the cell (default: see --supercell-width)",
     )
     properties.add_argument(
         "--supercell-width",
         type=float,
         default=10.0,
         metavar="L",
-        help="phonopy, qha: without --supercell, repeat the cell until it is this wide, Å (10)",
+        help="phonopy, qha, phono3py: without --supercell, repeat the cell until this wide, Å (10)",
     )
     properties.add_argument(
         "--displacement",
         type=float,
-        default=0.01,
         metavar="D",
-        help="phonopy: how far one atom is moved, Å (0.01)",
+        help="phonopy, qha: how far one atom is moved, Å (0.01); phono3py: every atom (0.03)",
+    )
+    properties.add_argument(
+        "--displaced-runs",
+        type=int,
+        metavar="N",
+        help="phono3py: number of supercells (default: its own estimate)",
     )
     properties.add_argument(
         "--strains",
@@ -1090,6 +1097,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="download wheels on this computer and upload them (no PyPI on the cluster)",
     )
     from pwgui.cli import compare as compare_cli
+    from pwgui.cli import conductivity as conductivity_cli
     from pwgui.cli import fermi as fermi_cli
     from pwgui.cli import flow as flow_cli
     from pwgui.cli import md as md_cli
@@ -1101,6 +1109,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_cli.add_parser(sub)
     md_cli.add_parser(sub)
     fermi_cli.add_parser(sub)
+    conductivity_cli.add_parser(sub)
     report_cli.add_parser(sub)
     qe = sub.add_parser("qe-version", help="find a QE executable and print its version")
     qe.add_argument("program", nargs="?", default="pw.x", help="executable name (default pw.x)")
@@ -2101,7 +2110,9 @@ def _calc_options_for_study(args: argparse.Namespace) -> CalcOptions:
             strain_magnitudes=tuple(_numbers(args.strains, "--strains")),
             phonon_supercell=tuple(args.supercell) if args.supercell else None,
             phonon_width=args.supercell_width,
-            phonon_displacement=args.displacement,
+            phonon_displacement=0.01 if args.displacement is None else args.displacement,
+            conductivity_displacement=0.03 if args.displacement is None else args.displacement,
+            conductivity_runs=args.displaced_runs,
             neb=NebOptions(
                 images=args.images,
                 climbing=not args.no_climbing,
@@ -2186,6 +2197,10 @@ def _run_workflow(
         _print_phonons(job.workdir)
     elif workflow.study is not None and workflow.study.kind == "qha":
         _print_expansion(job.workdir)
+    elif workflow.study is not None and workflow.study.kind == "phono3py":
+        from pwgui.cli import conductivity as conductivity_cli
+
+        conductivity_cli.show(job.workdir)
     if any(s.kind == "hp" for s in workflow.steps):
         _print_hubbard(job.workdir)
     if any(s.kind == "matdyn" for s in workflow.steps):
@@ -3243,6 +3258,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             from pwgui.cli import thermo as thermo_cli
 
             return thermo_cli.run(args)
+        if args.command == "conductivity":
+            from pwgui.cli import conductivity as conductivity_cli
+
+            return conductivity_cli.run(args)
         if args.command == "fermi":
             from pwgui.cli import fermi as fermi_cli
 

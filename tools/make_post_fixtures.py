@@ -406,6 +406,20 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         calc = build_pw(s, {"Si": lib.get(SI_NC)}, options)
         return plan_from_options(calc, options, "Si")
 
+    def si_phono3py() -> Workflow:
+        # thermal conductivity: 2x2x2 cells with every atom displaced (too small to converge)
+        s = Structure.from_ase(bulk("Si", "diamond", a=5.40), label="Si")
+        options = CalcOptions(
+            precision="low",
+            occupations="fixed",
+            kspacing=0.55,
+            study="phono3py",
+            scan=ScanOptions(phonon_supercell=(2, 2, 2)),
+            overrides={"system": {"ecutwfc": 20.0, "ecutrho": 80.0}},
+        )
+        calc = build_pw(s, {"Si": lib.get(SI_LDA)}, options)
+        return plan_from_options(calc, options, "Si")
+
     def si_qha() -> Workflow:
         # thermal expansion: phonons of 2x2x2 cells at five volumes around PBE's
         s = Structure.from_ase(bulk("Si", "diamond", a=5.48), label="Si")
@@ -553,6 +567,7 @@ def cases(lib: PseudoLibrary) -> dict[str, Callable[[], Workflow]]:
         "al-solvation": al_solvation,
         "si-phonons": si_phonons,
         "si-phonopy": si_phonopy,
+        "si-phono3py": si_phono3py,
         "si-qha": si_qha,
         "si-mobility": si_mobility,
         "al-supercond": al_supercond,
@@ -612,7 +627,7 @@ def run_case(workflow: Workflow, cfg: Config, spec: RunSpec) -> dict[str, bytes]
                 paths = {p for p in paths if p.suffix != ".bt2"}
             if step.kind == "bader":  # the cubes it copied in are the pp.x steps' own files
                 paths = {p for p in paths if p.suffix != ".cube"}
-            if step.name in KEEP_XML or step.name.startswith("V_"):
+            if step.name in KEEP_XML or step.name.startswith(("V_", "rand_")):
                 paths.add(stepdir / "out" / "pwgui.save" / "data-file-schema.xml")
             for path in sorted(paths):
                 data = path.read_bytes()

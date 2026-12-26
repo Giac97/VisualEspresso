@@ -7,7 +7,7 @@ Guidance for Claude Code (and human contributors) working in this repository.
 MedeA-VASP-like functionality: structure builders, calculation setup with smart defaults, job execution and
 results analysis.
 - Roadmap and architecture: [`PLAN.md`](PLAN.md).
-- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy), WP3 (Packmol, xTB) and WP4 (IFermi) done.
+- Current milestone: **M9, more codes** ([`docs/implementation/M9.md`](docs/implementation/M9.md)): WP1 (phonopy), WP2 (phono3py), WP3 (Packmol, xTB) and WP4 (IFermi) done.
   **M8, polish and distribution** ([`docs/implementation/M8.md`](docs/implementation/M8.md)):
   WP1 (QE 7.6), WP2 (Linux installer), WP4 (documentation) and WP5 (crash reports) done; WP3 (macOS) needs a Mac. Windows and GPU builds are not part of it.
   **M7, batches, comparison, MD analysis, workflow editor**: WP1 (batch), WP2
@@ -63,6 +63,7 @@ pwgui flow list|show|save|settings   # custom workflows (JSON); `run S W --flow 
 pwgui md RUN [--project P] [--skip PS] [--csv DIR] [--xyz F]   # temperature, g(r), diffusion of an MD run
 pwgui run S W --study convergence|eos|elastic   # a scan (`--scan`, `--volume-*`, `--strains`); prints the result
 pwgui run S W --study phonopy --supercell 2 2 2   # phonons from forces in displaced supercells (phonopy); `--study qha` = thermal expansion
+pwgui run S W --study phono3py --supercell 3 3 3   # lattice thermal conductivity; `pwgui conductivity W [--mesh A B C] [--exact] [--zt TRANSPORT_W --tau FS]`
 pytest -m "not qe"                 # unit + GUI tests (GUI runs offscreen with PWGUI_NO_3D=1)
 python tools/fetch_test_pseudos.py DIR   # test pseudos for `-m qe` (pinned sha256; never commit them)
 pytest -m qe                       # integration: pw.x on PATH + PWGUI_TEST_PSEUDO_DIR (+ PWGUI_TEST_MPIRUN for 2 ranks);
@@ -309,6 +310,18 @@ python tools/build_schema.py           # regenerate committed schema JSON (must 
   check of B against the stress says so.
 - `qha` never extrapolates: temperatures end where V(T) leaves the scanned volumes. GUI document
   `gui/documents/quasiharmonic.py` (no 3D view): tests read `plot`, `table`, `notes`.
+
+## Lattice thermal conductivity (`core/workflow/conductivity.py`, `figure_of_merit.py`, M9 WP2)
+- Study `phono3py`: variant steps with every atom displaced at random (`random_distance`, `random_seed`), fitted by symfc. Never go back to
+  phono3py's systematic pairs by default: they need ten times the runs, and noise of 1e-4 eV/Å halves the result.
+- `random_displacements` uses `RandomState`, whose stream is frozen: finished studies are read by regenerating them.
+- The mesh note extrapolates (`endless_mesh`, 1/n): silicon's default 19³ is 16 % low though 13³ is only 9 % away. Keep it.
+- `exclude_gamma_acoustic=True` always: without it the acoustic modes at Γ spoil the conductivity.
+- phono3py's exact solver holds Python's lock: the GUI uses `load_apart` (a process of its own), never `load`. Results are kept in
+  `phono3py/`, keyed by the forces.
+- A variant's `conv_thr` is per atom: the parent's value is scaled to the supercell.
+- ZT needs a relaxation time, which is the user's assumption: always say so. κe of BoltzTraP2 is at zero current, as ZT needs.
+- GUI document `gui/documents/conductivity.py` (one of `STUDY_DOCUMENTS`): tests read `plot`, `path_plot`, `table`, `notes`.
 
 ## Transition states (`core/qe/neb.py`, M6 WP5)
 - Study `neb` = `initial` → `final` (the root's calculation on `options["structure"]`) → `neb`

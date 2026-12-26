@@ -187,13 +187,13 @@ def _moves(
     return out
 
 
-def _tight(calc: PwCalculation) -> PwCalculation:
+def _tight(calc: PwCalculation, per_atom: float = DISPLACED_CONV_THR_RY) -> PwCalculation:
     """The root with forces, as well converged as those of the displaced runs: what is left of
     its forces is taken away from theirs."""
     params = calc.params()
     params.setdefault("control", {})["tprnfor"] = True
     electrons = params.setdefault("electrons", {})
-    needed = float(f"{DISPLACED_CONV_THR_RY * calc.structure.nat:.2g}")
+    needed = float(f"{per_atom * calc.structure.nat:.2g}")
     value = electrons.get("conv_thr")
     if not isinstance(value, int | float) or value > needed:
         electrons["conv_thr"] = needed

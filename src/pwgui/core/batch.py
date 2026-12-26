@@ -117,7 +117,9 @@ def batch_options(options: CalcOptions, template: PwCalculation) -> CalcOptions:
             )
         options = dataclasses.replace(options, kpoints=None, kspacing=spacing)
     repeats = options.scan.phonon_supercell
-    if options.study in ("phonopy", "qha") and repeats is not None:  # as wide for every cell
+    if (
+        options.study in ("phonopy", "qha", "phono3py") and repeats is not None
+    ):  # as wide for every cell
         s = template.structure
         faces = 1 / np.linalg.norm(np.linalg.inv(s.cell), axis=0)
         width = min(n * w for n, w, p in zip(repeats, faces, s.pbc, strict=True) if p)

@@ -85,7 +85,7 @@ Property = Literal[
 WannierMode = Literal["auto", "isolated", "erfc", "projections"]
 PROPERTIES: tuple[Property, ...] = get_args(Property)
 #: scans of one structure (M5): their variants and fit (core.workflow.studies.plan_study)
-StudyKind = Literal["convergence", "eos", "elastic", "neb", "phonopy", "qha"]
+StudyKind = Literal["convergence", "eos", "elastic", "neb", "phonopy", "qha", "phono3py"]
 STUDY_KINDS: tuple[StudyKind, ...] = get_args(StudyKind)
 #: what a convergence test scans
 ScanParameter = Literal["ecutwfc", "ecutrho", "kspacing"]
@@ -347,6 +347,10 @@ class ScanOptions:
     phonon_supercell: tuple[int, int, int] | None = None
     phonon_width: float = 10.0
     phonon_displacement: float = 0.01
+    #: lattice thermal conductivity (core.workflow.conductivity): how far every atom is moved (Å),
+    #: and the number of supercells (None: phono3py's estimate)
+    conductivity_displacement: float = 0.03
+    conductivity_runs: int | None = None
 
 
 @dataclass(frozen=True)

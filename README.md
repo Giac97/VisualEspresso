@@ -92,6 +92,7 @@ pwgui workflow show --project Study.pwgui 3f2a   # a workflow's steps by id pref
 pwgui export si.cif deck/ --properties bands,dos   # every step's input; run.sh runs them in order
 pwgui run al.cif --study convergence|eos|elastic   # scans: cutoffs and k, E(V), elastic constants
 pwgui run si.cif --study phonopy|qha --supercell 2 2 2   # phonons from displaced supercells; thermal expansion
+pwgui run si.cif --study phono3py --supercell 3 3 3   # lattice thermal conductivity; then `pwgui conductivity DIR`
 pwgui run a.cif --study neb --final b.cif          # transition state between two structures
 pwgui run si.cif --properties wannier,optics,transport   # codes beyond pw.x (see below)
 pwgui run al.cif --properties fermi_surface        # then `pwgui fermi DIR`: the Fermi surface, band by band
@@ -144,7 +145,9 @@ Studies (`--study`) run scans as variant steps of one workflow: `convergence` (c
 k-spacing), `eos` (E(V), Birch–Murnaghan fit) and `elastic` (C₍ᵢⱼ₎, moduli, stability). `neb` relaxes
 the structure and `--final`, then finds the path and barrier between them with `neb.x`.
 `phonopy` gets phonons from the forces in supercells with one atom moved, also for hybrids and meta-GGAs, and
-`qha` the thermal expansion from such phonons at several volumes (both need the `phonons` extra).
+`qha` the thermal expansion from such phonons at several volumes. `phono3py` gets the lattice thermal
+conductivity from supercells with every atom displaced at random (all three need the `phonons` extra). `pwgui
+conductivity DIR --zt TRANSPORT_DIR --tau FS` combines it with a `transport` run into the figure of merit ZT.
 
 A deck runs unchanged with `bash deck/run.sh` on the machine that wrote it. Elsewhere, override the
 defaults (`PW=pw.x MPIRUN=mpirun NP=8 bash run.sh`), or edit the lines marked `EDIT` in `job.slurm` and

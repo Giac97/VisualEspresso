@@ -45,6 +45,7 @@ from pwgui.core.workflow.variants import VariantOptions
 from pwgui.errors import StructureError, WorkflowError
 
 if TYPE_CHECKING:
+    from pwgui.core.workflow.conductivity import ConductivityData
     from pwgui.core.workflow.quasiharmonic import QhaData
 
 #: factors of the calculation's ecutwfc in a default cutoff scan (rounded to 5 Ry)
@@ -160,6 +161,10 @@ def plan_study(calc: PwCalculation, options: CalcOptions, name: str = "") -> Wor
         from pwgui.core.workflow import quasiharmonic
 
         return quasiharmonic.plan(calc, options, label)
+    if study == "phono3py":
+        from pwgui.core.workflow import conductivity
+
+        return conductivity.plan(calc, options, label)
     return _plan_neb(calc, options, label)
 
 
@@ -654,7 +659,7 @@ def load_elastic(workdir: str | Path) -> ElasticData:
 
 def load_study(
     workdir: str | Path,
-) -> ConvergenceData | EosData | ElasticData | NebData | QhaData:
+) -> ConvergenceData | EosData | ElasticData | NebData | QhaData | ConductivityData:
     """The study in a workflow folder, by its kind. Raises WorkflowError for a workflow
     without a study (or one whose results cannot be shown yet)."""
     kind = study_kind(workdir)
@@ -670,6 +675,10 @@ def load_study(
         from pwgui.core.workflow import quasiharmonic
 
         return quasiharmonic.load(workdir)
+    if kind == "phono3py":
+        from pwgui.core.workflow import conductivity
+
+        return conductivity.load_apart(workdir)
     raise WorkflowError(
         f"{workdir}: not a study" if kind is None else f"{workdir}: {kind} results come later."
     )

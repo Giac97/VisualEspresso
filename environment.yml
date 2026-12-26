@@ -24,6 +24,7 @@ dependencies:
   - scipy>=1.10
   # phonons extra: finite displacements
   - phonopy>=2.30
+  - phono3py>=4.10
   # fermi extra: Fermi surfaces
   - ifermi>=0.3.9
   # dev

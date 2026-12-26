@@ -97,6 +97,7 @@ from pwgui.core.thermo.references import missing_references, reference_calculati
 from pwgui.core.workflow.analysis import analysis_summary
 from pwgui.core.workflow.bader_data import BaderData, load_bader
 from pwgui.core.workflow.bse_data import BseData, load_bse
+from pwgui.core.workflow.conductivity import ConductivityData
 from pwgui.core.workflow.electronic_data import ElectronicData, load_electronic
 from pwgui.core.workflow.exciton import ExcitonRun, load_exciton_run
 from pwgui.core.workflow.fermi_data import FermiData, load_fermi
@@ -158,6 +159,7 @@ from pwgui.gui.dialogs.variable_reference import VariableReferenceDialog
 from pwgui.gui.documents.bader import BaderDocument
 from pwgui.gui.documents.bse import BseDocument
 from pwgui.gui.documents.compare import CompareDocument
+from pwgui.gui.documents.conductivity import ConductivityDocument
 from pwgui.gui.documents.electronic import ElectronicDocument
 from pwgui.gui.documents.exciton import ExcitonDocument
 from pwgui.gui.documents.fermi import FermiDocument
@@ -555,6 +557,12 @@ class MainWindow(QMainWindow):
             self.show_study,
             tip="Thermal expansion of the study selected in the project tree or monitored",
         )
+        self.act_conductivity_results = self._action(
+            "Lattice Thermal &Conductivity",
+            self.show_study,
+            tip="Thermal conductivity (phono3py) of the study selected in the project tree or "
+            "monitored",
+        )
         self.act_neb_results = self._action(
             "&Transition State",
             self.show_study,
@@ -807,6 +815,14 @@ class MainWindow(QMainWindow):
             "modulus and heat capacity against temperature"
         )
         self.act_qha.triggered.connect(partial(self.new_calculation, calculation_type="qha"))
+        self.act_conductivity = workflows.addAction("Lattice Thermal &Conductivity…")
+        self.act_conductivity.setToolTip(
+            "Heat carried by phonons that scatter each other (phono3py), from the forces in "
+            "supercells with random displacements"
+        )
+        self.act_conductivity.triggered.connect(
+            partial(self.new_calculation, calculation_type="phono3py")
+        )
         self.act_neb = workflows.addAction("&Transition State (NEB)…")
         self.act_neb.setToolTip(
             "The minimum-energy path between this structure and another one, and its barrier"
@@ -819,6 +835,7 @@ class MainWindow(QMainWindow):
         analysis.addAction(self.act_eos_results)
         analysis.addAction(self.act_elastic_results)
         analysis.addAction(self.act_qha_results)
+        analysis.addAction(self.act_conductivity_results)
         analysis.addAction(self.act_neb_results)
         analysis.addAction(self.act_hubbard_results)
         analysis.addAction(self.act_wannier_results)
@@ -1019,7 +1036,14 @@ class MainWindow(QMainWindow):
 
     def study_documents(
         self,
-    ) -> list[StudyDocument | EosDocument | ElasticDocument | NebDocument | QuasiHarmonicDocument]:
+    ) -> list[
+        StudyDocument
+        | EosDocument
+        | ElasticDocument
+        | NebDocument
+        | QuasiHarmonicDocument
+        | ConductivityDocument
+    ]:
         return [
             w
             for i in range(self.documents.count())
@@ -1049,8 +1073,17 @@ class MainWindow(QMainWindow):
             if doc.workdir == workdir:
                 self.close_tab(self.documents.indexOf(doc))
 
-        def shown(data: ConvergenceData | EosData | ElasticData | NebData | QhaData) -> None:
-            doc: StudyDocument | EosDocument | ElasticDocument | NebDocument | QuasiHarmonicDocument
+        def shown(
+            data: ConvergenceData | EosData | ElasticData | NebData | QhaData | ConductivityData,
+        ) -> None:
+            doc: (
+                StudyDocument
+                | EosDocument
+                | ElasticDocument
+                | NebDocument
+                | QuasiHarmonicDocument
+                | ConductivityDocument
+            )
             if isinstance(data, NebData):
                 if data.band is None:
                     why = data.notes[0] if data.notes else "no path yet"
@@ -1068,6 +1101,15 @@ class MainWindow(QMainWindow):
                     return
                 doc = QuasiHarmonicDocument(data, workdir, self)
                 title = f"Thermal expansion: {name}"
+            elif isinstance(data, ConductivityData):
+                if data.state != "done":
+                    self.statusBar().showMessage(
+                        f"{name}: nothing to show yet ({data.error})", 15000
+                    )
+                    return
+                self.statusBar().clearMessage()
+                doc = ConductivityDocument(data, workdir, self)
+                title = f"Thermal conductivity: {name}"
             elif isinstance(data, ElasticData):
                 if not data.points:
                     why = data.notes[0] if data.notes else "no run has finished yet"
@@ -1098,6 +1140,8 @@ class MainWindow(QMainWindow):
         def failed(exc: BaseException) -> None:
             self.statusBar().showMessage(f"{name}: {exc}", 15000)
 
+        if study_kind(workdir) == "phono3py":
+            self.statusBar().showMessage(f"{name}: computing the thermal conductivity…")
         run_in_background(lambda: load_study(workdir), shown, failed, self)
 
     def hubbard_documents(self) -> list[HubbardDocument]:
@@ -2219,6 +2263,7 @@ class MainWindow(QMainWindow):
                 PhononDocument,
                 VibrationDocument,
                 NebDocument,
+                ConductivityDocument,
                 TrajectoryDocument,
             ),
         ):
@@ -3913,7 +3958,7 @@ class MainWindow(QMainWindow):
         for vibrations in self.vibration_documents():
             vibrations.dispose()
         for study in self.study_documents():
-            if isinstance(study, NebDocument):
+            if isinstance(study, NebDocument | ConductivityDocument):
                 study.dispose()
         if self.search_dialog is not None:
             self.search_dialog.dispose()

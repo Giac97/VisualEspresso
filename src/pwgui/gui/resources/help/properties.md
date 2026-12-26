@@ -57,6 +57,12 @@ A study runs the same calculation several times. They are at the end of **Calcul
 - **Thermal Expansion…** repeats those phonons at several volumes. It gives the expansion, the bulk modulus and the
   heat capacity against temperature, in **Analysis → Thermal Expansion**. If the temperatures end early, scan larger
   volumes. The expansion needs a high cutoff and dense k-points: repeat it with better ones and compare. It is slow: with 7 volumes, seven times the runs of the phonons.
+- **Lattice Thermal Conductivity…** finds how much heat the phonons carry (phono3py), from the forces in several large
+  cells with every atom moved a little. Relax the structure first. The result is in
+  **Analysis → Lattice Thermal Conductivity**, where you can also change the q-points. Compare
+  larger cells and more of them before you trust a number. With a transport calculation, **Figure of merit ZT** in
+  **Analysis → Transport Coefficients** uses it: **From Study…** takes the study's folder. ZT also needs a relaxation
+  time, which you have to assume.
 - **Transition State (NEB)…** finds the path and the barrier between two structures.
 
 ## From finished runs

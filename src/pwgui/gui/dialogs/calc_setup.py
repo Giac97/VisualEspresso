@@ -169,6 +169,7 @@ CALCULATION_TYPES: list[tuple[str, str, str | None]] = [
     ("phonons", "Phonons (an SCF, then DFPT)", None),
     ("phonopy", "Phonons by finite displacements (supercells, phonopy)", None),
     ("qha", "Thermal expansion (phonons at several volumes, phonopy)", None),
+    ("phono3py", "Lattice thermal conductivity (displaced supercells, phono3py)", None),
     ("vibrations", "Vibrations of a molecule (an SCF, then DFPT)", None),
     ("neb", "Transition state (NEB, two structures)", None),
 ]
@@ -238,9 +239,10 @@ STUDY_TYPES: dict[str, StudyKind] = {
     "neb": "neb",
     "phonopy": "phonopy",
     "qha": "qha",
+    "phono3py": "phono3py",
 }
 #: studies of a structure at its equilibrium: they may start from a relaxation
-EQUILIBRIUM_STUDIES = {"eos", "elastic", "phonopy", "qha"}
+EQUILIBRIUM_STUDIES = {"eos", "elastic", "phonopy", "qha", "phono3py"}
 #: what such a study starts from (its root calculation)
 STUDY_STARTS = [
     ("scf", "This structure as it is (scf)"),
@@ -702,14 +704,23 @@ class CalculationSetupDialog(QDialog):
         )
         self.phonon_displacement.setSuffix(" Å")
         phonopy_form.addRow("Displacement", self.phonon_displacement)
+        self.conductivity_displacement = _dspin(
+            0.001, 0.1, ScanOptions().conductivity_displacement, 0.005, 3, self
+        )
+        self.conductivity_displacement.setSuffix(" Å")
+        phonopy_form.addRow("Displacement of every atom", self.conductivity_displacement)
+        self.conductivity_runs = _ispin(0, 2000, 0, self)
+        self.conductivity_runs.setSpecialValueText("Automatic")
+        self.conductivity_runs.setToolTip(
+            "Supercells with random displacements. Automatic: as many as phono3py estimates. More "
+            "of them make the result more reliable."
+        )
+        phonopy_form.addRow("Number of supercells", self.conductivity_runs)
         self.phonon_size = self._note("")
         phonopy_form.addRow("", self.phonon_size)
-        phonopy_form.addRow(
-            self._note(
-                "Moves one atom at a time in a supercell and reads the forces. Works with every "
-                "functional, also the hybrids and meta-GGAs that ph.x refuses."
-            )
-        )
+        self.phonopy_note = self._note("")
+        phonopy_form.addRow(self.phonopy_note)
+        self.phonopy_form = phonopy_form
         self.phonon_auto.toggled.connect(self._update_phonopy)
         self.phonon_width.valueChanged.connect(self._update_phonopy)
         for repeat in self.phonon_repeats:
@@ -2107,8 +2118,22 @@ class CalculationSetupDialog(QDialog):
         self.eos_box.setTitle("Volumes" if study == "qha" else "Equation of state")
         self.elastic_box.setVisible(study == "elastic")
         self.neb_box.setVisible(study == "neb")
-        self.phonopy_box.setVisible(study in ("phonopy", "qha"))
-        self.study_relax.setEnabled(study != "phonopy")  # its runs never relax
+        self.phonopy_box.setVisible(study in ("phonopy", "qha", "phono3py"))
+        conductivity = study == "phono3py"
+        self.phonopy_box.setTitle(
+            "Displaced supercells" if conductivity else "Phonons by finite displacements"
+        )
+        self.phonopy_form.setRowVisible(self.phonon_displacement, not conductivity)
+        self.phonopy_form.setRowVisible(self.conductivity_displacement, conductivity)
+        self.phonopy_form.setRowVisible(self.conductivity_runs, conductivity)
+        self.phonopy_note.setText(
+            "Moves every atom in a random direction, in several supercells, and fits the force "
+            "constants to the forces. The runs are large and many: use a cluster if you can."
+            if conductivity
+            else "Moves one atom at a time in a supercell and reads the forces. Works with every "
+            "functional, also the hybrids and meta-GGAs that ph.x refuses."
+        )
+        self.study_relax.setEnabled(study not in ("phonopy", "phono3py"))  # they never relax
         if study is not None:
             self.calc_type_note.setText(
                 "One workflow: both ends of the path, then neb.x between them."
@@ -2213,6 +2238,8 @@ class CalculationSetupDialog(QDialog):
             phonon_supercell=None if self.phonon_auto.isChecked() else self._repeats(),
             phonon_width=round(self.phonon_width.value(), 6),
             phonon_displacement=round(self.phonon_displacement.value(), 6),
+            conductivity_displacement=round(self.conductivity_displacement.value(), 6),
+            conductivity_runs=self.conductivity_runs.value() or None,
         )
 
     def _repeats(self) -> tuple[int, int, int]:
@@ -2530,6 +2557,8 @@ class CalculationSetupDialog(QDialog):
         self.phonon_auto.setChecked(scan.phonon_supercell is None)
         self.phonon_width.setValue(scan.phonon_width)
         self.phonon_displacement.setValue(scan.phonon_displacement)
+        self.conductivity_displacement.setValue(scan.conductivity_displacement)
+        self.conductivity_runs.setValue(scan.conductivity_runs or 0)
         for repeat, n in zip(self.phonon_repeats, scan.phonon_supercell or (), strict=False):
             repeat.setValue(n)
         self.eos_range.setValue(scan.volume_range * 100)

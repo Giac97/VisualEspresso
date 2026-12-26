@@ -90,7 +90,7 @@ def test_a_displaced_run(lib) -> None:
     assert calc is not None
     assert calc.structure.nat == 16
     assert calc.kpoints == KMesh((2, 2, 2))  # the cell's 4x4x4, divided
-    assert calc.get("electrons", "conv_thr") == pytest.approx(1.6e-14)
+    assert calc.get("electrons", "conv_thr") == pytest.approx(1.6e-14, abs=0)
     assert calc.get("control", "tprnfor") is True
     perfect = build.supercell(si(), (2, 2, 2))
     moved = np.linalg.norm(calc.structure.positions - perfect.positions, axis=1)
@@ -100,12 +100,15 @@ def test_a_displaced_run(lib) -> None:
 
 def test_the_root_is_as_well_converged(lib) -> None:
     """Its forces are taken away from the displaced runs'."""
-    assert plan(lib).root.get("electrons", "conv_thr") == pytest.approx(2e-15)
+    assert plan(lib).root.get("electrons", "conv_thr") == pytest.approx(2e-15, abs=0)
     tighter = dataclasses.replace(
         options(),
         overrides={"system": {"ecutwfc": 20.0}, "electrons": {"conv_thr": 1e-16}},
     )
     assert plan(lib, opts=tighter).root.get("electrons", "conv_thr") == 1e-16
+    displaced = render_all(plan(lib, opts=tighter))["disp_001"].calculation
+    assert displaced is not None  # as tight for each atom
+    assert displaced.get("electrons", "conv_thr") == pytest.approx(8e-16, abs=0)
 
 
 def test_the_displaced_atom_is_where_the_cells_atom_is() -> None:
